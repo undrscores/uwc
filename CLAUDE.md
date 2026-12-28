@@ -16,9 +16,12 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
 - Tests must not touch the user's files: headless tests and `tests/nested.py` point `XDG_RUNTIME_DIR` and
   `XDG_STATE_HOME` (the session file) at temp dirs; keep it that way for anything new that writes state.
 - `tests/nested.py` checks drawing and real pointer input: uwc nested in Xvfb with software GL, `examples/paint`
-  clients, `xdotool` moving the X pointer, pixels read from `import -window root` screenshots, focus read over IPC
-  (needs Xvfb, xdotool, ImageMagick, python3-pil). Run it after touching rendering, stacking or hit-testing, and
+  clients, `xdotool` moving the X pointer, pixels read from Xvfb's framebuffer file, focus read over IPC
+  (needs Xvfb, xdotool, python3-pil). Run it after touching rendering, stacking or hit-testing, and
   extend it rather than looking at screenshots by hand. Sample pixels away from paint's 10 px lighter frame.
+  Sections are independent (own Xvfb and uwc) and run in parallel; `nested.py blur drag` runs only those. Never
+  sleep for something to happen (slow CI runners broke that): `check` with a function polls; `settle` is only for
+  checking that something did not happen.
 - Windows have a placement (`Uwc::place`): canvas windows follow the viewport and zoom; pinned and fullscreen
   windows are fixed to the screen at zoom 1. Drawing, hit-testing (`window_under`), the pointer location given to
   the seat and drags all go through it; never compute a window's screen position from the viewport directly.
