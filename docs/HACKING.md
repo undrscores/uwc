@@ -14,7 +14,7 @@ cargo run -- -s foot                 # nested (winit) when WAYLAND_DISPLAY/DISPL
 cargo run -- --headless 1280x720     # no display, for tests
 cargo run -- -t                      # validate the config and exit
 cargo test                           # unit tests + end-to-end tests against a headless uwc
-python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, ImageMagick, PIL)
+python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, PIL); section names run only those
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
