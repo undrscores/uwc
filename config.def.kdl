@@ -100,6 +100,18 @@ options {
     //     p and size in px of the output; the canvas point under p is view + p / zoom, so patterns can
     //     pan and zoom with the canvas. Drawn behind everything (root-color shows through alpha).
     background-shader ""
+    // A picture on the canvas (PNG or JPEG; "~/" and paths next to this file work): it pans and zooms with it. Behind
+    // the shader, which can let it show through; root-color shows through a picture with transparent parts. Another
+    // one fades in over layer-ms. Reloaded when the file changes. A wallpaper program (swaybg) would cover it.
+    //   mode "tile": repeated over the whole canvas; "once": one, its top-left corner at 0,0 of the canvas; "fill": the
+    //     plain wallpaper, covering each monitor and never moving.
+    //   scale: canvas px per pixel of the picture (not for fill).
+    //   parallax: how far it follows the view (not for fill): 1 = it is on the canvas, 0.5 = it moves and zooms half as
+    //     much, as if it lay farther away, 0 = it stays put.
+    background-image ""
+    background-image-mode "tile"
+    background-image-scale 1
+    background-image-parallax 1
     // All of these can be changed live over IPC:  set focus-gradient "#ff0000" "#0000ff" angle=45
     pan-step 200                // canvas px for the pan-view action
     open-ms 160                 // a new window fades in and grows from open-scale over this long; 0 = appears at once
@@ -298,12 +310,14 @@ options {
 // }
 
 // What a tag has of its own: a name (for bars that show workspaces), the layout it starts with (master-stack, dwindle,
-// spiral, columns, row, monocle; see tile-gap above), the colour behind the canvas and the background shader.
+// spiral, columns, row, monocle; see tile-gap above), the colour behind the canvas, the background shader and the
+// background image.
 // tag 2 {
 //     name "web"
 //     layout "row"
 //     root-color "#1a1b26"
 //     background-shader "~/.config/uwc/shaders/aurora.glsl"
+//     background-image "~/pictures/map.png"
 // }
 
 // Hooks: a command (through sh -c) for an event, to script a desktop without a listener process. The

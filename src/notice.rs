@@ -97,9 +97,9 @@ fn bind_columns(rows: &[(String, String)], area: (f64, f64), px: i32, ink: [f32;
 }
 
 impl Uwc {
-    /// Everything that is wrong with the config and the shaders it names.
+    /// Everything that is wrong with the config and the shaders and pictures it names.
     fn all_errors(&self) -> Option<String> {
-        let shaders = self.shader_errors.iter().map(|(f, e)| format!("shader {f}: {e}"));
+        let shaders = self.shader_errors.iter().map(|(f, e)| format!("{f}: {e}"));
         let all: Vec<String> = self.config_error.iter().cloned().chain(shaders).collect();
         Some(all.join("\n")).filter(|e| !e.is_empty())
     }

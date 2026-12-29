@@ -500,6 +500,81 @@ def blur():
     check("blur-radius 0 turns it off again", around, before)
 
 
+def picture():
+    """background-image: tiled, once and filling, panned and zoomed, faded in and read again when it changes."""
+    start("open-ms 0\n move-ms 0\n view-ms 0\n layer-ms 0")
+    R, B, G, Y = (200, 30, 30), (30, 30, 200), (30, 180, 30), (200, 200, 30)
+
+    def four(name, *colors, size=40, **kw):
+        im = Image.new("RGB", (size, size))
+        for i, c in enumerate(colors):
+            im.paste(c, (i % 2 * size // 2, i // 2 * size // 2, (i % 2 + 1) * size // 2, (i // 2 + 1) * size // 2))
+        im.save(f"{SP}/{name}", **kw)
+        return f"{SP}/{name}"
+
+    def points(*ps):
+        def look():
+            im = shot()
+            return [im.getpixel(p) for p in ps]
+        return look
+
+    a = four("a.png", R, B, G, Y)
+    move(1200, 700)
+    cmd(f'set background-image "{a}"')
+    check("tiled", points((10, 10), (30, 10), (10, 30), (30, 30), (50, 50), (1210, 610)), [R, B, G, Y, R, R])
+    check("without seams", points((0, 0), (39, 0), (40, 0), (79, 39), (80, 40)), [R, B, R, Y, R])
+    cmd("panto 20 0")
+    check("it pans", points((10, 10), (30, 10), (10, 30)), [B, R, Y])
+    cmd("zoom 2"); cmd("panto -80000 40000")
+    check("it zooms", points((10, 10), (50, 10), (10, 50), (50, 50), (90, 10)), [R, B, G, Y, R])
+    # A tile of less than a pixel has no colours left but their average; without smaller copies it would be any of them.
+    cmd("home"); cmd("set background-image-scale 0.02")
+    grey = tuple(round(sum(c[i] for c in (R, B, G, Y)) / 4) for i in range(3))
+    near = lambda p, q, by: all(abs(x - y) <= by for x, y in zip(p, q))
+    check("tiny it is smooth", lambda: all(near(p, grey, 3) for p in points((300, 300), (301, 302), (307, 309))()))
+    cmd("set background-image-scale 2")
+    check("background-image-scale", points((10, 10), (50, 10), (90, 90)), [R, B, R])
+    cmd("set background-image-scale 1"); cmd("set background-image-parallax 0.5"); cmd("panto 40 0")
+    check("background-image-parallax", points((10, 10), (30, 10)), [B, R])
+    cmd("set background-image-parallax 1"); cmd('set background-image-mode "once"'); cmd("panto -100 -100")
+    check("once", points((110, 110), (130, 130), (150, 110), (90, 110)), [R, Y, ROOT, ROOT])
+    cmd('set background-image-mode "fill"')
+    # 1280x800 out of 1280x1280: the middle of it.
+    check("fill", points((10, 10), (600, 360), (680, 360), (600, 440), (680, 440)), [R, R, B, G, Y])
+    # A window is over it, a tag has its own, and a changed file is read again on a reload.
+    W = paint("W", 400, 300, "ffffff")
+    cmd(f"move {W} 0 0"); cmd("home")
+    check("windows lie on it", points((200, 150), (700, 360)), [(255, 255, 255), B])
+    cmd("view 2")
+    check("on another tag too", points((200, 150)), [R])
+    jpg = four("b.jpg", G, G, Y, Y, size=64, quality=95)
+    with open(SP + "/scen.kdl", "a") as f:
+        f.write(f'tag 2 {{ background-image "{jpg}" }}\noptions {{ background-image "{a}"; layer-ms 0; '
+                'background-image-mode "fill" }\n')
+    cmd("reload")
+    check("a tag's own, a JPEG", lambda: near(px(200, 150), G, 6) and near(px(200, 700), Y, 6))
+    cmd("view 1")
+    check("the other tag's", points((700, 360)), [B])
+    four("a.png", R, G, B, Y)
+    os.utime(a, (1, 1))
+    check("read again when the file changes", points((700, 360), (600, 500)), [G, B])
+    cmd('set background-image "nowhere.png"')
+    check("a missing file is reported", lambda: any("nowhere.png" in f for f in cmd("state")["shader_errors"]))
+    check("and shows nothing", points((700, 600)), [ROOT])
+    # One fades over into the other: never through the colour behind them.
+    white, near_white = four("w.png", *[(250, 250, 250)] * 4), four("v.png", *[(230, 230, 230)] * 4)
+    cmd(f'set background-image "{white}"')
+    check("white", points((700, 600)), [(250, 250, 250)])
+    cmd("set layer-ms 400")
+    cmd(f'set background-image "{near_white}"')
+    seen = set()
+    need("the other one", lambda: seen.add(p := px(700, 600)[0]) or p == 230)
+    check("it fades over", (len(seen) > 2, min(seen) >= 230), (True, True))
+    cmd('set background-image ""')
+    check("and away", points((700, 600)), [ROOT])
+    need("the end of it", lambda: not cmd("state")["monitors"][0]["animating"])
+
+
 def glass():
     """A bar that asks for blur behind parts of itself (ext-background-effect). It lies over the right edge of a
     red window: along that edge the picture is sharp where there is no blur and smooth where there is."""
@@ -976,7 +1051,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, glass, picture]}
 
 # ---- running them --------------------------------------------------------------------------------
 

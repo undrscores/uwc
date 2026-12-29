@@ -183,7 +183,7 @@ impl Action {
     }
 }
 
-/// What a tag has of its own: the colour behind the canvas and a background shader (None = the global option), a
+/// What a tag has of its own: the colour behind the canvas, a background shader and a picture (None = the global option), a
 /// name, and the layout it starts with.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TagLook {
@@ -191,6 +191,7 @@ pub struct TagLook {
     pub layout: Option<crate::layout::Layout>,
     pub root_color: Option<Color>,
     pub background_shader: Option<String>,
+    pub background_image: Option<String>,
 }
 
 fn parse_tag_look(n: &Node, vars: &HashMap<String, String>) -> Result<(usize, TagLook)> {
@@ -205,6 +206,7 @@ fn parse_tag_look(n: &Node, vars: &HashMap<String, String>) -> Result<(usize, Ta
         match k.name.as_str() {
             "root-color" => look.root_color = Some(parse_color(arg, vars)?),
             "background-shader" => look.background_shader = Some(arg.to_string()),
+            "background-image" => look.background_image = Some(arg.to_string()),
             "name" if !arg.is_empty() => look.name = Some(arg.to_string()),
             "layout" => {
                 let l = crate::layout::Layout::parse(arg);
@@ -213,7 +215,7 @@ fn parse_tag_look(n: &Node, vars: &HashMap<String, String>) -> Result<(usize, Ta
             }
             other => {
                 bail!(
-                    "unknown tag option `{other}` (line {}); known: name, layout, root-color, background-shader",
+                    "unknown tag option `{other}` (line {}); known: name, layout, root-color, background-shader, background-image",
                     k.line
                 )
             }
@@ -555,6 +557,12 @@ pub struct Config {
     pub capture_dmabuf: bool,
     /// A GLSL file drawing the background behind everything ("" = root-color).
     pub background_shader: String,
+    /// A picture behind everything (picture.rs): the file, how it lies on the canvas, screen px per picture px at
+    /// zoom 1, and how far it follows the view (1 = it is on the canvas, 0 = it stays put).
+    pub background_image: String,
+    pub background_image_mode: crate::picture::Mode,
+    pub background_image_scale: f64,
+    pub background_image_parallax: f64,
     /// Remember the canvas (views, window layouts) across restarts.
     pub session_restore: bool,
     /// Run Xwayland so X11 apps work (real sessions only).
@@ -749,6 +757,10 @@ impl Config {
             explicit_sync: true,
             capture_dmabuf: false,
             background_shader: String::new(),
+            background_image: String::new(),
+            background_image_mode: crate::picture::Mode::Tile,
+            background_image_scale: 1.0,
+            background_image_parallax: 1.0,
             session_restore: true,
             xwayland: true,
             dir: path.and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default(),
@@ -874,9 +886,11 @@ impl Config {
                 }
             }
         }
-        // Shader files are watched like includes: saving one reloads the config, which recompiles it.
+        // Shader files and pictures are watched like includes: saving one reloads the config, which reads it again.
         let mut shaders: Vec<String> = vec![cfg.background_shader.clone(), cfg.deco.border_shader.clone()];
-        shaders.extend(cfg.tag_looks.iter().filter_map(|l| l.background_shader.clone()));
+        shaders.push(cfg.background_image.clone());
+        shaders
+            .extend(cfg.tag_looks.iter().flat_map(|l| [&l.background_shader, &l.background_image]).flatten().cloned());
         for n in nodes.iter().filter(|n| n.name == "rule") {
             shaders.extend(
                 n.kids.iter().filter(|k| k.name == "border-shader").filter_map(|k| k.arg_str(0).map(str::to_string)),

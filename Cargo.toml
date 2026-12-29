@@ -22,6 +22,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
 bitflags = "2"
+png = "0.18.1"
+zune-jpeg = "0.5.19"
 
 [dev-dependencies]
 wayland-client = "0.31"
