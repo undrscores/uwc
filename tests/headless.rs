@@ -6191,6 +6191,33 @@ impl Pointer {
 }
 
 #[test]
+fn a_virtual_pointer_for_one_monitor_stays_on_it() {
+    let mut uwc = Uwc::start_full(
+        "vp-output",
+        None,
+        &std::env::temp_dir().join(format!("uwc-test-{}-vp-output/state", std::process::id())),
+        "1000x600,800x400",
+    );
+    let c = uwc.connect();
+    let qh = c.queue.handle();
+    let m: wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1 =
+        c.globals.bind(&qh, 2..=2, ()).unwrap();
+    let mut to =
+        |p: wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1| {
+            p.motion_absolute(0, 50, 50, 100, 100);
+            p.frame();
+            let _ = c.conn.roundtrip();
+            cursor(&uwc.state())
+        };
+    // Halfway over both, and halfway on the second.
+    assert_eq!(to(m.create_virtual_pointer(None, &qh, ())), (900.0, 300.0));
+    let list = c.globals.contents().clone_list();
+    let outputs: Vec<u32> = list.iter().filter(|g| g.interface == "wl_output").map(|g| g.name).collect();
+    let second: wl_output::WlOutput = c.globals.registry().bind(outputs[1], 4, &qh, ());
+    assert_eq!(to(m.create_virtual_pointer_with_output(None, Some(&second), &qh, ())), (1400.0, 200.0));
+}
+
+#[test]
 fn monitors_go_where_the_config_puts_them() {
     let mut uwc = Uwc::start_full(
         "mon-config",
@@ -7124,6 +7151,33 @@ fn a_maximized_window_fills_the_view_under_the_bar_and_goes_back() {
     uwc.ok(&format!("maximize {id}"));
     c.follow_configure("A", &mut w);
     assert_eq!(rect4(&uwc.state(), "A"), (20, 20, 980, 580));
+}
+
+#[test]
+fn a_window_of_one_size_is_not_maximized_and_goes_fullscreen_in_the_middle() {
+    let mut uwc = Uwc::start("fixed-size", Some(STILL));
+    let mut c = uwc.connect();
+    let w = c.window_asking("A", 300, 200, |t| {
+        t.set_min_size(300, 200);
+        t.set_max_size(300, 200);
+    });
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    assert_eq!(uwc.cmd(&format!("maximize {id}"))["error"], "its program allows one size only");
+    w.toplevel.set_maximized();
+    c.sync();
+    let s = uwc.state();
+    assert_eq!((win(&s, "A")["maximized"].clone(), rect4(&s, "A")), (Value::from(false), (100, 100, 300, 200)));
+    // It stays as big as it is on the screen of 1000x600, with nothing around it to click on.
+    uwc.ok(&format!("fullscreen {id}"));
+    let mut p = Pointer::new(&uwc);
+    let mut under = |x: f64, y: f64| {
+        p.to(&mut uwc, x, y);
+        uwc.state()["cursor"]["under"].clone()
+    };
+    let me = Value::from(format!("window:{id}"));
+    assert_eq!([under(351.0, 201.0), under(649.0, 399.0)], [me.clone(), me]);
+    assert_eq!([under(348.0, 300.0), under(652.0, 300.0), under(5.0, 5.0)], [Value::Null, Value::Null, Value::Null]);
 }
 
 #[test]

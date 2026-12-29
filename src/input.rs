@@ -54,8 +54,7 @@ impl Uwc {
                 self.pointer_moved_by(event.delta_x(), event.delta_y(), Event::time_msec(&event));
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let g = self.global_rect();
-                let p = event.position_transformed(g.size.to_i32_round()) + g.loc;
+                let p = self.absolute(&event.device().name(), false, |size| event.position_transformed(size));
                 self.pointer_moved_to(p, Event::time_msec(&event));
             }
             InputEvent::PointerButton { event } => {

@@ -257,6 +257,9 @@ options {
 //     mouse { accel-profile "flat" }
 //     // One device, by its name (`uwc msg inputs` lists them; * and ? work), over what its kind says above:
 //     device "Apple Inc. Magic Trackpad*" { accel-speed 0.3; scroll-factor 0.7 }
+//     // The monitor a touchscreen, drawing tablet or pen display covers; it turns along with that. Without this a
+//     // touchscreen covers the built-in one, and a tablet all of them.
+//     device "Wacom*" { output "HDMI-A-1" }
 // }
 
 // Window rules. Every rule whose `match` fits a window applies, later rules over earlier ones.

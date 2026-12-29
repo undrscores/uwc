@@ -83,11 +83,12 @@ impl Uwc {
         }
     }
 
-    /// Fill the view with a window, or put it back as it was. Fullscreen windows stay as they are.
+    /// Fill the view with a window, or put it back as it was. Fullscreen windows stay as they are, and so do
+    /// windows that have one size only.
     pub fn set_maximized(&mut self, id: u32, on: bool) {
         let Some(i) = self.client_index(id) else { return };
         let c = &self.clients[i];
-        if c.fullscreen || !c.mapped || c.maximized.is_some() == on {
+        if c.fullscreen || !c.mapped || c.maximized.is_some() == on || (on && c.fixed_size()) {
             // The client has to hear back all the same.
             if let Some(t) = self.clients[i].toplevel().filter(|t| t.is_initial_configure_sent()) {
                 t.send_configure();

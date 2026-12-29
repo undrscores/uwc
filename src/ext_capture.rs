@@ -18,7 +18,7 @@ use smithay::{
         backend::ClientId, protocol::wl_buffer::WlBuffer, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch,
         New, Resource,
     },
-    utils::{Physical, Rectangle, Size},
+    utils::{Physical, Rectangle, Size, Transform},
     wayland::foreign_toplevel_list::{ForeignToplevelHandle, ForeignToplevelListHandler, ForeignToplevelListState},
 };
 use wayland_protocols::ext::{
@@ -35,7 +35,7 @@ use wayland_protocols::ext::{
     },
 };
 
-use crate::{capture, state::Uwc};
+use crate::{capture, screencopy::Shot, state::Uwc};
 
 /// What a capture source is.
 #[derive(Clone)]
@@ -236,8 +236,8 @@ impl Uwc {
             Source::Window(id) => self.capture_window(*id, &buffer),
             Source::Output(o) => match self.mon_by_output(o) {
                 Some(m) => {
-                    let full = Rectangle::from_size(size);
-                    self.capture_output(m, full, session.paint_cursors, &buffer)
+                    let (region, turn) = (Rectangle::from_size(size), Transform::Normal);
+                    self.capture_output(Shot { mon: m, region, turn, cursor: session.paint_cursors }, &buffer)
                 }
                 None => Err("the output is gone".into()),
             },

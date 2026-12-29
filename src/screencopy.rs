@@ -17,26 +17,40 @@ use smithay::{
             GlobalDispatch, New, Resource,
         },
     },
-    utils::{Physical, Rectangle, Size},
+    utils::{Physical, Rectangle, Size, Transform},
 };
 
 use crate::{capture, state::Uwc};
 
+/// What a picture is of.
+#[derive(Debug, Clone, Copy)]
+pub struct Shot {
+    /// The monitor.
+    pub mon: usize,
+    /// The part of it, physical px of its picture.
+    pub region: Rectangle<i32, Physical>,
+    /// How the picture is turned: not at all, or as the monitor itself has it.
+    pub turn: Transform,
+    /// With the pointer.
+    pub cursor: bool,
+}
+
+impl Shot {
+    /// How large the picture is.
+    fn size(&self) -> Size<i32, Physical> {
+        self.turn.transform_size(self.region.size)
+    }
+}
+
 pub struct FrameData {
-    /// Which monitor is captured.
-    mon: usize,
-    /// The part of the output, physical px.
-    region: Rectangle<i32, Physical>,
-    cursor: bool,
+    shot: Shot,
     used: Mutex<bool>,
 }
 
 struct Pending {
     frame: ZwlrScreencopyFrameV1,
     buffer: WlBuffer,
-    mon: usize,
-    region: Rectangle<i32, Physical>,
-    cursor: bool,
+    shot: Shot,
     /// Answered once more frames than this have been drawn.
     after: u64,
 }
@@ -61,46 +75,36 @@ impl Uwc {
         ((w * s).round() as i32, (h * s).round() as i32).into()
     }
 
-    /// Draw monitor `mon` (the part `region`) into the shm `buffer`.
-    pub fn capture_output(
-        &mut self,
-        mon: usize,
-        region: Rectangle<i32, Physical>,
-        cursor: bool,
-        buffer: &WlBuffer,
-    ) -> Result<(), String> {
+    /// Draw `shot` into the client's `buffer`.
+    pub fn capture_output(&mut self, shot: Shot, buffer: &WlBuffer) -> Result<(), String> {
+        let Shot { mon, region, turn, cursor } = shot;
         let size = self.output_pixels(mon);
-        let scale = self.output_scale_of(mon);
+        if !Rectangle::from_size(size).contains_rect(region) {
+            return Err("the monitor is smaller now".into());
+        }
         // The root color is the real output's clear color, not an element: the picture needs it too.
         let clear = self.tag_look().0;
+        let picture = capture::Picture { size, scale: self.output_scale_of(mon), region, turn, clear };
         let offer = self.dmabuf_offer().cloned();
         let res = self.with_renderer(|state, r| {
             state.captures.drawing = true;
             let elements = state.scene_elements(r, mon, cursor);
             state.captures.drawing = false;
-            match capture::check_dmabuf(buffer, region.size, offer.as_ref())? {
-                Some(dmabuf) => capture::render_region_to_dmabuf(r, &elements, region, scale, clear, dmabuf),
-                None => capture::render_region_to_shm(r, &elements, size, region, scale, clear, buffer),
+            match capture::check_dmabuf(buffer, shot.size(), offer.as_ref())? {
+                Some(dmabuf) => capture::render_region_to_dmabuf(r, &elements, picture, dmabuf),
+                None => capture::render_region_to_shm(r, &elements, picture, buffer),
             }
         });
         res.unwrap_or_else(|| Err("this backend cannot render (headless)".into()))
     }
 
-    fn screencopy_now(
-        &mut self,
-        frame: &ZwlrScreencopyFrameV1,
-        buffer: &WlBuffer,
-        mon: usize,
-        region: Rectangle<i32, Physical>,
-        cursor: bool,
-        damage: bool,
-    ) {
-        let res = self.capture_output(mon, region, cursor, buffer);
-        match res {
+    fn screencopy_now(&mut self, frame: &ZwlrScreencopyFrameV1, buffer: &WlBuffer, shot: Shot, damage: bool) {
+        match self.capture_output(shot, buffer) {
             Ok(()) => {
                 frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
                 if damage && frame.version() >= 2 {
-                    frame.damage(0, 0, region.size.w as u32, region.size.h as u32);
+                    let size = shot.size();
+                    frame.damage(0, 0, size.w as u32, size.h as u32);
                 }
                 let (secs, nsec) = capture::now();
                 frame.ready((secs >> 32) as u32, secs as u32, nsec);
@@ -122,7 +126,7 @@ impl Uwc {
             std::mem::take(&mut self.captures.screencopy.pending).into_iter().partition(|p| drawn > p.after);
         self.captures.screencopy.pending = rest;
         for p in now {
-            self.screencopy_now(&p.frame, &p.buffer, p.mon, p.region, p.cursor, true);
+            self.screencopy_now(&p.frame, &p.buffer, p.shot, true);
         }
     }
 }
@@ -182,13 +186,15 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Uwc {
             }
             _ => return,
         };
-        let frame = init.init(frame, FrameData { mon, region, cursor, used: Mutex::new(false) });
+        let turn = state.monitors.get(mon).map_or(Transform::Normal, |m| m.output.current_transform());
+        let shot = Shot { mon, region, turn, cursor };
+        let frame = init.init(frame, FrameData { shot, used: Mutex::new(false) });
         // Nothing on screen can be captured while the session is locked.
         if state.is_locked() || !valid {
             frame.failed();
             return;
         }
-        let (w, h) = (region.size.w as u32, region.size.h as u32);
+        let (w, h) = (shot.size().w as u32, shot.size().h as u32);
         frame.buffer(capture::FORMAT, w, h, w * 4);
         if frame.version() >= 3 {
             // The formats a dmabuf may have; the device is the one linux-dmabuf's feedback names.
@@ -224,22 +230,15 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Uwc {
         }
         *used = true;
         drop(used);
-        if let Err(e) = capture::check_output_buffer(&buffer, data.region.size, state.dmabuf_offer()) {
+        if let Err(e) = capture::check_output_buffer(&buffer, data.shot.size(), state.dmabuf_offer()) {
             frame.post_error(zwlr_screencopy_frame_v1::Error::InvalidBuffer, e);
             return;
         }
         if with_damage {
             let after = state.captures.frames_drawn;
-            state.captures.screencopy.pending.push(Pending {
-                frame: frame.clone(),
-                buffer,
-                mon: data.mon,
-                region: data.region,
-                cursor: data.cursor,
-                after,
-            });
+            state.captures.screencopy.pending.push(Pending { frame: frame.clone(), buffer, shot: data.shot, after });
         } else {
-            state.screencopy_now(frame, &buffer, data.mon, data.region, data.cursor, false);
+            state.screencopy_now(frame, &buffer, data.shot, false);
         }
     }
 

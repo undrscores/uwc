@@ -130,22 +130,34 @@ pub fn check_output_buffer(
     }
 }
 
-/// Render the part `region` of `elements` (front to back, laid out for an output of `scale`) into the client's
-/// `dmabuf`, which is `region`'s size, over `clear`. Waits for the GPU, so the client can read it at once.
+/// How elements are to be drawn into a client's buffer.
+#[derive(Debug, Clone, Copy)]
+pub struct Picture {
+    /// The size and scale of the output they are laid out for.
+    pub size: Size<i32, Physical>,
+    pub scale: f64,
+    /// The part of it that is wanted; the buffer is as large as that.
+    pub region: Rectangle<i32, Physical>,
+    /// How the buffer is turned, like a monitor.
+    pub turn: Transform,
+    /// What is behind them.
+    pub clear: [f32; 4],
+}
+
+/// Render `elements` (front to back) into the client's `dmabuf`. Waits for the GPU, so the client can read it at once.
 pub fn render_region_to_dmabuf<E: RenderElement<GlesRenderer>>(
     r: &mut GlesRenderer,
     elements: &[E],
-    region: Rectangle<i32, Physical>,
-    scale: f64,
-    clear: [f32; 4],
+    picture: Picture,
     mut dmabuf: Dmabuf,
 ) -> Result<(), String> {
+    let Picture { region, turn, scale, clear, .. } = picture;
     // Move the region to the buffer's top-left instead of drawing everything and cropping.
     let at = smithay::utils::Point::<i32, Physical>::from((-region.loc.x, -region.loc.y));
     let moved: Vec<RelocateRenderElement<&E>> =
         elements.iter().map(|e| RelocateRenderElement::from_element(e, at, Relocate::Relative)).collect();
     let mut fb = r.bind(&mut dmabuf).map_err(|e| format!("bind the client's dmabuf: {e}"))?;
-    let mut tracker = OutputDamageTracker::new(region.size, scale, Transform::Normal);
+    let mut tracker = OutputDamageTracker::new(turn.transform_size(region.size), scale, turn);
     let result = tracker.render_output(r, &mut fb, 0, &moved, clear).map_err(|e| format!("render: {e:?}"))?;
     result.sync.wait().map_err(|e| format!("waiting for the GPU: {e:?}"))?;
     Ok(())
@@ -227,8 +239,8 @@ impl Uwc {
             _ if self.in_pass(self.mon_of(c), Pass::Over).any(|o| o.id == c.id) => Pass::Over,
             _ => Pass::Canvas,
         });
-        let (canvas, pin, pin_mon, scale, fullscreen, fs_mon) =
-            (c.canvas, c.pin, c.pin_mon, c.scale, c.fullscreen, c.fs_mon);
+        let pin = if c.fullscreen { Some(self.fullscreen_at(c)) } else { c.pin };
+        let (canvas, pin_mon, scale, fullscreen, fs_mon) = (c.canvas, c.pin_mon, c.scale, c.fullscreen, c.fs_mon);
         let px = Size::from(((size.w as f64 * k).round() as i32, (size.h as f64 * k).round() as i32));
         let buffer = self
             .with_renderer(|state, r| {
@@ -317,26 +329,27 @@ pub fn render_to_shm<E: RenderElement<GlesRenderer>>(
     buffer: &WlBuffer,
 ) -> Result<(), String> {
     // Transparent around the window.
-    render_region_to_shm(r, elements, size, Rectangle::from_size(size), scale, [0.0; 4], buffer)
+    let region = Rectangle::from_size(size);
+    render_region_to_shm(r, elements, Picture { size, scale, region, turn: Transform::Normal, clear: [0.0; 4] }, buffer)
 }
 
-/// Render `elements` at `size` over `clear` and copy the part `region` of it into the shm `buffer`
-/// (already checked to be `region`'s size).
+/// Render `elements` (front to back) into the shm `buffer`, whose size was checked.
 pub fn render_region_to_shm<E: RenderElement<GlesRenderer>>(
     r: &mut GlesRenderer,
     elements: &[E],
-    size: Size<i32, Physical>,
-    region: Rectangle<i32, Physical>,
-    scale: f64,
-    clear: [f32; 4],
+    picture: Picture,
     buffer: &WlBuffer,
 ) -> Result<(), String> {
+    let Picture { size, scale, region, turn, clear } = picture;
+    // (Turned the other way: smithay's transforms are those of the panel, not of the picture.)
+    let region = turn.invert().transform_rect_in(region, &size);
+    let size = turn.transform_size(size);
     let bsize: Size<i32, Buffer> = (size.w, size.h).into();
     let mut tex: GlesTexture =
         r.create_buffer(Fourcc::Abgr8888, bsize).map_err(|e| format!("offscreen buffer: {e}"))?;
     let mapping = {
         let mut fb = r.bind(&mut tex).map_err(|e| format!("bind: {e}"))?;
-        let mut tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
+        let mut tracker = OutputDamageTracker::new(size, scale, turn);
         tracker.render_output(r, &mut fb, 0, elements, clear).map_err(|e| format!("render: {e:?}"))?;
         let area =
             Rectangle::<i32, Buffer>::new((region.loc.x, region.loc.y).into(), (region.size.w, region.size.h).into());

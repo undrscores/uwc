@@ -734,7 +734,10 @@ impl Uwc {
                 self.set_urgent(w, on);
             }
             R::Maximize(w, on) => {
-                window(self, w)?;
+                let i = window(self, w)?;
+                if on && self.clients[i].fixed_size() {
+                    return Err("its program allows one size only".into());
+                }
                 self.set_maximized(w, on);
             }
             R::WindowScale(w, s) => {

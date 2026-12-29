@@ -134,8 +134,8 @@ pub struct Pen {
 impl Uwc {
     /// A tablet event from an input backend.
     pub fn pen_input<B: InputBackend, E: TabletToolEvent<B> + Event<B>>(&mut self, e: &E, act: Act) {
-        let g = self.global_rect();
-        let at = AbsolutePositionEvent::position_transformed(e, g.size.to_i32_round()) + g.loc;
+        let on = |size| AbsolutePositionEvent::position_transformed(e, size);
+        let at = self.absolute(&e.device().name(), false, on);
         let tool = e.tool();
         // Coming near, all it has; after that, what changed.
         let has = |cap, changed: bool| tool.capabilities.contains(cap) && (changed || act == Act::In);
