@@ -67,6 +67,10 @@ impl CompositorHandler for Uwc {
         &client.get_data::<smithay::xwayland::XWaylandClientData>().unwrap().compositor_state
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.bg_effect.remove(surface);
+    }
+
     fn new_surface(&mut self, surface: &WlSurface) {
         Uwc::watch_buffer_readiness(surface);
     }

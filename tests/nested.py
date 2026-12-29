@@ -484,6 +484,44 @@ def blur():
     check("blur-radius 0 turns it off again", around, before)
 
 
+def glass():
+    """A bar that asks for blur behind parts of itself (ext-background-effect). It lies over the right edge of a
+    red window: along that edge the picture is sharp where there is no blur and smooth where there is."""
+    start("open-ms 0\n move-ms 0\n view-ms 0\n blur-radius 20")
+    W = paint("W", 400, 300, "d03030")
+    vp = view()
+    cmd(f"move {W} {vp['x'] + 200} {vp['y'] - 60}")
+    settled()
+    before = px(400, 95)
+    p = spawn([PAINT, "--glass", "100"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    need("the bar", lambda: px(400, 95) != before)
+
+    def tell(*lines):
+        for line in lines:
+            print(line, file=p.stdin, flush=True)
+            p.stdout.readline()
+
+    def smooth(*ys):
+        """Whether the edge at x 600 is smooth, at each of these heights."""
+        im = shot()
+        steps = [im.getpixel((592, y))[0] - im.getpixel((608, y))[0] for y in ys]
+        return "".join("s" if s < 60 else "|" for s in steps)
+    # Under the bar a sharp step is 111 (223 beside it), a blurred one about 31.
+    ys = (20, 45, 55, 65, 80, 130)
+    check("a bar that asks for nothing gets no blur", lambda: smooth(*ys), "||||||")
+    tell("region +0,0,700,100 +500,0,780,100 -0,40,1280,30")
+    settle()
+    check("a region waits for the surface's commit", smooth(*ys), "||||||")
+    tell("commit")
+    check("blur in the region, none in its hole", lambda: smooth(*ys), "s|||s|")
+    tell("region +0,0,1280,100 -0,60,1280,10", "commit")
+    check("another hole in the same box", lambda: smooth(*ys), "sss|s|")
+    tell("region +-9,-9,2147483647,2147483647", "commit")
+    check("all of the bar, and not beyond it", lambda: smooth(*ys), "sssss|")
+    tell("region", "commit")
+    check("and none again", lambda: smooth(*ys), "||||||")
+
+
 def drag():
     """Dragging with real pointer input: edge pan, client-requested moves, bare canvas; popup grabs."""
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
@@ -554,7 +592,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, basics, jump, blur]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 
