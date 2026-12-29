@@ -2,7 +2,9 @@
 // This file is built in as the default and documents every option; a config file only needs the
 // parts it changes. It lives at -c FILE, else $UWC_CONFIG, else ~/.config/uwc/config.kdl.
 //
-// A config with a `binds` section replaces the whole default one, so copy this file to start from.
+// `binds defaults=true { ... }` changes the keys it names and keeps the other binds of this file:
+//     binds defaults=true { Mod+T { spawn "kitty"; }  Mod+G { none; } }     // another terminal, and no Mod+G
+// A plain `binds { ... }` replaces them all; copy this file to start from.
 // Theming: `include "colors.kdl"` splices in another file's nodes (with optional=true it need not be there);
 // `vars { accent "#00aaff" }` names colors, used as "$accent" anywhere a color goes.
 

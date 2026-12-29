@@ -2142,6 +2142,7 @@ impl Uwc {
                     self.close_client(id)
                 }
             }
+            Action::None => {}
             Action::Quit => self.loop_signal.stop(),
             Action::ViewTag(t) => self.set_tagset(1 << t),
             Action::ToggleViewTag(t) => {
