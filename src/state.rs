@@ -157,6 +157,12 @@ pub struct Client {
 }
 
 impl Client {
+    /// Its program allows one size only (many dialogs, some games).
+    pub fn fixed_size(&self) -> bool {
+        let (min, max) = self.limits;
+        min.0 > 0 && min.1 > 0 && min == max
+    }
+
     pub fn size(&self) -> Size<i32, Logical> {
         match &self.shell {
             Shell::Wayland(w) => w.geometry().size,
@@ -824,7 +830,7 @@ impl Uwc {
     /// Where a window is drawn on monitor `m` (each monitor is another camera onto the canvas).
     pub fn place_on(&self, m: usize, c: &Client, fx: &Fx) -> Place {
         if c.fullscreen {
-            return Place { origin: (0.0, 0.0).into(), zoom: 1.0, on_canvas: false };
+            return Place { origin: self.fullscreen_at(c), zoom: 1.0, on_canvas: false };
         }
         // Pinned windows ignore the view's zoom but keep their own scale.
         let (mut origin, mut zoom, on_canvas, view_zoom) = match c.pin {
@@ -843,6 +849,14 @@ impl Uwc {
             zoom *= fx.scale;
         }
         Place { origin, zoom, on_canvas }
+    }
+
+    /// Where a fullscreen window starts on its monitor: one that is smaller goes in the middle (fixed-size
+    /// dialogs and games). An X11 window has the size it was given, whatever its program draws there.
+    pub fn fullscreen_at(&self, c: &Client) -> Point<f64, Logical> {
+        let (Some(m), Shell::Wayland(_)) = (self.monitors.get(c.fs_mon), &c.shell) else { return (0.0, 0.0).into() };
+        let (room, size) = (m.size, c.size());
+        (((room.w - size.w) / 2).max(0) as f64, ((room.h - size.h) / 2).max(0) as f64).into()
     }
 
     /// Scale a window on the canvas by `factor` (its own scale, 0.1 to 4), keeping screen point

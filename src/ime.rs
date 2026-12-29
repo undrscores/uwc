@@ -1,9 +1,8 @@
 //! zwp-text-input-v3 and zwp-input-method-v2 (IME support: fcitx5 and friends). Text input focus
 //! follows the keyboard focus (the compositor relays it in `focus_changed`); while an input
-//! method holds the keyboard grab, smithay routes every key to it first and it answers through
-//! text input (commit, pre-edit) -- uwc's own key bindings do not fire then, which is what a
-//! grab means. The method's popups (candidate lists) are drawn on top, under the text cursor when the app
-//! says where that is, and take the pointer by their own rectangle.
+//! method holds the keyboard grab, every key that is no bind of uwc's goes to it first, and it answers
+//! through text input (commit, pre-edit). The method's popups (candidate lists) are drawn on top, under
+//! the text cursor when the app says where that is, and take the pointer by their own rectangle.
 
 use smithay::{
     backend::renderer::{
@@ -72,7 +71,8 @@ impl Uwc {
                 let m = self.mon_of(c);
                 let pl = self.place_on(m, c, &crate::state::Fx::REST);
                 let geo = c.geo_loc().to_f64();
-                if cursor.is_empty() {
+                // (A text cursor of no width is one all the same: GTK has those.)
+                if cursor.size.h <= 0.0 {
                     // It did not say: the bottom edge of the window.
                     cursor = Rectangle::new((geo.x, geo.y + c.size().h as f64).into(), (1.0, 0.0).into());
                 }

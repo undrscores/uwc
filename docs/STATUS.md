@@ -68,8 +68,8 @@ What works (covered by `cargo test`; rendering also checked by eye nested under 
 | uwm config compat: uwm's `grid` option is accepted (in `options` or at the top level) and ignored, so uwm themes load as a whole; the canvas grid is drawn with `background-shader` (see `shaders/`) and snapped to with `snap-grid` | done |
 | keyboard-shortcuts-inhibit (VMs, remote desktop): an inhibitor on the focused surface takes every key; `Mod+Shift+Escape` (`toggle-shortcuts-inhibit`) takes them back and is the one bind that still runs | done |
 | Dialogs: a toplevel with an xdg parent (or X11 transient-for) opens centred over its parent, on its tags and scale, pinned where the parent is pinned, instead of somewhere in the middle of the view | done |
-| Touchscreens: a touch on a window or layer surface goes to its client (and focuses it like a click); on empty canvas one finger drags the view, two pan and pinch-zoom it | done, tested with simulated fingers (IPC `touch`) |
-| Drawing tablets (tablet.rs, tablet-v2): a pen over a client that knows pens talks to it directly, with pressure, tilt, distance, rotation, slider, wheel, its own buttons and its own cursor; a stroke that leaves the window goes on in it. Everywhere else a pen is a mouse: over other clients, on empty canvas, for binds, moving windows and focus (tip = left button, pen buttons = right, middle, back). The mouse takes over when it is used while the pen lies on the tablet. The tablet covers all monitors together; it cannot be mapped to one yet. Drag-and-drop with a pen works only where the pen is a mouse | done, tested with a simulated pen (IPC `pen`); **no real tablet has been tried** |
+| Touchscreens: a touch on a window or layer surface goes to its client (and focuses it like a click); on empty canvas one finger drags the view, two pan and pinch-zoom it. A touchscreen covers one monitor (the built-in one, or the one its `output` names) and turns along with it | done, tested with simulated fingers (IPC `touch`) |
+| Drawing tablets (tablet.rs, tablet-v2): a pen over a client that knows pens talks to it directly, with pressure, tilt, distance, rotation, slider, wheel, its own buttons and its own cursor; a stroke that leaves the window goes on in it. Everywhere else a pen is a mouse: over other clients, on empty canvas, for binds, moving windows and focus (tip = left button, pen buttons = right, middle, back). The mouse takes over when it is used while the pen lies on the tablet. The tablet covers all monitors together, or the one that `input { device "NAME" { output "DP-1" } }` names, and then turns along with it. Drag-and-drop with a pen works only where the pen is a mouse | done, tested with a simulated pen (IPC `pen`); **no real tablet has been tried** |
 | Jump to a window: `jump-hints` (Mod+Slash) zooms out, labels every window from the home row (`hint-keys`, `hint-scale`; pixel-font badges, no font stack) and glides to the one you type at the zoom you came from; IPC `jump QUERY` fuzzy-matches app-id and title on any tag (`#ID` for an id), restoring minimized windows; `examples/uwc-jump` feeds it from fuzzel, wofi, rofi or bemenu | done |
 | List of binds (bindlist.rs): `show-binds` (Mod+F1) shows every key and mouse bind (or those of the key mode in use) until the next key or click, in as many columns as needed, the keys for tags and directions on one line; `title="..."` on a bind names it; `uwc msg binds` gives them to a launcher | done, checked nested |
 | Secret windows (`hide-from-capture`, for a rule): a black box in screenshots, recordings, shared screens and window previews (screencopy, both image-capture families); menus and the closing fade are left out. Titles still show in window lists | done |
@@ -105,9 +105,11 @@ its mode, scale or transform changes). Limits: one GPU. Multiple outputs are sca
 own view of the shared canvas.
 
 **Real programs** (`tests/real.py`, nested in Xvfb): foot, waybar, swaylock, fuzzel, mako, grim, slurp, wf-recorder,
-wl-clipboard, xterm and xclip through Xwayland, mpv, swayidle, wlr-randr, kanshi, swaybg, the GTK 3 and 4 demos and
-Chromium do what they should. Not tried: Firefox, Qt programs, games, Blender (pointer warp), waylock and
-Quickshell's lock screen.
+wl-clipboard, xterm and xclip through Xwayland, mpv, swayidle, wlr-randr (also turning the monitor), kanshi, swaybg,
+the GTK 3 and 4 demos, a Java (Swing) window, fcitx5 with zenity, and Chromium do what they should. Tried by hand, also
+nested: Firefox (Wayland and X11), LibreOffice, GIMP, Blender (X11), Nautilus, Thunar, Epiphany, kitty (Wayland and X11),
+Alacritty, two Qt programs (FeatherPad, QTerminal), Chocolate Doom and Neverball: opening, menus, maximizing, fullscreen,
+resizing, zooming and closing. Not tried: Blender on Wayland (pointer warp), waylock and Quickshell's lock screen.
 
 ## Roadmap
 

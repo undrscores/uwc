@@ -8,8 +8,8 @@ what programs really do. It runs like nested.py (uwc in Xvfb, one per section, i
     python3 tests/real.py lock bar     # only these
 
 On Ubuntu: apt install foot waybar swaylock swayidle swaybg grim slurp wl-clipboard fuzzel mako-notifier libnotify-bin
-mpv gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm xclip ffmpeg dbus-x11 fonts-dejavu-core
-(and xvfb, xwayland, xdotool, python3-pil); for `browser`: Chromium or Chrome.
+mpv fcitx5 fcitx5-chinese-addons zenity gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm xclip ffmpeg dbus-x11 fonts-dejavu-core
+(and xvfb, xwayland, xdotool, python3-pil); for `java`: default-jdk; for `browser`: Chromium or Chrome.
 """
 import os, re, shutil, signal, subprocess, sys
 
@@ -295,6 +295,84 @@ def gtk4():
     toolkit("gtk4-demo")
 
 
+SWING = """
+import java.awt.*; import javax.swing.*; import javax.swing.event.*;
+public class Swing {
+    static JComponent paint(JComponent c, int color, int w, int h) {
+        c.setOpaque(true); c.setBackground(new Color(color)); c.setPreferredSize(new Dimension(w, h));
+        c.setBorder(BorderFactory.createEmptyBorder());
+        return c;
+    }
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(() -> {
+            JFrame f = new JFrame("");
+            JMenuBar bar = new JMenuBar();
+            JMenu menu = new JMenu("File");
+            JMenuItem ask = new JMenuItem("");
+            menu.add(paint(ask, 0xd03030, 200, 100));
+            bar.add(menu);
+            f.setJMenuBar((JMenuBar) paint(bar, 0xd0d030, 500, 40));
+            JTextArea text = new JTextArea();
+            f.add(paint(text, 0x20a040, 500, 260));
+            text.getDocument().addDocumentListener(new DocumentListener() {
+                public void insertUpdate(DocumentEvent e) { f.setTitle(text.getText()); }
+                public void removeUpdate(DocumentEvent e) { }
+                public void changedUpdate(DocumentEvent e) { }
+            });
+            ask.addActionListener(e -> {
+                JDialog d = new JDialog(f, "Sure?");
+                d.add(paint(new JPanel(), 0x3050d0, 240, 120));
+                d.pack(); d.setResizable(false); d.setLocationRelativeTo(f); d.setVisible(true);
+            });
+            f.setSize(500, 300);
+            f.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+            f.setVisible(true);
+        });
+    }
+}
+"""
+
+
+def java():
+    """Java's own windows (Swing, X11): drawn at once and in the right size, menus, a dialog."""
+    start(QUICK.replace("xwayland false", "xwayland true"))
+    n.focus_x_window()
+    display = need("Xwayland", lambda: cmd("state")["x11_display"])
+    p = prog("java", n.write("Swing.java", SWING), env=dict(n.wenv, DISPLAY=display))
+    w = need("its window", lambda: next(iter(cmd("state")["windows"]), None))
+    i, get = w["id"], lambda: next((w for w in cmd("state")["windows"] if w["id"] == i), {})
+    bar, text, item, dialog = (0xd0, 0xd0, 0x30), (0x20, 0xa0, 0x40), (0xd0, 0x30, 0x30), (0x30, 0x50, 0xd0)
+    check("as large as it wants to be", lambda: geometry(i), (500, 300))
+    cmd(f"move {i} 100 100")
+    # 40 px of menu bar and then the text, up to the last corner.
+    drawn = lambda x, y, w, h: (px(x + w - 10, y + 10), px(x + w - 10, y + 60), px(x + w - 10, y + h - 10))
+    check("and drawn at once", lambda: drawn(100, 100, 500, 300), (bar, text, text))
+    cmd(f"maximize {i}")
+    check("maximized", lambda: drawn(0, 0, 1280, 700), (bar, text, text))
+    cmd(f"unmaximize {i}")
+    check("and back", lambda: (geometry(i), drawn(100, 100, 500, 300)), ((500, 300), (bar, text, text)))
+    move(400, 300)
+    xdo("click", 1)
+    xdo("type", "typed")
+    check("it is typed into", lambda: get()["title"], "typed")
+    cmd("pan -200 0")
+    check("panned along", lambda: drawn(300, 100, 500, 300), (bar, text, text))
+    # It is told where it is now when the view has come to rest.
+    settle(0.3)
+    move(315, 120)
+    xdo("click", 1)
+    check("its menu comes under the bar", lambda: (px(480, 145), px(480, 235), px(480, 250)), (item, item, text))
+    move(480, 200)
+    xdo("click", 1)
+    ask = need("the dialog it asked for", lambda: next((w for w in cmd("state")["windows"] if w["title"] == "Sure?"), None))
+    check("as large as what is in it", lambda: geometry(ask["id"]), (240, 120))
+    settled()
+    check("over the middle of the window", lambda: px(550, 250), dialog)
+    cmd(f"close {ask['id']}"); cmd(f"close {i}")
+    check("it closes", lambda: cmd("state")["windows"], [])
+    check("the program is gone", lambda: p.poll() is not None)
+
+
 def video():
     """mpv: plays, keeps the screen on while it is in view, goes fullscreen by its own key; swayidle."""
     start(QUICK)
@@ -359,6 +437,87 @@ def outputs():
 
 CHROME = next((p for p in ["/opt/pw-browsers/chromium", shutil.which("chromium"), shutil.which("google-chrome")]
                if p and os.path.exists(p)), "chromium")
+
+
+def chinese():
+    """fcitx5: words are put together in a text field, with the list of them under the text; binds still work."""
+    start(QUICK + "}\nbinds { Alt+U { spawn-sh \"touch $XDG_RUNTIME_DIR/ran\"; }")
+    from PIL import Image, ImageChops
+    n.focus_x_window()
+    home = n.SP + "/home"
+    os.makedirs(home + "/fcitx5")
+    n.write("home/fcitx5/config", "[Behavior]\nActiveByDefault=True\n")
+    n.write("home/fcitx5/profile", "[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n\n"
+            "[Groups/0/Items/0]\nName=keyboard-us\n\n[Groups/0/Items/1]\nName=pinyin\n\n[GroupOrder]\n0=Default\n")
+    # (No `kill %1`: the bus goes when this ends, and fcitx5 with it.)
+    n.write("go.sh", f"fcitx5 &\nuntil fcitx5-remote; do sleep 0.1; done\nzenity --entry --text=type > {n.SP}/typed\nfcitx5-remote -e\n")
+    prog("dbus-run-session", "sh", n.SP + "/go.sh", env=dict(
+        n.wenv, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home + "/data", GDK_BACKEND="wayland", GTK_IM_MODULE="wayland",
+        GSK_RENDERER="cairo", NO_AT_BRIDGE="1", GTK_A11Y="none"))
+    w = need("zenity", lambda: next(iter(cmd("state")["windows"]), None))
+    settled()
+
+    def shot():
+        run("grim", n.SP + "/s.png")
+        return Image.open(n.SP + "/s.png").convert("RGB")
+
+    def listed():
+        """Where the screen is not what it was: the text and the list under it."""
+        box = ImageChops.difference(before, shot()).getbbox()
+        return box and box[2] - box[0] > 200 and box
+    before = shot()
+
+    def compose():
+        """fcitx5 takes a moment to see that there is a text field, and says nothing when it has."""
+        xdo("type", "nihao")
+        settle(0.3)
+        return listed() or xdo("key", "ctrl+a", "BackSpace")
+    box = need("the list of words", compose)
+    check("the list is right under the text, not under the window", box[3] < w["y"] + w["height"] - n.view()["y"], True)
+    xdo("key", "alt+u")
+    check("a bind works meanwhile", lambda: os.path.exists(n.SP + "/run/ran"))
+    xdo("key", "space")
+    need("the list to go", lambda: not listed())
+    xdo("key", "Return")
+    check("what was typed", lambda: read("typed"), "\u4f60\u597d\n")
+
+
+def turned():
+    """A monitor on its side: drawn, pointed at and captured the right way."""
+    start(QUICK)
+    from PIL import Image
+    a = n.paint("red", 300, 100, "d03030")
+    blue = n.paint("blue", 100, 100, "3050d0")
+
+    def look(transform, screen, panel):
+        """`panel`: where a point of the picture is on the monitor."""
+        run("wlr-randr", "--output", "winit", "--transform", transform)
+        check(f"{transform}: the size of the picture", lambda: (n.mon()["width"], n.mon()["height"]), screen)
+        cmd("panto 0 0"); cmd(f"move {a} 100 200"); cmd(f"move {blue} 100 300"); settled()
+        # paint has a light square in its top right corner.
+        spots = [(385, 215), (385, 285), (115, 385), (185, 315)]
+        kinds = ["light", "red", "blue", "light"]
+        kind = lambda p: "light" if min(p) > 200 else color(p)
+        check("drawn", lambda: [kind(px(*panel(*p))) for p in spots], kinds)
+        check("nothing next to it", lambda: color(px(*panel(385, 315))), "root")
+
+        def point(x, y):
+            xdo("mousemove", *panel(x, y))
+            return n.arrived(x, y)["keyboard_focus"]
+        check("the pointer is on what is drawn there", (point(385, 215), point(115, 385)), ({"window": a}, {"window": blue}))
+        run("grim", n.SP + "/s.png")
+        im = Image.open(n.SP + "/s.png").convert("RGB")
+        check("grim: upright", (im.size, [kind(im.getpixel(p)) for p in spots]), (screen, kinds))
+        run("grim", "-g", "100,200 300x100", n.SP + "/s.png")
+        im = Image.open(n.SP + "/s.png").convert("RGB")
+        check("grim: a part", (im.size, color(im.getpixel((290, 90)))), ((300, 100), "red"))
+
+    w, h = SCREEN
+    look("normal", (w, h), lambda x, y: (x, y))
+    look("90", (h, w), lambda x, y: (y, h - x))
+    look("180", (w, h), lambda x, y: (w - x, h - y))
+    look("270", (h, w), lambda x, y: (w - y, x))
+    look("flipped", (w, h), lambda x, y: (w - x, y))
 
 
 def browser():
@@ -438,7 +597,8 @@ NEEDS = {
     terminal: "foot wtype", lock: "swaylock foot grim", bar: "waybar foot dbus-run-session", launcher: "fuzzel foot",
     clipboard: "wl-copy wl-paste xclip xterm Xwayland", pictures: "grim slurp wf-recorder ffprobe",
     gtk3: "gtk3-demo dbus-run-session", gtk4: "gtk4-demo dbus-run-session",
-    video: "mpv ffmpeg swayidle", notes: "mako notify-send foot dbus-run-session", outputs: "wlr-randr kanshi swaybg",
+    java: "java Xwayland",
+    video: "mpv ffmpeg swayidle", notes: "mako notify-send foot dbus-run-session", outputs: "wlr-randr kanshi swaybg", turned: "wlr-randr grim", chinese: "fcitx5 zenity dbus-run-session grim",
     browser: CHROME + " wl-copy wl-paste",
 }
 

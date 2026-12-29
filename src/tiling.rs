@@ -187,7 +187,7 @@ impl Uwc {
             return None;
         }
         // A window with one fixed size cannot be laid out.
-        if c.limits.0 .0 > 0 && c.limits.0 .1 > 0 && c.limits.0 == c.limits.1 {
+        if c.fixed_size() {
             return None;
         }
         // A dialog goes over its parent, not into the layout.

@@ -429,6 +429,8 @@ pub struct Pointers {
     pub touchpad: Pointer,
     pub mouse: Pointer,
     pub devices: Vec<(String, Pointer)>,
+    /// The monitor a device (a touchscreen, a drawing tablet) covers.
+    pub outputs: Vec<(String, String)>,
 }
 
 impl Pointers {
@@ -436,6 +438,12 @@ impl Pointers {
         let base = if touchpad { self.touchpad } else { self.mouse };
         let its = self.devices.iter().filter(|(pattern, _)| crate::rules::glob(pattern, name));
         its.fold(base, |all, (_, p)| p.over(all))
+    }
+
+    /// The monitor that device `name` covers, if its settings say so.
+    pub fn output_of(&self, name: &str) -> Option<&str> {
+        let its = self.outputs.iter().rev().find(|(pattern, _)| crate::rules::glob(pattern, name));
+        its.map(|(_, output)| output.as_str())
     }
 }
 
@@ -863,7 +871,7 @@ impl Config {
                             }
                             "touchpad" => parse_pointer(s, &mut cfg.pointers.touchpad),
                             "mouse" => parse_pointer(s, &mut cfg.pointers.mouse),
-                            "device" => parse_device(s).map(|d| cfg.pointers.devices.push(d)),
+                            "device" => parse_device(s, &mut cfg.pointers),
                             _ => Err(anyhow!("unknown input section")),
                         };
                         wrong.unless(r.with_context(|| format!("input {} (line {})", s.name, s.line)));
@@ -1230,11 +1238,17 @@ fn flag(f: &Node) -> Result<bool> {
 }
 
 /// `device "NAME" { ... }`: the settings of a pointer section, for the devices with that name.
-fn parse_device(n: &Node) -> Result<(String, Pointer)> {
+fn parse_device(n: &Node, all: &mut Pointers) -> Result<()> {
     let name = n.arg_str(0).ok_or_else(|| anyhow!("a device needs its name (`uwc msg inputs` lists them)"))?;
+    let (output, rest): (Vec<Node>, Vec<Node>) = n.kids.iter().cloned().partition(|k| k.name == "output");
     let mut p = Pointer::default();
-    parse_pointer(n, &mut p)?;
-    Ok((name.to_string(), p))
+    parse_pointer(&Node { kids: rest, ..n.clone() }, &mut p)?;
+    all.devices.push((name.to_string(), p));
+    if let Some(o) = output.last() {
+        let monitor = o.arg_str(0).ok_or_else(|| anyhow!("`output` needs the name of a monitor"))?;
+        all.outputs.push((name.to_string(), monitor.to_string()));
+    }
+    Ok(())
 }
 
 fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
@@ -2133,7 +2147,7 @@ mod tests {
     #[test]
     fn input_and_monitor_sections() {
         let c = Config::parse(
-            "input {\n keyboard { xkb-layout \"de\"; xkb-options \"ctrl:nocaps\"; repeat-rate 40 }\n touchpad { tap; natural-scroll false; scroll-method \"edge\"; accel-speed 0.5 }\n mouse { accel-profile \"flat\" }\n device \"*Track*\" { accel-speed 0.1; scroll-factor 0.5 }\n device \"Apple Trackpad\" { tap false }\n}\nmonitor \"eDP-1\" { mode 1920 1080 60; scale 1.5; transform \"90\"; position -1920 40 }",
+            "input {\n keyboard { xkb-layout \"de\"; xkb-options \"ctrl:nocaps\"; repeat-rate 40 }\n touchpad { tap; natural-scroll false; scroll-method \"edge\"; accel-speed 0.5 }\n mouse { accel-profile \"flat\" }\n device \"*Track*\" { accel-speed 0.1; scroll-factor 0.5 }\n device \"Apple Trackpad\" { tap false }\n device \"Wacom*\" { output \"eDP-1\"; left-handed }\n}\nmonitor \"eDP-1\" { mode 1920 1080 60; scale 1.5; transform \"90\"; position -1920 40 }",
             Some(Path::new("/x/c.kdl")),
         )
         .unwrap();
@@ -2152,6 +2166,8 @@ mod tests {
         assert_eq!(of("Synaptics", true), (Some(true), Some(0.5), None, None));
         assert_eq!(of("Apple Trackpad", true), (Some(false), Some(0.1), Some(0.5), None));
         assert_eq!(of("Trackball", false), (None, Some(0.1), Some(0.5), Some(AccelProfile::Flat)));
+        assert_eq!((p.output_of("Wacom One Pen"), p.output_of("Synaptics")), (Some("eDP-1"), None));
+        assert_eq!(p.of("Wacom One Pen", false).left_handed, Some(true));
         let m = &c.monitors[0];
         assert_eq!((m.name.as_str(), m.mode, m.scale), ("eDP-1", Some((1920, 1080, Some(60.0))), Some(1.5)));
         assert_eq!(m.transform, Some(smithay::utils::Transform::_90));
@@ -2167,6 +2183,8 @@ mod tests {
             "input { touchpad { accel-speed 2 } }",
             "input { device { tap } }",
             "input { device \"a\" { scroll-factor 0 } }",
+            "input { device \"a\" { output } }",
+            "input { mouse { output \"a\" } }",
             "input { touchpad { scroll-method \"sideways\" } }",
             "input { joystick { } }",
             "monitor { scale 2 }",

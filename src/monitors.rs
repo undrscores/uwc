@@ -8,7 +8,7 @@
 
 use smithay::{
     output::{Output, Scale},
-    utils::{Logical, Point, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Size, Transform},
 };
 
 use crate::{canvas::TAGCOUNT, state::Monitor, state::Uwc};
@@ -142,12 +142,40 @@ pub fn logical_size(output: &Output) -> Size<i32, Logical> {
     output.current_transform().transform_size(mode).to_f64().to_logical(scale).to_i32_round()
 }
 
+/// Where on the screen a device points that belongs to monitor `rect`, turned by `turn`: `at` is where it points on
+/// a panel of the size it is given, and the panel is turned along with the picture.
+fn on_panel(rect: Rect, turn: Transform, at: impl FnOnce(Size<i32, Logical>) -> Pos) -> Pos {
+    let panel = turn.invert().transform_size(rect.size);
+    rect.loc.to_f64() + turn.transform_point_in(at(panel), &panel.to_f64())
+}
+
+/// The panel that is part of the machine, by the name of its connector.
+fn built_in(name: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|kind| name.starts_with(kind))
+}
+
 impl Uwc {
     pub fn monitor_rects(&self) -> Vec<Rect> {
         self.monitors.iter().map(|m| Rect::new(m.origin.to_i32_round(), m.size)).collect()
     }
 
-    /// The box around all monitors: what absolute devices (tablets, touch, virtual pointers) map onto.
+    /// Where an absolute device (a touchscreen, a pen, the pointer of a virtual machine) points; `at` is its place in
+    /// an area of the size it is given. One device covers one monitor: the one `output` in its settings names, for a
+    /// touchscreen else the built-in one, or the only one there is. Other devices go over all monitors.
+    pub fn absolute(&self, device: &str, touch: bool, at: impl FnOnce(Size<i32, Logical>) -> Pos) -> Pos {
+        let find = |f: &dyn Fn(&str) -> bool| self.monitors.iter().find(|m| f(&m.output.name()));
+        let named = self.config.pointers.output_of(device).and_then(|name| find(&|n| n == name));
+        let touched = || find(&built_in).or(self.monitors.first()).filter(|_| touch || self.monitors.len() == 1);
+        match named.or_else(touched) {
+            Some(m) => on_panel(Rect::new(m.origin.to_i32_round(), m.size), m.output.current_transform(), at),
+            None => {
+                let all = self.global_rect();
+                all.loc + at(all.size.to_i32_round())
+            }
+        }
+    }
+
+    /// The box around all monitors.
     pub fn global_rect(&self) -> Rectangle<f64, Logical> {
         self.monitor_rects().into_iter().reduce(|a, b| a.merge(b)).unwrap_or_default().to_f64()
     }
@@ -285,12 +313,7 @@ impl Uwc {
     }
 
     /// Set an output's scale and transform where there is no real output to set up again (nested, headless).
-    pub fn set_output_state(
-        &mut self,
-        output: &Output,
-        scale: Option<f64>,
-        transform: Option<smithay::utils::Transform>,
-    ) {
+    pub fn set_output_state(&mut self, output: &Output, scale: Option<f64>, transform: Option<Transform>) {
         output.change_current_state(None, transform, scale.map(Scale::Fractional), None);
         if let Some(m) = self.monitors.iter_mut().find(|m| m.output == *output) {
             m.size = logical_size(output);
@@ -313,6 +336,25 @@ mod tests {
     fn go(mons: &[Rect], from: usize, to: (f64, f64)) -> (f64, f64) {
         let p = confine(mons, Some(from), to.into());
         (p.x, p.y)
+    }
+
+    #[test]
+    fn a_touch_turns_along_with_the_panel() {
+        // A panel of 1000x600 at 100, 50, touched 200 px from its left and 150 from its top.
+        let touch = |turn: Transform| {
+            let size = turn.transform_size(Size::from((1000, 600)));
+            let p = on_panel(Rect::new((100, 50).into(), size), turn, |panel| {
+                assert_eq!((panel.w, panel.h), (1000, 600));
+                (200.0, 150.0).into()
+            });
+            (p.x - 100.0, p.y - 50.0)
+        };
+        assert_eq!(touch(Transform::Normal), (200.0, 150.0));
+        assert_eq!(touch(Transform::_180), (800.0, 450.0));
+        // The picture is turned a quarter to the left on it: its left edge is at the bottom of the panel.
+        assert_eq!(touch(Transform::_90), (450.0, 200.0));
+        assert_eq!(touch(Transform::_270), (150.0, 800.0));
+        assert!(built_in("eDP-1") && !built_in("DP-1") && !built_in("HDMI-A-1"));
     }
 
     #[test]
