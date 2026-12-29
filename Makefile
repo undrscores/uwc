@@ -12,11 +12,13 @@ check:
 	$(CARGO) clippy --all-targets -- -D warnings
 	$(CARGO) test
 
-# What CI runs besides: drawing and real programs, in Xvfb (what to install is at the top of the two scripts).
+# Drawing and real programs in Xvfb, as CI does, and a real session in a virtual machine (what to install is at the top
+# of the scripts; what is missing is skipped).
 check-all: check
 	$(CARGO) build --bins --examples
 	python3 tests/nested.py
 	python3 tests/real.py
+	python3 tests/vm.py
 
 install:
 	test -x target/release/uwc || { echo "run 'make' first (as your user, not root)"; exit 1; }

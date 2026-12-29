@@ -343,3 +343,29 @@ fn a_monitor_has_a_variable_refresh_rate_when_asked() {
     uwc.wait("on", |s| s["monitors"][0]["vrr_active"] == true);
     assert_eq!(vrr(&mut uwc)[0].0, on);
 }
+
+/// A program hears of a monitor and asks for it when it has just gone again. That must not be its end: for Xwayland it
+/// would be the end of every X11 program.
+#[test]
+fn asking_for_a_monitor_that_has_just_gone_does_no_harm() {
+    let mut uwc = Uwc::start_screens("mon-late", "1000x600,800x600");
+    let mut a = Arranger::new(&uwc);
+    let (one, two) = (Want { name: "HEADLESS-1", ..Want::default() }, Want { name: "HEADLESS-2", ..Want::default() });
+    let mut c = uwc.connect();
+    let outputs = c.globals.contents().with_list(|l| {
+        l.iter().filter(|g| g.interface == "wl_output").map(|g| (g.name, g.version)).collect::<Vec<_>>()
+    });
+    assert_eq!(outputs.len(), 2);
+    assert!(a.configure(false, &[one, Want { off: true, ..two }]));
+    assert_eq!(uwc.state()["monitors"].as_array().unwrap().len(), 1);
+    // The client has not looked at its messages since.
+    for (name, version) in outputs {
+        let _: wl_output::WlOutput = c.globals.registry().bind(name, version, &c.queue.handle(), ());
+    }
+    c.queue.roundtrip(&mut c.app).expect("still connected");
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    // Who comes later does not see it at all.
+    let new = uwc.connect();
+    assert_eq!(new.globals.contents().with_list(|l| l.iter().filter(|g| g.interface == "wl_output").count()), 1);
+}

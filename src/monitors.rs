@@ -6,8 +6,14 @@
 //! would is pushed right until it does not (so raising a monitor's logical size by lowering its scale
 //! moves its neighbour along). And a gap between two monitors is no wall: the pointer steps over it.
 
+use std::time::Duration;
+
 use smithay::{
     output::{Output, Scale},
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_server::backend::GlobalId,
+    },
     utils::{Logical, Point, Rectangle, Size, Transform},
 };
 
@@ -218,6 +224,20 @@ fn built_in(name: &str) -> bool {
 }
 
 impl Uwc {
+    /// An output is gone. A program may be binding its global at this very moment, and one that is not there any more
+    /// ends the program (Xwayland, with every X11 program in it): the global is withdrawn now and removed later.
+    pub fn retire_global(&self, global: GlobalId) {
+        self.display_handle.disable_global::<Uwc>(global.clone());
+        let later = Timer::from_duration(Duration::from_secs(10));
+        let removed = self.loop_handle.insert_source(later, move |_, _, state| {
+            state.display_handle.remove_global::<Uwc>(global.clone());
+            TimeoutAction::Drop
+        });
+        if let Err(e) = removed {
+            tracing::warn!("output global: {e}");
+        }
+    }
+
     pub fn monitor_rects(&self) -> Vec<Rect> {
         self.monitors.iter().map(|m| Rect::new(m.origin.to_i32_round(), m.size)).collect()
     }

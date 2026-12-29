@@ -354,6 +354,8 @@ options {
 //     GTK_THEME null
 // }
 
+// A key goes by what is on it, or else by what it gives with the modifiers held: `Mod+Shift+1` and `Mod+Shift+exclam`
+// are one key (if both have a bind, the first runs), and `KP_1` is there with Num Lock on.
 // `allow-when-locked=true` before the braces: the bind also works on a locked screen (only spawn, spawn-sh,
 // next-layout and power-off-monitors). `repeat=true` or `repeat=false`: whether it runs again and again while the key is held, at
 // the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows, scale-window and

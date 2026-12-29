@@ -5,8 +5,9 @@ What works, what is untested, and what is next. Back to the [README](../README.m
 ## What works
 
 `cargo test` covers it, `tests/nested.py` the drawing (nested under Xvfb, pixels read back) and `tests/real.py` real
-programs. The author has run the udev backend, NVIDIA and input devices on real hardware; where a row says less than
-"done", that part is not proven.
+programs, and `tests/vm.py` a real session (DRM, libinput, seatd) in a virtual machine with two monitors. The author has
+run the udev backend, NVIDIA and input devices on real hardware; where a row says less than "done", that part is not
+proven.
 
 ### The canvas and the view
 
@@ -31,9 +32,9 @@ programs. The author has run the udev backend, NVIDIA and input devices on real 
 |---|---|
 | Tags: view / toggle / send-to, per-tag viewport, previous | done |
 | Tags of your own: `tag N { name "web"; layout "row"; root-color "#..."; background-shader "file.glsl" }` gives a tag a name (bars get it through ext-workspace, scripts in `tags[].name`), the layout it starts with when its first window opens, its own colour behind the canvas and its own background shader (watched for changes like the others) | done |
-| Multiple monitors (monitors.rs): each where its `position` (config, IPC `position OUTPUT X Y`, wdisplays and friends) puts it, else in a row to the right; overlapping ones are pushed apart, the pointer steps over gaps and stays on the screens, hot zones and edge pan only act where no other monitor lies beyond; a monitor that comes back (hotplug, off and on, a new mode) has its views again; bars go on the monitor they ask for; one shared canvas and tagset, a viewport and bookmarks per monitor per tag; the pointer's monitor is where view actions, new windows and pins land; a window is drawn on every monitor whose view shows it, fullscreen covers the monitor it is on | done, tested with virtual outputs only: **several real monitors, and hotplug on real hardware, are untried** |
+| Multiple monitors (monitors.rs): each where its `position` (config, IPC `position OUTPUT X Y`, wdisplays and friends) puts it, else in a row to the right; overlapping ones are pushed apart, the pointer steps over gaps and stays on the screens, hot zones and edge pan only act where no other monitor lies beyond; a monitor that comes back (hotplug, off and on, a new mode) has its views again; bars go on the monitor they ask for; one shared canvas and tagset, a viewport and bookmarks per monitor per tag; the pointer's monitor is where view actions, new windows and pins land; a window is drawn on every monitor whose view shows it, fullscreen covers the monitor it is on | done; hotplug, modes, scale and turning also with two monitors in a virtual machine: **several real ones are untried** |
 | zwlr-output-management-v1 (wdisplays, wlr-randr, Quickshell's OutputManager): heads with modes, enabled, transform, scale and position; outputs that are off are listed too, so they can be turned on again; an apply does what a config reload does, and only sets up the outputs that change; only a real session can change modes | done |
-| zwlr-output-power-management-v1 (swayidle's DPMS): `on`/`off` per output; one that is off gets no signal (its light goes out; nested it is blank) and draws nothing. Input turns the monitors on when all are off (`wake-on-input`); action `power-off-monitors` (Mod+Shift+P) | done; the signal part unproven (needs real hardware) |
+| zwlr-output-power-management-v1 (swayidle's DPMS): `on`/`off` per output; one that is off gets no signal (its light goes out; nested it is blank) and draws nothing. Input turns the monitors on when all are off (`wake-on-input`); action `power-off-monitors` (Mod+Shift+P) | done; the signal part only seen in a virtual machine |
 | Variable refresh rate (vrr.rs): `monitor { vrr "off"/"on"/"fullscreen" }`, IPC `vrr OUTPUT ...`, and output-management's adaptive sync; `vrr` and `vrr_active` per monitor in the state | done; the hardware part unproven |
 | zwlr-gamma-control-v1 (gamma.rs): night lights (gammastep, wlsunset) set an output's color ramps; restored when they go, after a VT switch and when the output is set up again; `white_point` per monitor in the state. Not nested (no such hardware), hidden from sandboxed clients | done; the hardware part unproven |
 
@@ -122,7 +123,7 @@ programs. The author has run the udev backend, NVIDIA and input devices on real 
 | Everyday protocols: cursor-shape-v1 (GTK/Qt cursors), data-control (wlr and ext: wl-clipboard, clipboard managers), virtual-keyboard-v1 (wtype, on-screen keyboards), wlr-virtual-pointer (wayvnc, wlrctl, input sharing), single-pixel-buffer, xdg-foreign, xdg-dialog, content-type, xdg-system-bell | done |
 | wp-alpha-modifier-v1: a client multiplies its surface's alpha (rendering picks it up automatically), so e.g. a video can fade itself | done |
 | xdg-toplevel-icon-v1: a client sets its toplevel's icon, a stock name and/or pixel buffers; the name is on the window in the IPC state (`icon_name`), the largest shm buffer is written to `$XDG_CACHE_HOME/uwc/icons/<id>.pam` (RGBA, premultiplied) and reported as the window's `icon` | done for shm icons; dmabuf icon buffers are not decoded |
-| Xwayland (`xwayland true`, needs the Xwayland binary; a real session or nested): X11 windows are windows like any other: on the canvas, in a free spot, with the rules, layouts, hooks, uwc's decoration and the IPC. Their menus and tooltips (override-redirect windows) keep to their window: they move and zoom with it. A program is told where its window is on the screen whenever the view comes to rest, so that it keeps menus on the screen; a spot the user gave (`-geometry`) is honoured; the clipboard and primary selection are bridged both ways (an X selection is re-published to wayland clients, a wayland one is offered to X clients). Programs uwc starts get its `DISPLAY`, which the IPC state has as `x11_display`. Tested nested: drawing, menus (also zoomed), clicks, keys, rules, resizing, maximizing, titles, urgency. With real programs: the clipboard both ways (xterm, xclip), Java (Swing), Firefox, Blender | done |
+| Xwayland (`xwayland true`, needs the Xwayland binary; a real session or nested): X11 windows are windows like any other: on the canvas, in a free spot, with the rules, layouts, hooks, uwc's decoration and the IPC. Their menus and tooltips (override-redirect windows) keep to their window: they move and zoom with it. A program is told where its window is on the screen whenever the view comes to rest, so that it keeps menus on the screen; a spot the user gave (`-geometry`) is honoured; the clipboard and primary selection are bridged both ways (an X selection is re-published to wayland clients, a wayland one is offered to X clients). Programs uwc starts get its `DISPLAY`, which the IPC state has as `x11_display`. If Xwayland stops, its windows go and a new one starts, on the same display. Tested nested: drawing, menus (also zoomed), clicks, keys, rules, resizing, maximizing, titles, urgency. With real programs: the clipboard both ways (xterm, xclip), Java (Swing), Firefox, Blender | done |
 | Sandboxed apps (sandbox.rs): `wp_security_context_v1` (Flatpak and others get a restricted socket); a client that came in through one is not shown the privileged globals (layer shell, screen/window capture, virtual keyboard and pointer, input methods, data control, session lock, output management, workspaces, toplevel lists), see docs/SECURITY.md | done, tested with a hand-made socket, not with a real Flatpak |
 
 ### Captures
@@ -151,7 +152,14 @@ programs. The author has run the udev backend, NVIDIA and input devices on real 
 `DrmOutputManager`, hardware cursor plane when available, connector hotplug, libinput, linux-dmabuf with feedback).
 Not covered by that run: the dmabuf capture path (`capture-dmabuf`), a real Flatpak sandbox, tablets, more than
 one monitor, and the connector handling as rewritten since for monitor positions (an output is only set up again when
-its mode, scale or transform changes). Limits: one GPU. Multiple outputs are scanned out per connector, each with its
+its mode, scale or transform changes).
+
+**In a virtual machine** (`tests/vm.py`) the same backend runs on a virtual card with two monitors: plugging them in and
+out (also while another terminal is in front), modes, scale, turning, blanking, a card that goes away and comes back,
+Ctrl+Alt+F3, and libinput with a trackpad that looks like Apple's to Linux, a touchscreen, a pen, a second keyboard with
+its lights and a lid. Not there: gamma, variable refresh rate, the hardware cursor (it cannot be seen), NVIDIA.
+
+Limits: one GPU. Multiple outputs are scanned out per connector, each with its
 own view of the shared canvas.
 
 **Real programs** (`tests/real.py`, nested in Xvfb): foot, waybar, swaylock, fuzzel, mako, grim, slurp, wf-recorder,

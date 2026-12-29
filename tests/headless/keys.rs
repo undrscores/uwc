@@ -457,3 +457,26 @@ fn a_client_learns_of_every_key_it_saw_pressed_being_released() {
     assert_eq!(uwc.state()["hints"], false);
     assert_eq!(c.key_log(), ["down 125", "mods 0x40", "up 125", "mods 0x0"]);
 }
+
+/// Some keysyms are only there with modifiers: XF86Switch_VT_3 is F3 with Ctrl+Alt, `exclam` is 1 with Shift, KP_1 is
+/// a keypad key with Num Lock on.
+#[test]
+fn binds_go_by_what_a_key_is_with_its_modifiers_too() {
+    let binds = "binds {\n Ctrl+Alt+XF86Switch_VT_3 { view-tag 3; }\n Mod+Shift+exclam { view-tag 4; }\n KP_1 { view-tag 5; }\n Mod+Shift+2 { view-tag 6; }\n Mod+Shift+at { view-tag 7; }\n}";
+    let mut uwc = Uwc::start("shifted", Some(binds));
+    assert!(uwc.state()["config_error"].is_null(), "{}", uwc.state()["config_error"]);
+    let mut press = |held: &[u32], code: u32| {
+        held.iter().for_each(|k| uwc.ok(&format!("key down {k}")));
+        uwc.tap(code);
+        held.iter().rev().for_each(|k| uwc.ok(&format!("key up {k}")));
+        let s = uwc.state();
+        s["monitors"][0]["tags"].as_array().unwrap().iter().position(|t| t["active"] == true).unwrap() + 1
+    };
+    let (ctrl, alt, shift, logo) = (29, 56, 42, 125);
+    let (f3, one, two, kp_1, num_lock) = (61, 2, 3, 79, 69);
+    assert_eq!(press(&[ctrl, alt], f3), 3);
+    assert_eq!(press(&[logo, shift], one), 4);
+    assert_eq!(press(&[], kp_1), 4, "without Num Lock it is End");
+    assert_eq!(press(&[num_lock], kp_1), 5);
+    assert_eq!(press(&[logo, shift], two), 6, "what is on the key goes first");
+}

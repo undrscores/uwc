@@ -10,7 +10,7 @@ IPC, improved where uwm was awkward.
 
 > **Early software.** Tested with headless and nested runs and on real NVIDIA hardware by its author, not yet widely.
 > Dmabuf screen capture (`capture-dmabuf`, off by default), drawing tablets and several monitors are untried on real
-> hardware; keep another way to log in.
+> hardware (the last two work in a virtual machine); keep another way to log in.
 > See [docs/STATUS.md](docs/STATUS.md).
 
 ## Features

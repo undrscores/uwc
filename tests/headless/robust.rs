@@ -64,16 +64,21 @@ fn doctor_reports_problems_and_exits_nonzero() {
     std::fs::create_dir_all(&dir).unwrap();
     let bad = dir.join("bad.kdl");
     std::fs::write(&bad, "options { corner-radius \"wide\" }").unwrap();
+    let seatd = dir.join("seatd.sock");
+    let _listening = std::os::unix::net::UnixListener::bind(&seatd).unwrap();
     // No runtime dir and a config that does not parse: both are failures with a way out.
     let out = Command::new(env!("CARGO_BIN_EXE_uwc"))
         .args(["doctor", "-c", bad.to_str().unwrap()])
         .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("XDG_SESSION_ID")
+        .env("SEATD_SOCK", &seatd)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success(), "{text}");
     assert!(text.contains("FAIL  XDG_RUNTIME_DIR is not set"), "{text}");
     assert!(text.contains("FAIL  config:"), "{text}");
+    assert!(text.contains("ok    seat access: seatd ("), "{text}");
     assert!(text.contains("-> "), "every problem says what to do: {text}");
     assert!(text.trim_end().ends_with("warnings") || text.contains(" failed, "), "{text}");
     // It changes nothing and does not need a compositor.

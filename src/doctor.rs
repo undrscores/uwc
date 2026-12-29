@@ -5,6 +5,7 @@
 
 use std::{
     fs,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
 };
 
@@ -86,7 +87,7 @@ fn session_checks(out: &mut Vec<Check>) {
     let logind = std::env::var_os("XDG_SESSION_ID").is_some() && Path::new("/run/systemd/seats").exists()
         || Path::new("/run/elogind").exists() && std::env::var_os("XDG_SESSION_ID").is_some();
     let seatd_sock = std::env::var_os("SEATD_SOCK").map(PathBuf::from).unwrap_or_else(|| "/run/seatd.sock".into());
-    let seatd = seatd_sock.exists() && fs::OpenOptions::new().read(true).write(true).open(&seatd_sock).is_ok();
+    let seatd = UnixStream::connect(&seatd_sock).is_ok();
     if logind {
         out.push(check(Level::Ok, "seat access: a logind/elogind session (XDG_SESSION_ID is set)", None));
     } else if seatd {
