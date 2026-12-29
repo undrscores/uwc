@@ -599,6 +599,14 @@ def ime():
     check("the other window is below it", at(150, 380), "blue")
     spawn([PAINT, "--ime"])
     check("the candidates cover it", lambda: (px(150, 340), px(450, 340)), ((0x20, 0xd0, 0x20), (0x30, 0x50, 0xd0)))
+    # An app that says where its text cursor is (50,30, 2x20) gets them right under it, at any zoom, on the screen.
+    T, green = paint("T", 300, 200, "d03030", "--typing"), (0x20, 0xd0, 0x20)
+    cmd(f"move {T} 600 100")
+    check("under the text cursor", lambda: (px(655, 155), px(655, 145), px(645, 155)), (green, (0xd0, 0x30, 0x30), (0xd0, 0x30, 0x30)))
+    cmd("zoom 0.5 0 0")
+    check("also when zoomed out", lambda: (px(330, 80), px(330, 70)), (green, (0xd0, 0x30, 0x30)))
+    cmd("home"); cmd(f"move {T} 600 680")  # (uwc's window is 800 px high.)
+    check("above it when there is no room below", lambda: (px(655, 620), px(655, 700), px(645, 715)), (green, green, (0xd0, 0x30, 0x30)))
 
 
 def drag():
