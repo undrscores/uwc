@@ -19,6 +19,7 @@ cargo run -- -t                      # validate the config and exit
 cargo test                           # unit tests + end-to-end tests against a headless uwc
 python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb; what it needs is at its top
 python3 tests/real.py                # the same with real programs; one that is not installed is skipped
+python3 tests/speed.py               # no test: what a frame costs with 10, 50 and 200 windows
 python3 tests/vm.py                  # a real session in a virtual machine (DRM, libinput, seatd); see its top
 make check-all                       # all of it; CI does this without vm.py
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
@@ -123,6 +124,7 @@ src/notice.rs             messages on the screen: config errors, the key mode
 src/text.rs               the pixel font uwc draws its own text with
 src/scale.rs              sharp zoom: preferred render scale per window (fractional scale)
 src/frames.rs             which windows are in view, and so get to draw and to keep the screen on
+src/timing.rs             how long uwc's own work takes (`uwc msg timing`)
 src/presentation.rs       frame pacing: presentation-time, fifo, commit-timing
 src/sync.rs               explicit sync and dmabuf readiness (commits wait for the GPU)
 ```
@@ -156,6 +158,7 @@ tests/headless/    end-to-end, a file per subject: spawn uwc --headless, connect
 tests/nested.py    drawing and real pointer input: uwc nested in Xvfb, pixels read back
 tests/real.py      the same with real programs
 tests/share.py     shares the screen through a portal and PipeWire, for the two others
+tests/speed.py     how long uwc's own work takes with many windows; compare two builds with --uwc
 tests/vm.py        uwc as a real session in QEMU: monitors, input devices, virtual terminals, the video card
 examples/          test clients (paint, xpaint, capture) and scripts to start from
 shaders/ themes/   shaders and colours for users

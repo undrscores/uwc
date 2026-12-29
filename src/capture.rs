@@ -316,7 +316,7 @@ impl Uwc {
             fullscreen,
             fs_mon,
             plane,
-            deco,
+            deco: (*deco).clone(),
             focused,
             alpha: 1.0,
             scale_fx: 1.0,

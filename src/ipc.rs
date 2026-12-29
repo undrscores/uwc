@@ -550,6 +550,14 @@ impl Uwc {
             R::PickWindow => unreachable!("answered in ipc_line"),
             R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),
             R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
+            R::Timing => {
+                let t = &mut self.timing;
+                return Self::event(P::Event::Timing {
+                    scene: t.scene.take(),
+                    draw: t.draw.take(),
+                    turn: t.turn.take(),
+                });
+            }
             R::Rules => {
                 return Self::event(P::Event::Rules {
                     file: self.config.rules.len(),

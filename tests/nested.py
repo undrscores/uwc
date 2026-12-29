@@ -17,7 +17,7 @@ same for a precondition. `settle` is for the opposite, giving something that mus
 
 Needs: Xvfb, xdotool, python3-pil, and Xwayland for the section `x11` (skipped without). Run from the repo root.
 """
-import atexit, contextlib, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+import atexit, contextlib, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
@@ -25,6 +25,7 @@ TIMEOUT = float(os.environ.get("UWC_TEST_TIMEOUT", 15))   # for one condition; o
 SECTION_TIMEOUT = 180   # for a whole section
 SCRIPT = __file__   # real.py has sections of its own
 ROOT, BAR = (32, 32, 32), (0x24, 0x28, 0x3b)
+UWC = "./target/debug/uwc"
 PAINT, XPAINT, CAPTURE = (f"./target/debug/examples/{e}" for e in ["paint", "xpaint", "capture"])
 
 # ---- the session a section runs in ---------------------------------------------------------
@@ -140,7 +141,7 @@ def start(config=""):
         f.write('tag 2 { root-color "#003366" }\noptions { mod-key "Alt"\n border-width 0\n corner-radius 0\n'
                 f' shadow-size 0\n warp-cursor false\n root-color "#202020"\n{config}\n}}\n')
     log = open(SP + "/uwc.log", "w")
-    uwc_proc = spawn(["./target/debug/uwc", "-c", SP + "/scen.kdl"], env=env, stdout=log, stderr=log)
+    uwc_proc = spawn([UWC, "-c", SP + "/scen.kdl"], env=env, stdout=log, stderr=log)
     sock = need("uwc's socket", lambda: uwc_proc.poll() is not None or glob.glob(run + "/uwc-*.sock"))
     if sock is True:
         sys.exit("FAIL uwc did not start")
@@ -537,6 +538,52 @@ def blur():
     check("blur is the right way up (red above the edge, not below)", (t < t0 - 10, b > b0 + 10, t > b + 6), (True, True, True))
     cmd('rule { match title="K"; blur-radius 0 }')
     check("blur-radius 0 turns it off again", around, before)
+
+
+def edges():
+    """What is out of view is not drawn, but what sticks into view of it is, and it is all there when it comes back."""
+    start("open-ms 0\n move-ms 0\n view-ms 0\n border-color \"#00ff00\"\n focus-color \"#00ff00\"\n offscreen-marks \"off\"")
+    vp = view()
+    W = paint("W", 400, 300, "d03030")
+    place = lambda i, x, y: (cmd(f"move {i} {vp['x'] + x} {vp['y'] + y}"), settled())
+    cmd("set border-width 20")
+    place(W, -410, 200)
+    check("only the border is in view", lambda: (px(4, 350), px(20, 350)), ((0, 255, 0), ROOT))
+    cmd("set border-width 0"); cmd('set shadow-color "#000000ff"'); cmd("set shadow-size 60")
+    check("only the shadow is", lambda: px(1, 350)[0] < ROOT[0] - 8 and px(100, 350) == ROOT)
+    cmd("set shadow-size 0"); cmd("set shadow-offset-x 0")
+
+    # A gradient that turns needs every frame, but not when nobody can see it.
+    cmd("set border-width 4"); cmd('set border-gradient "#ff0000" "#0000ff"'); cmd('set focus-gradient "#ff0000" "#0000ff"')
+    cmd("set border-spin-ms 1000")
+
+    def frames():
+        cmd("timing")
+        settle(0.5)
+        return cmd("timing")["scene"]["count"]
+    place(W, 300, 200)
+    check("a border that turns is drawn all the time", lambda: frames() > 5)
+    place(W, -2000, 200)
+    check("but not out of view", lambda: frames() < 3)
+    place(W, 300, 200)
+    check("and goes on when it is back", lambda: frames() > 5)
+    cmd("set border-spin-ms 0"); cmd("set border-width 0")
+
+    # The blur of a window that was away.
+    K = paint("K", 300, 300, "000000")
+    cmd('rule { match title="K"; opacity 0.5; blur-radius 30 }')
+    place(W, 200, 150); place(K, 525, 330)
+    edge = lambda: tuple(shot().getpixel((600 + d, 375))[0] for d in (-8, 8))
+    need("a soft edge", lambda: (e := edge())[0] > e[1] + 6 and e[1] > 26)
+    settle()
+    before = edge()
+    place(K, 5000, 330)
+    check("the blurred window is gone", lambda: edge()[0] > 180)
+    place(K, 525, 330)
+    check("and blurs as before when it is back", edge, before)
+    # Half out of view on the right: what is just beyond the edge counts for the blur.
+    place(K, 1130, 330); place(W, 1290, 200)
+    check("a blur takes in what is just out of view", lambda: px(1276, 420)[0] > px(1180, 420)[0] + 6)
 
 
 def picture():
@@ -1138,7 +1185,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, glass, picture, titles]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, titles]}
 
 # ---- running them --------------------------------------------------------------------------------
 
