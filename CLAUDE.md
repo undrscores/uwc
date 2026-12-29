@@ -29,9 +29,10 @@ client-side decorations, a built-in bar.
   are skipped, the apt line is at its top). Our own test clients only do what we think programs do: Chromium could not
   even start while every other test passed. Run it after touching focus, the lock screen, layers or the vendored
   smithay.
-- `tests/vm.py` runs uwc as a real session in QEMU (udev backend, two monitors, seatd, uinput devices); without
-  `/dev/kvm` too, about two minutes in all. It needs a kernel (`--kernel DIR`; how to get one is at its top). Run it
-  after touching `src/backend/udev.rs`, monitors, input devices or VT switching: its first run found four bugs.
+- `tests/vm.py` runs uwc as a real session in QEMU (udev backend, two monitors, two cards, seatd, uinput devices);
+  without `/dev/kvm` too, about eight minutes in all (name sections to run only those). It needs a kernel
+  (`--kernel DIR`; how to get one is at its top). Run it after touching `src/backend/udev.rs`, `across.rs`, monitors, input
+  devices or VT switching: its first run found four bugs.
 - Windows have a placement (`Uwc::place`): canvas windows follow the viewport and zoom; pinned and fullscreen
   windows are fixed to the screen at zoom 1. Drawing, hit-testing (`window_under`), the pointer location given to
   the seat and drags all go through it; never compute a window's screen position from the viewport directly.
