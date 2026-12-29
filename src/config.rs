@@ -84,6 +84,7 @@ pub enum Action {
     SwitchWindows(i32),
     FocusDirection(Dir),
     MoveWindow(Dir),
+    MoveGroup(Dir),
     ResizeWindow(Dir),
     PanView(Dir),
     Zoom(f64),
@@ -130,6 +131,8 @@ pub enum Action {
     BookmarkSave(usize),
     BookmarkGoto(usize),
     DragMove,
+    /// With the windows next to it (group.rs).
+    DragMoveGroup,
     DragResize,
     DragPan,
     SwitchVt(i32),
@@ -178,6 +181,7 @@ impl KeyBind {
             Action::PanView(_)
                 | Action::Zoom(_)
                 | Action::MoveWindow(_)
+                | Action::MoveGroup(_)
                 | Action::ResizeWindow(_)
                 | Action::ScaleWindow(_)
                 | Action::TileRatio(_)
@@ -425,6 +429,8 @@ pub struct Config {
     /// The focus look (border, shadow, dim) crossfades between windows over this long; 0 = jumps.
     pub focus_ms: f64,
     pub move_step: f64,
+    /// Windows at most this far apart move together in a group.
+    pub group_gap: f64,
     pub zoom_scroll: f64,
     /// Zoom is told to clients only after it stayed put this long.
     pub zoom_settle_ms: f64,
@@ -616,6 +622,7 @@ impl Config {
             close_ms: 160.0,
             focus_ms: 0.0,
             move_step: 50.0,
+            group_gap: 24.0,
             zoom_scroll: 1.1,
             zoom_settle_ms: 200.0,
             zoom_render_scale_min: 1.0,
@@ -1339,6 +1346,7 @@ fn parse_action(n: &Node) -> Result<Action> {
         "switch-windows-back" => Action::SwitchWindows(-1),
         "focus-direction" => Action::FocusDirection(dir()?),
         "move-window" => Action::MoveWindow(dir()?),
+        "move-group" => Action::MoveGroup(dir()?),
         "resize-window" => Action::ResizeWindow(dir()?),
         "pan-view" => Action::PanView(dir()?),
         "zoom" => {
@@ -1409,6 +1417,7 @@ fn parse_action(n: &Node) -> Result<Action> {
             }
         }
         "drag-move" => Action::DragMove,
+        "drag-move-group" => Action::DragMoveGroup,
         "drag-resize" => Action::DragResize,
         "drag-pan" => Action::DragPan,
         "switch-vt" => {

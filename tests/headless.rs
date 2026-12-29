@@ -3281,6 +3281,11 @@ fn taskbars_list_and_control_windows() {
     ha.activate(&seat);
     c.sync();
     assert_eq!(win(&uwc.state(), "A")["minimized"], false, "activating a minimized window restores it");
+    uwc.ok("view 4");
+    ha.activate(&seat);
+    c.sync();
+    let s = uwc.state();
+    assert_eq!((&s["monitors"][0]["tags"][0]["active"], &win(&s, "A")["focused"]), (&true.into(), &true.into()));
 
     hb.set_maximized();
     c.sync();
@@ -5546,6 +5551,39 @@ fn one_key_starts_a_program_and_brings_and_hides_its_window() {
     let got = read();
     let _ = std::fs::remove_file(&log);
     assert_eq!(got, "go\n");
+}
+
+#[test]
+fn windows_that_lie_together_are_dragged_together() {
+    let config = "options { view-ms 0; move-ms 0; open-ms 0; snap-distance 8; }\nbinds { MouseLeft { drag-move-group; }\n MouseMiddle { drag-move; }\n A { move-group \"right\"; } }";
+    let mut uwc = Uwc::start("group", Some(config));
+    let mut c = uwc.connect();
+    let _w: Vec<Window> = ["A", "B", "C", "D"].iter().map(|t| c.window(t, 100, 100)).collect();
+    let s = uwc.wait("four", |s| s["windows"].as_array().unwrap().len() == 4);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    uwc.ok("panto 0 0");
+    let lay = |uwc: &mut Uwc| {
+        // A, B next to it, C below B, D on its own.
+        for (t, x, y) in [("A", 100, 100), ("B", 212, 100), ("C", 212, 212), ("D", 600, 400)] {
+            uwc.ok(&format!("move {} {x} {y}", id(t)));
+        }
+    };
+    let at = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        ["A", "B", "C", "D"].map(|t| (num(&win(&s, t)["x"]) as i32, num(&win(&s, t)["y"]) as i32))
+    };
+    lay(&mut uwc);
+    pointer_drag(&mut c, 0x110, (150, 150), (190, 250));
+    assert_eq!(at(&mut uwc), [(140, 200), (252, 200), (252, 312), (600, 400)]);
+    // Just the one, with the other bind.
+    lay(&mut uwc);
+    pointer_drag(&mut c, 0x112, (150, 150), (150, 450));
+    assert_eq!(at(&mut uwc), [(100, 400), (212, 100), (212, 212), (600, 400)]);
+    // With keys.
+    lay(&mut uwc);
+    uwc.ok(&format!("focus {}", id("C")));
+    uwc.tap(K_A);
+    assert_eq!(at(&mut uwc), [(150, 100), (262, 100), (262, 212), (600, 400)]);
 }
 
 #[test]

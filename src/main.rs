@@ -20,6 +20,7 @@ mod extras;
 mod focus;
 mod frames;
 mod gamma;
+mod group;
 mod handlers;
 mod held;
 mod hints;

@@ -485,7 +485,8 @@ impl Uwc {
                             self.guides.list = guides;
                             self.deco_commit.increment();
                         }
-                        self.move_client(id, x, y)
+                        self.move_client(id, x, y);
+                        self.drag_group_to(id, x - orig.x, y - orig.y);
                     }
                 }
             }
@@ -513,6 +514,7 @@ impl Uwc {
         }
         // A tile is lifted out of its slot; where it is dropped decides what happens (tile_drop).
         self.drag = Some(Drag::Move { id: c.id, start: self.cursor, orig: c.pin.unwrap_or(c.canvas) });
+        self.drag_along = Default::default();
         self.drag_last = self.cursor;
         self.damage();
     }
@@ -580,11 +582,15 @@ impl Uwc {
             match bind {
                 // Over nothing, a move or resize bind falls through to the click handling below.
                 // Focusing raises the window, which reorders `clients`: find it again by id.
-                Some(Action::DragMove) => {
+                Some(a @ (Action::DragMove | Action::DragMoveGroup)) => {
                     if let Some(id) = under.map(|i| self.clients[i].id) {
                         self.focus_client(Some(id));
                         if let Some(i) = self.client_index(id) {
-                            self.begin_move(i);
+                            if a == Action::DragMoveGroup {
+                                self.begin_move_group(i);
+                            } else {
+                                self.begin_move(i);
+                            }
                         }
                         return;
                     }

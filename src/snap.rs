@@ -62,7 +62,13 @@ impl Uwc {
         let others: Vec<Rectangle<f64, smithay::utils::Logical>> = self
             .clients
             .iter()
-            .filter(|c| c.id != id && self.visible_on(self.cur, c) && c.pin.is_none() && !c.fullscreen)
+            .filter(|c| {
+                c.id != id
+                    && !self.moves_along(id, c.id)
+                    && self.visible_on(self.cur, c)
+                    && c.pin.is_none()
+                    && !c.fullscreen
+            })
             .map(|c| c.rect())
             .collect();
         let lines = |r: &Rectangle<f64, smithay::utils::Logical>, vertical: bool| -> Vec<(f64, (f64, f64))> {
