@@ -28,8 +28,9 @@ use smithay::{
 };
 
 use crate::{
-    color::{Colors, Converted, CONVERSION, CURVES, ENCODE},
+    color::{Colors, Converted, CONVERSION, CURVES, ENCODE, PROFILE},
     config::{Color, Gradient},
+    icc::LOOK,
     render::UwcElement,
 };
 
@@ -394,6 +395,7 @@ pub struct Shaders {
     /// The same for pictures with other colors; `None` if it did not compile (their colors are off then).
     pub convert: Option<GlesTexProgram>,
     pub encode: Option<GlesTexProgram>,
+    pub profile: Option<GlesTexProgram>,
     /// (down, up) passes of the blur; `None` if they did not compile (windows then show no blur).
     pub blur: Option<(GlesTexProgram, GlesTexProgram)>,
     /// The brightness/saturation/noise pass over a blurred backdrop; `None` if it did not compile.
@@ -513,13 +515,18 @@ impl Shaders {
         let f2 = |n| UniformName::new(n, UniformType::_2f);
         let convert = or_else(
             "HDR pictures have the wrong colors",
-            format!("{TEXTURE}{CURVES}{CONVERSION}{CONVERTED}{ROUND}"),
+            format!("{TEXTURE}{CURVES}{LOOK}{CONVERSION}{CONVERTED}{ROUND}"),
             &[&corners[..], &crate::color::uniform_names()].concat(),
         );
         let encode = or_else(
             "there is no HDR mode",
             format!("{TEXTURE}{CURVES}{ENCODE}{ENCODED}"),
             &[UniformName::new("u_matrix", UniformType::Matrix3x3), UniformName::new("u_white", UniformType::_3f)],
+        );
+        let profile = or_else(
+            "monitors get no ICC profile",
+            format!("{TEXTURE}{CURVES}{LOOK}{PROFILE}{ENCODED}"),
+            &[UniformName::new("u_matrix", UniformType::Matrix3x3), UniformName::new("u_table", UniformType::_1i)],
         );
         let uniforms = [f2("u_halfpixel"), f1("u_offset")];
         let no_blur = "windows show no blur";
@@ -533,7 +540,7 @@ impl Shaders {
         );
         let uniforms = [f2("u_from"), f2("u_span"), f2("u_size"), f2("u_texels"), f1("u_tile")];
         let picture = or_else("background-image shows nothing", format!("{TEXTURE}{PICTURE}"), &uniforms);
-        Ok(Shaders { boxes, shadow, round, convert, encode, blur, tweak, picture })
+        Ok(Shaders { boxes, shadow, round, convert, encode, profile, blur, tweak, picture })
     }
 }
 
@@ -868,6 +875,9 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for RoundedElem
             u1("u_radius", radius as f32),
         ];
         uniforms.extend(self.color.iter().flat_map(|c| c.how.uniforms()));
+        if let Some(table) = self.color.as_ref().and_then(|c| c.table.as_ref()) {
+            crate::icc::at_hand(frame, table)?;
+        }
         frame.override_default_tex_program(self.program.clone(), uniforms);
         let res = self.inner.draw(frame, src, dst, damage, opaque_regions);
         frame.clear_tex_program_override();

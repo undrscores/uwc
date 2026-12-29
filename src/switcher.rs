@@ -264,7 +264,7 @@ impl Uwc {
                 out.push(crate::render::black_box(shaders, &c.deco_ids[1], commit, content, corner));
                 continue;
             }
-            let colors = c.surface().map(|s| self.colors_on(m, &s)).unwrap_or_default();
+            let colors = c.surface().map(|s| self.colors_on(renderer, m, &s)).unwrap_or_default();
             for e in c.render_content(renderer, from, scale, 1.0) {
                 let e = RescaleRenderElement::from_element(e, from, z);
                 out.push(RoundedElement::wrap(e, shaders, &colors, content, corner, Scale::from(scale)));

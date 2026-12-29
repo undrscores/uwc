@@ -204,6 +204,8 @@ pub struct Shown {
     damage: DamageSnapshot<i32, Buffer>,
     /// The shader that draws it, if not the ordinary one.
     through: Option<(GlesTexProgram, Vec<Uniform<'static>>)>,
+    /// The table that one looks things up in (icc.rs).
+    table: Option<GlesTexture>,
 }
 
 impl Shown {
@@ -214,11 +216,16 @@ impl Shown {
         at: Rectangle<i32, Physical>,
         damage: DamageSnapshot<i32, Buffer>,
     ) -> Shown {
-        Shown { id, texture, size, at, damage, through: None }
+        Shown { id, texture, size, at, damage, through: None, table: None }
     }
 
-    pub fn through(self, program: GlesTexProgram, uniforms: Vec<Uniform<'static>>) -> Shown {
-        Shown { through: Some((program, uniforms)), ..self }
+    pub fn through(
+        self,
+        program: GlesTexProgram,
+        uniforms: Vec<Uniform<'static>>,
+        table: Option<GlesTexture>,
+    ) -> Shown {
+        Shown { through: Some((program, uniforms)), table, ..self }
     }
 
     /// Where on the monitor a piece of the picture is, relative to all of it. (Larger or smaller, a pixel is mixed
@@ -286,6 +293,9 @@ impl RenderElement<GlesRenderer> for Shown {
             Some((program, uniforms)) => (Some(program), uniforms.as_slice()),
             None => (None, &[][..]),
         };
+        if let Some(table) = &self.table {
+            crate::icc::at_hand(frame, table)?;
+        }
         let turn = Transform::Normal;
         frame.render_texture_from_to(&self.texture, src, dst, damage, opaque, turn, 1.0, program, uniforms)
     }

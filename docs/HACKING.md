@@ -115,6 +115,7 @@ Drawing
 src/render.rs             the canvas as a list of render elements (zoom = RescaleRenderElement)
 src/deco.rs               decoration shaders: rounded box/ring with gradients, shadow, rounded window content
 src/color.rs              what the numbers of a picture mean, and turning them into those of a monitor (unit-tested)
+src/icc.rs                ICC profiles of monitors and pictures, as tables for the GPU (unit-tested)
 src/color_management.rs   wp-color-management-v1: programs that say what theirs mean
 src/blur.rs               background blur: a pre-pass draws what is behind a window, dual Kawase filter, element under the window
 src/background_effect.rs  ext-background-effect: the parts that ask for blur

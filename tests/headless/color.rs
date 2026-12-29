@@ -1,4 +1,4 @@
-//! Colors: what programs can say about their pictures (wp-color-management-v1), and monitors in HDR mode.
+//! Colors: what programs can say about their pictures (wp-color-management-v1), monitors in HDR mode and ICC profiles.
 
 use super::*;
 use wayland_client::WEnum;
@@ -91,7 +91,7 @@ fn programs_say_what_their_colors_are() {
     let has = |what: &str| offer.iter().any(|o| o == what);
     assert_eq!(offer.last().unwrap(), "done");
     assert!(has("intent 0") && has("tf 11") && has("primaries 6") && has("feature 1"), "{offer:?}");
-    assert!(!has("feature 0"), "no ICC profiles");
+    assert!(has("feature 0"), "ICC profiles");
     assert!(!has("tf 9") && has("tf 14"), "sRGB's curve has a new name in version 2");
     manager(&c, 1);
     let old = said(&mut c);
@@ -152,7 +152,7 @@ fn nonsense_about_colors_is_refused() {
         }
     };
     type Wrong = Box<dyn Fn(&manager::WpColorManagerV1, &wl_surface::WlSurface, &Qh)>;
-    let wrong: [(&str, u32, Wrong); 14] = [
+    let wrong: [(&str, u32, Wrong); 13] = [
         ("params", 1, Box::new(creating(|p| p.set_tf_named(TransferFunction::Gamma22)))),
         ("params", 1, Box::new(creating(|p| p.set_primaries_named(Primaries::Srgb)))),
         ("params", 3, Box::new(creating(|p| p.set_tf_named(TransferFunction::Log100)))),
@@ -173,13 +173,6 @@ fn nonsense_about_colors_is_refused() {
             0,
             Box::new(|m, _, qh| {
                 m.create_parametric_creator(qh, ()).create(qh, ());
-            }),
-        ),
-        (
-            "color_manager",
-            0,
-            Box::new(|m, _, qh| {
-                m.create_icc_creator(qh, ());
             }),
         ),
         (
@@ -230,6 +223,108 @@ fn nonsense_about_colors_is_refused() {
             other => panic!("{i} is not refused: {other:?}"),
         }
     }
+}
+
+/// A file with `data` in it, for a profile.
+fn file_of(name: &str, data: &[u8]) -> std::fs::File {
+    let path = std::env::temp_dir().join(format!("uwc-test-{}-{name}", std::process::id()));
+    std::fs::write(&path, data).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    file
+}
+
+#[test]
+fn a_picture_with_an_icc_profile() {
+    use std::os::fd::{AsFd, BorrowedFd};
+    let mut uwc = Uwc::start("icc", None);
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let m = manager(&c, 3);
+    said(&mut c);
+    // Not from the start of the file: the length and the offset count.
+    let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+    let good = file_of("good.icc", &[&[7; 5][..], &p3, &[7; 9]].concat());
+    let size = p3.len() as u32;
+    let made = |file: BorrowedFd<'_>, offset: u32, size: u32| {
+        let creator = m.create_icc_creator(&qh, ());
+        creator.set_icc_file(file, offset, size);
+        creator.create(&qh, ())
+    };
+    let description = made(good.as_fd(), 5, size);
+    assert_eq!(said(&mut c), ["ready 0 1"]);
+    let w = c.window("photo", 300, 200);
+    let of = m.get_surface(&w.surface, &qh, ());
+    of.set_image_description(&description, RenderIntent::Perceptual);
+    w.surface.commit();
+    assert_eq!(said(&mut c), [""; 0]);
+    // One that is none, or is about something else, is no reason to throw the program out.
+    made(good.as_fd(), 0, size);
+    let gray = moxcms::ColorProfile::new_gray_with_gamma(2.2).encode().unwrap();
+    made(file_of("gray.icc", &gray).as_fd(), 0, gray.len() as u32);
+    assert_eq!(said(&mut c), ["failed 1", "failed 1"]);
+    assert_eq!(win(&uwc.state(), "photo")["title"], "photo", "still there");
+
+    let (pipe, _other) = std::io::pipe().unwrap();
+    let null = std::fs::File::create("/dev/null").unwrap();
+    type Wrong<'a> = &'a dyn Fn(&icc::WpImageDescriptionCreatorIccV1);
+    let wrong: [(u32, Wrong<'_>); 6] = [
+        (1, &|i| (0..2).for_each(|_| i.set_icc_file(good.as_fd(), 5, size))),
+        (2, &|i| i.set_icc_file(pipe.as_fd(), 0, size)),
+        (2, &|i| i.set_icc_file(null.as_fd(), 0, size)),
+        (3, &|i| i.set_icc_file(good.as_fd(), 5, 0)),
+        (3, &|i| i.set_icc_file(good.as_fd(), 0, (32 << 20) + 1)),
+        (4, &|i| i.set_icc_file(good.as_fd(), 20, size)),
+    ];
+    let refused = |set: Wrong<'_>, create: bool| {
+        use wayland_client::{backend::WaylandError, DispatchError};
+        let mut c = uwc.connect();
+        let qh = c.queue.handle();
+        let creator = manager(&c, 3).create_icc_creator(&qh, ());
+        set(&creator);
+        if create {
+            creator.create(&qh, ());
+        }
+        match c.queue.roundtrip(&mut c.app) {
+            Err(DispatchError::Backend(WaylandError::Protocol(e))) => e.code,
+            other => panic!("not refused: {other:?}"),
+        }
+    };
+    for (code, set) in wrong {
+        assert_eq!(refused(set, false), code);
+    }
+    assert_eq!(refused(&|_| {}, true), 0, "without a profile");
+}
+
+#[test]
+fn a_monitor_with_an_icc_profile() {
+    let mut uwc = Uwc::start("icc-monitor", Some("monitor \"HEADLESS-1\" { icc \"mine.icc\" }"));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let output: wl_output::WlOutput = c.globals.bind(&qh, 4..=4, ()).unwrap();
+    let screen = manager(&c, 3).get_output(&output, &qh, ());
+    said(&mut c);
+    // There is no such file: nothing changes. It is used as soon as it is there.
+    assert!(uwc.state()["monitors"][0]["icc"].is_null());
+    let file = uwc.dir.join("mine.icc");
+    std::fs::write(&file, moxcms::ColorProfile::new_display_p3().encode().unwrap()).unwrap();
+    uwc.wait("the profile", |s| s["monitors"][0]["icc"] == "mine.icc");
+    // Programs hear that it has other colors: Display P3's.
+    assert_eq!(said(&mut c), ["output changed"]);
+    let description = screen.get_image_description(&qh, ());
+    c.sync();
+    c.app.colors.clear();
+    assert_eq!(about(&mut c, &description), ["primaries 9", SDR[1], SDR[2], SDR[3], SDR[4]]);
+    // Another one in the same file, and one that is no good.
+    std::fs::write(&file, moxcms::ColorProfile::new_adobe_rgb().encode().unwrap()).unwrap();
+    let start = Instant::now();
+    while said(&mut c).is_empty() {
+        assert!(start.elapsed().as_secs() < 5, "the monitor has the colors it had");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(&file, "nonsense").unwrap();
+    uwc.wait("it is not used", |s| s["monitors"][0]["icc"].is_null());
+    assert_eq!(said(&mut c), ["output changed"]);
 }
 
 #[test]

@@ -10,12 +10,12 @@ use std::sync::{Mutex, PoisonError};
 use smithay::{
     backend::renderer::{
         element::Id,
-        gles::{Uniform, UniformName, UniformType, UniformValue},
+        gles::{GlesRenderer, GlesTexture, Uniform, UniformName, UniformType, UniformValue},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
 };
 
-use crate::{color_management::described, deco::u1, state::Uwc};
+use crate::{color_management::described, deco::u1, icc::Table, state::Uwc};
 
 /// Where red, green, blue and white are (CIE 1931 x and y).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,6 +37,21 @@ impl Primaries {
     pub const ADOBE_RGB: Primaries = Primaries([[0.64, 0.33], [0.21, 0.71], [0.15, 0.06], D65]);
 
     /// The matrix to CIE XYZ, white having a Y of 1; None if these are no colors to make others of.
+    /// Those of a monitor whose red, green and blue are these amounts of BT.2020's.
+    pub fn of_wide(own: Matrix) -> Option<Primaries> {
+        let wide = Primaries::BT2020.to_xyz()?;
+        let points = own.map(|light| {
+            let [x, y, z] = apply(&wide, light);
+            [x / (x + y + z), y / (x + y + z)]
+        });
+        let own = Primaries([points[0], points[1], points[2], D65]);
+        own.to_xyz()?;
+        // Rounding is no reason to call it something else.
+        let near = |p: &Primaries| p.0.iter().flatten().zip(own.0.iter().flatten()).all(|(a, b)| (a - b).abs() < 0.002);
+        let known = [Primaries::SRGB, Primaries::DISPLAY_P3, Primaries::ADOBE_RGB, Primaries::BT2020];
+        Some(known.into_iter().find(near).unwrap_or(own))
+    }
+
     fn to_xyz(self) -> Option<Matrix> {
         let xyz = |[x, y]: [f64; 2]| (y > 0.0).then_some([x / y, 1.0, (1.0 - x - y) / y]);
         let [r, g, b, w] = self.0;
@@ -98,7 +113,7 @@ pub enum Curve {
 }
 
 /// What a picture says about its numbers. Light is in cd/m².
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Description {
     pub primaries: Primaries,
     pub curve: Curve,
@@ -112,6 +127,8 @@ pub struct Description {
     pub target_light: Option<(f64, f64)>,
     pub max_cll: Option<u32>,
     pub max_fall: Option<u32>,
+    /// The numbers go through this first, and then are what the rest says (icc.rs).
+    pub table: Option<Table>,
 }
 
 impl Description {
@@ -131,6 +148,7 @@ impl Description {
             target_light: None,
             max_cll: None,
             max_fall: None,
+            table: None,
         }
     }
 
@@ -145,12 +163,14 @@ impl Description {
         target_light: None,
         max_cll: None,
         max_fall: None,
+        table: None,
     };
 
     /// The numbers are what uwc draws with already. (Which of the two curves sRGB means is an old dispute; the
     /// difference is not worth a detour for every window of a program that says what all others leave out.)
     fn is_ordinary(&self) -> bool {
-        self.primaries == Primaries::SRGB
+        self.table.is_none()
+            && self.primaries == Primaries::SRGB
             && matches!(self.curve, Curve::Srgb | Curve::Power(2.2))
             && self.max == self.white
     }
@@ -198,12 +218,13 @@ impl Description {
             room: room as f32,
             peak: peak as f32,
             from_light: is_light.then_some(self.white),
+            table: self.table.clone(),
         })
     }
 }
 
 /// The numbers for the shader (`CONVERT`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Conversion {
     curve: f32,
     power: f32,
@@ -213,6 +234,7 @@ pub struct Conversion {
     peak: f32,
     /// The white of numbers that a monitor in HDR mode can have as they are (direct.rs).
     from_light: Option<f64>,
+    table: Option<Table>,
 }
 
 impl Conversion {
@@ -231,11 +253,17 @@ impl Conversion {
             u1("u_knee", knee),
             u1("u_room", self.room.max(knee + 0.001)),
             u1("u_peak", self.peak.max(knee + 0.001)),
+            u1("u_look", if self.table.is_some() { 1.0 } else { 0.0 }),
+            table_place(),
         ]
     }
 }
 
-/// From sRGB's primaries to BT.2020's, column by column, for a monitor in HDR mode.
+pub fn table_place() -> Uniform<'static> {
+    Uniform::new("u_table", UniformValue::_1i(crate::icc::PLACE))
+}
+
+/// From sRGB's primaries to BT.2020's, column by column, for a monitor in HDR mode or with a profile.
 pub fn to_bt2020() -> [f32; 9] {
     let m = between(Primaries::SRGB, Primaries::BT2020).expect("both are real");
     std::array::from_fn(|i| m[i % 3][i / 3] as f32)
@@ -245,7 +273,8 @@ pub fn to_bt2020() -> [f32; 9] {
 pub fn uniform_names() -> Vec<UniformName<'static>> {
     let f1 = |n| UniformName::new(n, UniformType::_1f);
     let mut all = vec![UniformName::new("u_matrix", UniformType::Matrix3x3)];
-    all.extend(["u_curve", "u_power", "u_scale", "u_knee", "u_room", "u_peak"].map(f1));
+    all.extend(["u_curve", "u_power", "u_scale", "u_knee", "u_room", "u_peak", "u_look"].map(f1));
+    all.push(UniformName::new("u_table", UniformType::_1i));
     all
 }
 
@@ -276,6 +305,7 @@ uniform mat3 u_matrix;
 uniform float u_knee;
 uniform float u_room;
 uniform float u_peak;
+uniform float u_look;
 
 float srgb(float v) {
     float a = abs(v);
@@ -301,6 +331,9 @@ vec3 light_of(vec3 v) {
 }
 
 vec3 convert(vec3 v) {
+    if (u_look > 0.5) {
+        v = look(v);
+    }
     vec3 light = u_matrix * (light_of(v) * u_scale);
     float top = max(light.r, max(light.g, light.b));
     if (top > u_knee) {
@@ -328,6 +361,15 @@ vec3 encode(vec3 v) {
 }
 ";
 
+/// For a monitor with a profile: from what uwc draws with to its own numbers.
+pub const PROFILE: &str = r"
+uniform mat3 u_matrix;
+
+vec3 encode(vec3 v) {
+    return look(power(max(u_matrix * power(v, 2.2), 0.0), 1.0 / 2.2));
+}
+";
+
 /// How to draw a surface that says something about its colors.
 #[derive(Clone)]
 pub struct Converted {
@@ -335,24 +377,26 @@ pub struct Converted {
     /// how the damage tracking gets to know.
     pub id: Id,
     pub how: Conversion,
+    /// The table of `how`, where the GPU has it.
+    pub table: Option<GlesTexture>,
 }
 
 /// In a surface's data: its conversions (monitors differ) and their names.
 #[derive(Default)]
-struct Names(Mutex<Vec<Converted>>);
+struct Names(Mutex<Vec<(Id, Conversion)>>);
 
 impl Names {
-    fn of(&self, how: Conversion) -> Converted {
+    fn of(&self, how: &Conversion) -> Id {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(c) = all.iter().find(|c| c.how == how) {
-            return c.clone();
+        if let Some((id, _)) = all.iter().find(|(_, h)| h == how) {
+            return id.clone();
         }
         // (A game changes its mind now and then, not all the time.)
         if all.len() >= 8 {
             all.remove(0);
         }
-        all.push(Converted { id: Id::new(), how });
-        all[all.len() - 1].clone()
+        all.push((Id::new(), how.clone()));
+        all[all.len() - 1].0.clone()
     }
 }
 
@@ -368,20 +412,23 @@ impl Colors {
 
 impl Uwc {
     /// For drawing `surface` and what is in it on monitor `m`.
-    pub fn colors_on(&self, m: usize, surface: &WlSurface) -> Colors {
+    pub fn colors_on(&self, renderer: &mut GlesRenderer, m: usize, surface: &WlSurface) -> Colors {
         let room = if self.captures.drawing { 1.0 } else { self.monitors.get(m).map_or(1.0, |m| m.hdr.room()) };
-        self.colors(surface, room)
+        self.colors(renderer, surface, room)
     }
 
-    pub fn colors(&self, surface: &WlSurface, room: f64) -> Colors {
+    pub fn colors(&self, renderer: &mut GlesRenderer, surface: &WlSurface, room: f64) -> Colors {
         if !self.color.in_use() {
             return Colors::default();
         }
         let mut all = Vec::new();
         described(surface, |s, data, d| {
             if let Some(how) = d.conversion(room) {
-                let names = data.data_map.get_or_insert_threadsafe(Names::default);
-                all.push((Id::from_wayland_resource(s), names.of(how)));
+                let table = how.table.as_ref().map(|t| t.texture(renderer)).transpose();
+                // (Only of a GPU that cannot do OpenGL ES 3: the picture as it is then.)
+                let Ok(table) = table.inspect_err(|e| tracing::warn!("an ICC profile: {e}")) else { return };
+                let id = data.data_map.get_or_insert_threadsafe(Names::default).of(&how);
+                all.push((Id::from_wayland_resource(s), Converted { id, how, table }));
             }
         });
         Colors(all)
@@ -426,12 +473,12 @@ mod tests {
 
     #[test]
     fn what_a_monitor_in_hdr_mode_can_have_as_it_is() {
-        let hdr10 = Description::new(Primaries::BT2020, Curve::Pq);
+        let hdr10 = || Description::new(Primaries::BT2020, Curve::Pq);
         let is = |d: Description, room| d.conversion(room).unwrap().is_from_light(203.0);
-        assert!(is(hdr10, 4.0) && !is(hdr10, 1.0));
-        assert!(!hdr10.conversion(4.0).unwrap().is_from_light(300.0), "its white is not that of the desktop");
-        assert!(is(Description { max_cll: Some(800), ..hdr10 }, 4.0));
-        assert!(!is(Description { max_cll: Some(1000), ..hdr10 }, 4.0), "more than there is room for is bent");
+        assert!(is(hdr10(), 4.0) && !is(hdr10(), 1.0));
+        assert!(!hdr10().conversion(4.0).unwrap().is_from_light(300.0), "its white is not that of the desktop");
+        assert!(is(Description { max_cll: Some(800), ..hdr10() }, 4.0));
+        assert!(!is(Description { max_cll: Some(1000), ..hdr10() }, 4.0), "more than there is room for is bent");
         assert!(!is(Description::new(Primaries::DISPLAY_P3, Curve::Pq), 4.0));
         assert!(!is(Description::new(Primaries::BT2020, Curve::Hlg), 4.0));
     }

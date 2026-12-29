@@ -468,13 +468,14 @@ impl Config {
         }
     }
 
-    /// Shader files and pictures are watched like includes: saving one reloads the config, which reads it again.
+    /// Shader files, pictures and ICC profiles are watched like includes: saving one reloads the config, which reads it again.
     fn watch_looks(&mut self, nodes: &[Node]) {
         let global = [&self.background_shader, &self.background_image, &self.deco.border_shader];
         let tags = self.tag_looks.iter().flat_map(|l| [&l.background_shader, &l.background_image]).flatten();
         let rules = nodes.iter().filter(|n| n.name == "rule").flat_map(|n| &n.kids);
         let rules = rules.filter(|k| k.name == "border-shader").filter_map(|k| k.arg_str(0));
-        let all = global.into_iter().chain(tags).map(String::as_str).chain(rules).filter(|s| !s.is_empty());
+        let global = global.into_iter().chain(self.monitors.iter().filter_map(|m| m.icc.as_ref()));
+        let all = global.chain(tags).map(String::as_str).chain(rules).filter(|s| !s.is_empty());
         for p in all.map(|s| resolve(s, &self.dir)).collect::<Vec<_>>() {
             if !self.files.contains(&p) {
                 self.files.push(p);

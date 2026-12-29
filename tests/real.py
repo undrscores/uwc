@@ -553,7 +553,8 @@ def browser():
          f"--user-data-dir={n.SP}/chrome",
          *[f"file://{n.SP}/{name}.html" for name in ["Alpha", "Beta"]])
     title = lambda name: next((w for w in cmd("state")["windows"] if w["title"].startswith(name)), None)
-    a = need("the first tab", lambda: title("Alpha"))["id"]
+    # (Its first start takes long on a busy machine.)
+    a = need("the first tab", lambda: title("Alpha"), 60)["id"]
     check("it gives its window an icon", lambda: (title("Alpha")["icon"] or "").endswith(".pam"))
     cmd(f"resize {a} 800 500"); cmd(f"move {a} 100 100"); cmd("home")
     check("resizes", lambda: geometry(a), (800, 500))
