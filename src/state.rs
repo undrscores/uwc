@@ -387,6 +387,8 @@ pub struct Monitor {
     /// An eased move in progress: the view `vp[tag]` is heading for.
     /// The eased move in progress, and the tag it belongs to.
     pub target: Option<(usize, Viewport)>,
+    /// The views before this one (history.rs).
+    pub history: crate::history::History,
     /// Sharp zoom: the zoom this monitor's windows are told, once it has settled.
     pub settled_zoom: f64,
     /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
@@ -1886,15 +1888,13 @@ impl Uwc {
         let tagset = self.tagset;
         let Some(m) = self.monitors.get_mut(cur) else { return };
         if let Some(prev) = m.overview.take() {
-            *m.viewport_mut(tagset) = prev;
+            self.with_viewport_eased(|v, _| *v = prev);
         } else if let Some(first) = rects.first() {
             let all = rects.iter().fold(*first, |a, r| a.merge(*r));
-            let before = m.viewport(tagset);
-            m.viewport_mut(tagset).fit((all.loc.x, all.loc.y, all.size.w, all.size.h), screen, 60.0);
-            m.overview = Some(before);
+            let before = m.target_viewport(tagset);
+            self.with_viewport_eased(|v, _| v.fit((all.loc.x, all.loc.y, all.size.w, all.size.h), screen, 60.0));
+            self.monitors[cur].overview = Some(before);
         }
-        self.refresh_pointer();
-        self.damage();
     }
 
     // ---- actions ------------------------------------------------------------------------
@@ -1919,6 +1919,9 @@ impl Uwc {
             Action::ViewPrevious => {
                 let p = self.prev_tagset;
                 self.set_tagset(p);
+            }
+            Action::ViewHistory { back } => {
+                self.view_history(*back);
             }
             Action::FocusNext => self.focus_visible_cycle(true),
             Action::FocusPrevious => self.focus_visible_cycle(false),

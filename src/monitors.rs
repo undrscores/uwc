@@ -211,6 +211,7 @@ impl Uwc {
                     overview: None,
                     bookmarks: [[None; 9]; TAGCOUNT],
                     target: None,
+                    history: Default::default(),
                     settled_zoom: 1.0,
                     seen_zoom: 1.0,
                     powered: true,

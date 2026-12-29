@@ -71,6 +71,9 @@ pub enum Action {
     SendToTag(usize),
     ViewAll,
     ViewPrevious,
+    ViewHistory {
+        back: bool,
+    },
     FocusNext,
     FocusPrevious,
     FocusDirection(Dir),
@@ -339,6 +342,8 @@ pub struct Config {
     pub pan_step: f64,
     /// How long eased view moves (pan keys, centre, fit, bookmarks, home) take; 0 = jump.
     pub view_ms: f64,
+    /// How long a view has to be still for `view-back` to return to it.
+    pub view_history_ms: f64,
     pub pan_momentum_ms: f64,
     /// Screen px the view moves per unit of swipe-pan finger travel (the canvas follows the fingers).
     pub swipe_gain: f64,
@@ -436,6 +441,8 @@ impl Default for Config {
 pub const BTN_LEFT: u32 = 0x110;
 pub const BTN_RIGHT: u32 = 0x111;
 pub const BTN_MIDDLE: u32 = 0x112;
+pub const BTN_SIDE: u32 = 0x113;
+pub const BTN_EXTRA: u32 = 0x114;
 
 pub fn config_path(arg: Option<&str>) -> Option<PathBuf> {
     if let Some(p) = arg {
@@ -528,6 +535,7 @@ impl Config {
             vars: HashMap::new(),
             pan_step: 200.0,
             view_ms: 180.0,
+            view_history_ms: 600.0,
             pan_momentum_ms: 600.0,
             swipe_gain: 2.0,
             swipe_threshold: 60.0,
@@ -1176,6 +1184,9 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
         "MouseLeft" => Some(BTN_LEFT),
         "MouseRight" => Some(BTN_RIGHT),
         "MouseMiddle" => Some(BTN_MIDDLE),
+        // The two buttons at the side.
+        "MouseBack" => Some(BTN_SIDE),
+        "MouseForward" => Some(BTN_EXTRA),
         _ => None,
     };
     if let Some(button) = button {
@@ -1243,6 +1254,8 @@ fn parse_action(n: &Node) -> Result<Action> {
         "send-to-tag" => Action::SendToTag(tag()?),
         "view-all" => Action::ViewAll,
         "view-previous" => Action::ViewPrevious,
+        "view-back" => Action::ViewHistory { back: true },
+        "view-forward" => Action::ViewHistory { back: false },
         "focus-next-window" => Action::FocusNext,
         "focus-previous-window" => Action::FocusPrevious,
         "focus-direction" => Action::FocusDirection(dir()?),

@@ -5579,3 +5579,52 @@ fn new_windows_open_in_a_free_spot() {
     assert_eq!(rect4(&uwc.state(), "E"), (450 + off, 250 + off, 100, 100));
     assert!(uwc.cmd("set new-window-placement \"left\"")["error"].as_str().unwrap().contains("\"free\""));
 }
+
+// ---- back and forward ------------------------------------------------------------------------
+
+#[test]
+fn the_view_goes_back_and_forward() {
+    let config = "options { view-history-ms 0 }
+        binds { Mod+MouseBack { view-back; }; Mod+MouseForward { view-forward; }; Mod+O { overview; } }";
+    let mut uwc = Uwc::start("history", Some(config));
+    let at = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let m = &s["monitors"][0];
+        let tag = m["tags"].as_array().unwrap().iter().position(|t| t["active"] == true).unwrap() + 1;
+        (tag, num(&m["viewport"]["x"]), num(&m["viewport"]["zoom"]))
+    };
+    assert!(uwc.cmd("back")["error"].as_str().unwrap().contains("no view"));
+    uwc.ok("pan 3000 0");
+    uwc.ok("view 2");
+    uwc.ok("zoom 0.5 0 0");
+    uwc.ok("back");
+    assert_eq!(at(&mut uwc), (2, 0.0, 1.0));
+    uwc.ok("back");
+    assert_eq!(at(&mut uwc), (1, 3000.0, 1.0), "another tag is a step like any other");
+    uwc.ok("back");
+    assert_eq!(at(&mut uwc), (1, 0.0, 1.0));
+    assert!(uwc.cmd("back").get("error").is_some());
+    uwc.ok("forward");
+    assert_eq!(at(&mut uwc), (1, 3000.0, 1.0));
+    // With the side buttons of a mouse.
+    let mut c = uwc.connect();
+    let _w = c.window("A", 100, 100);
+    let mut mouse = Pointer::new(&uwc);
+    mouse.to(&mut uwc, 10.0, 10.0);
+    uwc.ok("key down 125");
+    let mut click = |uwc: &mut Uwc, button| {
+        mouse.press(uwc, button, wl_pointer::ButtonState::Pressed);
+        mouse.press(uwc, button, wl_pointer::ButtonState::Released);
+    };
+    click(&mut uwc, 0x113);
+    assert_eq!(at(&mut uwc), (1, 0.0, 1.0));
+    click(&mut uwc, 0x114);
+    assert_eq!(at(&mut uwc), (1, 3000.0, 1.0));
+    uwc.ok("key up 125");
+    // Looking at the overview is not going anywhere.
+    uwc.ok("overview");
+    uwc.ok("overview");
+    assert_eq!(at(&mut uwc), (1, 3000.0, 1.0));
+    uwc.ok("back");
+    assert_eq!(at(&mut uwc), (1, 0.0, 1.0));
+}
