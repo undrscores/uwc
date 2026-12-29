@@ -420,8 +420,13 @@ impl Uwc {
             if !std::mem::replace(&mut self.in_drag_motion, true) {
                 self.drag_motion(drag, pos);
                 self.in_drag_motion = false;
+                // A window that goes along with a drag-and-drop does not keep that from what is under it.
+                if self.carried().is_none() {
+                    return;
+                }
+            } else {
+                return;
             }
-            return;
         }
         // Canvas windows live in canvas px; pinned and fullscreen windows and layer surfaces in screen
         // px. The location handed to the seat is in the space of whatever is under the pointer, so

@@ -662,6 +662,8 @@ pub struct Uwc {
     pub pen: Option<crate::tablet::Pen>,
     /// What a drag-and-drop shows under the pointer.
     pub dnd_icon: Option<crate::dnd::DndIcon>,
+    /// Windows that go along with a drag-and-drop (toplevel_drag.rs).
+    pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
     /// Which keys uwc took, what repeats, and the key mode (keys.rs).
     pub keys: crate::keys::Keys,
     pub selection_owner: [SelectionOwner; 2],
@@ -774,6 +776,7 @@ impl Uwc {
         Uwc::gamma_new(&dh);
         Uwc::output_power_new(&dh);
         Uwc::pointer_warp_new(&dh);
+        Uwc::toplevel_drag_new(&dh);
         let primary_selection = smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Uwc>(&dh);
         let extras = crate::extras::Extras::new(&dh, &primary_selection);
 
@@ -880,6 +883,7 @@ impl Uwc {
             press: None,
             pen: None,
             dnd_icon: None,
+            toplevel_drags: Default::default(),
             keys: Default::default(),
             selection_owner: [SelectionOwner::None; 2],
             drag_last: (0.0, 0.0).into(),
@@ -1458,7 +1462,7 @@ impl Uwc {
 
     /// Topmost window surface under screen point `p`, among the windows of one pass.
     pub fn window_under(&self, m: usize, p: Point<f64, Logical>, pass: Pass) -> Option<WindowHit> {
-        for c in self.in_pass(m, pass) {
+        for c in self.in_pass(m, pass).filter(|c| self.carried() != Some(c.id)) {
             let idx = self.client_index(c.id)?;
             let pl = self.place_on(m, c, &c.fx);
             // The point relative to the window geometry, in window px.
@@ -1763,8 +1767,11 @@ impl Uwc {
         {
             if d == id {
                 self.drag = None;
+                // Whoever got the press gets the release: the program, or nobody.
+                self.consumed_press = !std::mem::take(&mut self.drag_from_client);
             }
         }
+        self.carry_forget(id);
         self.retile_all();
         // The rest of a row closed up; the view should not be left past its end.
         if let Some(next) = next.filter(|&n| focused && self.row_of(n).is_some()) {

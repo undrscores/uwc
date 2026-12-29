@@ -66,6 +66,7 @@ mod sync;
 mod tablet;
 mod text;
 mod tiling;
+mod toplevel_drag;
 mod toplevels;
 mod touch;
 mod virtual_pointer;

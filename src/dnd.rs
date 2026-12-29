@@ -29,17 +29,21 @@ pub struct DndIcon {
 }
 
 impl ClientDndGrabHandler for Uwc {
-    fn started(&mut self, _source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
+    fn started(&mut self, source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
         let touch = self.touch.held.is_some();
         self.dnd_icon = icon.map(|surface| DndIcon { surface, offset: (0, 0).into(), touch });
         // A drag-and-drop goes by what is under the pointer or finger, not by what was pressed.
         self.press = None;
         self.touch.held = None;
+        if !touch {
+            self.carry_started(source);
+        }
         self.damage();
     }
 
     fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
         self.dnd_icon = None;
+        self.carry_ended();
         self.damage();
     }
 }
