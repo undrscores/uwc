@@ -773,6 +773,7 @@ impl Uwc {
         Uwc::bg_effect_new(&dh);
         Uwc::gamma_new(&dh);
         Uwc::output_power_new(&dh);
+        Uwc::pointer_warp_new(&dh);
         let primary_selection = smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Uwc>(&dh);
         let extras = crate::extras::Extras::new(&dh, &primary_selection);
 
