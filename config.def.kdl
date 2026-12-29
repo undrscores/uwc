@@ -279,8 +279,11 @@ options {
 //     left         { view-previous; }
 // }
 
-// A tag's own look: the colour behind the canvas and the background shader, over the options above.
+// What a tag has of its own: a name (for bars that show workspaces), the layout it starts with (master-stack, dwindle,
+// spiral, columns, row; see tile-gap above), the colour behind the canvas and the background shader.
 // tag 2 {
+//     name "web"
+//     layout "row"
 //     root-color "#1a1b26"
 //     background-shader "~/.config/uwc/shaders/aurora.glsl"
 // }

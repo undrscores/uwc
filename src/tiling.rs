@@ -34,7 +34,7 @@ use std::collections::BTreeMap;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::{
-    canvas::{lowest_tag, TAGCOUNT},
+    canvas::{lowest_tag, Area, Viewport, TAGCOUNT},
     config::Dir,
     layout::{self, Layout},
     state::{Drag, Shell, Uwc},
@@ -75,16 +75,35 @@ impl TileState {
 }
 
 /// A tag's tiling: the state and the canvas rect it works in.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Default, Debug, Clone, PartialEq)]
 pub struct TagTiling {
     pub state: TileState,
     /// Canvas px.
     pub area: Rectangle<i32, Logical>,
+    /// What `area` is the room of, to follow a bar that comes or goes; None = not known (session restore).
+    fit: Option<Fit>,
+    /// The layout the config has for this tag had its turn.
+    pub begun: bool,
 }
 
-impl Default for TagTiling {
-    fn default() -> Self {
-        TagTiling { state: TileState::default(), area: Rectangle::from_size((0, 0).into()) }
+/// A monitor, its view, and what its bars left free of it.
+#[derive(Debug, Clone, PartialEq)]
+struct Fit {
+    output: String,
+    view: Viewport,
+    room: Area,
+}
+
+impl Fit {
+    /// The canvas rect that is.
+    fn area(&self) -> Rectangle<i32, Logical> {
+        let (ax, ay, aw, ah) = self.room;
+        let (x, y) = self.view.screen_to_canvas((ax, ay));
+        let z = self.view.zoom.max(1e-6);
+        Rectangle::new(
+            (x.round() as i32, y.round() as i32).into(),
+            (((aw / z).round() as i32).max(1), ((ah / z).round() as i32).max(1)).into(),
+        )
     }
 }
 
@@ -188,16 +207,30 @@ impl Uwc {
         self.tiling.tags.iter().any(|t| t.state.layout.is_some())
     }
 
-    /// The part of the canvas the current monitor shows (minus panels), in canvas px.
-    fn visible_area(&self) -> Rectangle<i32, Logical> {
-        let (ax, ay, aw, ah) = self.work_area();
-        let vp = self.target_viewport_of(self.cur);
-        let (x, y) = vp.screen_to_canvas((ax, ay));
-        let z = vp.zoom.max(1e-6);
-        Rectangle::new(
-            (x.round() as i32, y.round() as i32).into(),
-            (((aw / z).round() as i32).max(1), ((ah / z).round() as i32).max(1)).into(),
-        )
+    /// The part of tag `t` the current monitor shows, or would show, minus its bars.
+    fn fit_of_tag(&self, t: usize) -> Option<Fit> {
+        let m = self.monitors.get(self.cur)?;
+        let tagset = if t == self.tile_target() { self.tagset() } else { 1 << t };
+        let (output, view) = (m.output.name(), m.target_viewport(tagset));
+        Some(Fit { output, view, room: self.work_area_of(self.cur) })
+    }
+
+    /// A bar came or went, or a monitor changed: what fills the room fills the room there is now.
+    pub fn refit(&mut self) {
+        self.refit_maximized();
+        for t in 0..TAGCOUNT {
+            let tiling = &self.tiling.tags[t];
+            let Some(mut fit) = tiling.fit.clone().filter(|_| tiling.state.layout.is_some()) else { continue };
+            let Some(m) = self.monitors.iter().position(|m| m.output.name() == fit.output) else { continue };
+            let room = self.work_area_of(m);
+            if room != fit.room {
+                fit.room = room;
+                let tiling = &mut self.tiling.tags[t];
+                (tiling.area, tiling.fit) = (fit.area(), Some(fit));
+                self.retile(Region::Tag(t), Glide::Ease);
+                self.tiling_changed();
+            }
+        }
     }
 
     // ---- placing -----------------------------------------------------------------------------
@@ -300,17 +333,46 @@ impl Uwc {
 
     // ---- turning layouts on and off ----------------------------------------------------------
 
-    /// Turn a layout on for the tag in use (or off), over what the current monitor shows now.
-    pub fn tile_set(&mut self, layout: Option<Layout>) {
-        let tag = self.tile_target();
-        let area = self.visible_area();
+    /// Tags that get their first window now start with the layout the config has for them.
+    pub fn tile_begin(&mut self, tags: u32) {
+        for t in (0..TAGCOUNT).filter(|t| tags & (1 << t) != 0) {
+            if !std::mem::replace(&mut self.tiling.tags[t].begun, true) && self.tiling.tags[t].state.layout.is_none() {
+                self.tile_tag(t, self.config.tag_looks[t].layout);
+            }
+        }
+    }
+
+    /// The config was read again; `before` is what its tags were like. A layout that is new there starts now.
+    pub fn tile_begin_again(&mut self, before: &[crate::config::TagLook]) {
+        for (t, old) in before.iter().enumerate().take(TAGCOUNT) {
+            let new = self.config.tag_looks[t].layout;
+            if new != old.layout {
+                self.tiling.tags[t].begun = false;
+                if self.clients.iter().any(|c| c.mapped && c.pin.is_none() && c.tags & (1 << t) != 0) {
+                    self.tiling.tags[t].begun = true;
+                    self.tile_tag(t, new);
+                }
+            }
+        }
+    }
+
+    /// Turn a layout on for a tag (or off), over what the current monitor shows of it now.
+    fn tile_tag(&mut self, tag: usize, layout: Option<Layout>) {
+        let fit = self.fit_of_tag(tag).filter(|_| layout.is_some());
         let t = &mut self.tiling.tags[tag];
         t.state.layout = layout;
-        if layout.is_some() {
-            t.area = area;
-        } else {
-            t.state = TileState::default();
+        match layout {
+            Some(_) => t.area = fit.as_ref().map(Fit::area).unwrap_or_default(),
+            None => t.state = TileState::default(),
         }
+        t.fit = fit;
+        self.tiling_changed();
+    }
+
+    /// The same for the tag in use.
+    pub fn tile_set(&mut self, layout: Option<Layout>) {
+        let tag = self.tile_target();
+        self.tile_tag(tag, layout);
         self.retile(Region::Tag(tag), Glide::Ease);
         if let (Some(Layout::Row), Some(id)) = (layout, self.focus) {
             self.reveal(id);
@@ -321,12 +383,9 @@ impl Uwc {
     /// Arrange the tag in use once and stay out of its way afterwards.
     pub fn tile_once(&mut self, layout: Layout) {
         let tag = self.tile_target();
-        let area = self.visible_area();
-        let t = &mut self.tiling.tags[tag];
-        t.state.layout = Some(layout);
-        t.area = area;
+        self.tile_tag(tag, Some(layout));
         self.retile(Region::Tag(tag), Glide::Ease);
-        self.tiling.tags[tag] = TagTiling::default();
+        self.tiling.tags[tag] = TagTiling { begun: true, ..TagTiling::default() };
         self.tiling_changed();
     }
 

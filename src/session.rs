@@ -316,11 +316,17 @@ impl Uwc {
         if s.tagset & crate::canvas::ALLTAGS != 0 {
             self.tagset = s.tagset & crate::canvas::ALLTAGS;
         }
+        // A tag that had windows then had them in the layout it has below, or in none.
+        let used = s.windows.iter().fold(0, |tags, w| tags | w.tags);
+        for (tag, t) in self.tiling.tags.iter_mut().enumerate() {
+            t.begun = used & (1 << tag) != 0;
+        }
         for (tag, saved) in s.tiling.iter().take(TAGCOUNT).enumerate() {
             let Some(st) = saved else { continue };
             let Some(layout) = crate::layout::Layout::parse(&st.layout) else { continue };
             let t = &mut self.tiling.tags[tag];
             t.state.layout = Some(layout);
+            t.begun = true;
             t.state.ratio = st.ratio.map(|r| r.clamp(crate::tiling::MIN_RATIO, crate::tiling::MAX_RATIO));
             t.state.masters = st.masters.map(|n| n.clamp(1, crate::tiling::MAX_MASTERS));
             t.area = smithay::utils::Rectangle::new((st.x, st.y).into(), (st.w.max(1), st.h.max(1)).into());
