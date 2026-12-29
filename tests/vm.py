@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARE = "/uwc-vm"   # in the machine: the directory it shares with vm.py
-TWO_CARDS = ["cards", "swapped", "chosen", "mirrored"]   # sections with a second video card
+TWO_CARDS = ["cards", "swapped", "chosen", "mirrored", "hdr_cards"]   # sections with a second video card
 LIMIT = 240         # seconds for a section
 MODULES = ["virtio_pci", "9pnet_virtio", "9p", "overlay", "virtio_input", "evdev", "uinput", "virtio_gpu"]
 INIT = f"""#!/bin/busybox sh
@@ -270,11 +270,11 @@ def cursor():
     return c["x"], c["y"]
 
 
-def shown(head, colour):
+def shown(head, colour, card="gpu"):
     """What monitor `head` gets: its mode, and whether it shows this colour."""
     from PIL import Image
-    outside("screendump", filename=f"head{head}.ppm", device="gpu", head=head)
-    with Image.open(f"{SHARE}/head{head}.ppm") as im:
+    outside("screendump", filename=f"{card}{head}.ppm", device=card, head=head)
+    with Image.open(f"{SHARE}/{card}{head}.ppm") as im:
         small = im.resize((im.width // 8, im.height // 8), Image.NEAREST)
         return im.size, small.tobytes().count(bytes(colour)) > 50
 
@@ -840,6 +840,32 @@ def direct_hdr():
     draws("the same numbers, drawn", 0, (0x88, 0x40, 0x20))
 
 
+def hdr_cards():
+    """A monitor in HDR mode on another card than the one that draws, by way of main memory and in a shared buffer."""
+    os.environ["UWC_DEBUG_HDR"] = "1"
+    os.environ["UWC_DEBUG_ACROSS"] = "1"   # (the first card is its own other one)
+    start(TWO % "")
+    A = paint("A")
+    red, green = (136, 83, 56), (119, 146, 89)
+    small = (640, 480)
+    n.cmd(f"move {A} 10 10"); n.cmd("home")
+    n.check("the other card, as ever", lambda: shown(0, RED, "gpu2"), (small, True))
+    for m in ["Virtual-1", "Virtual-3"]:
+        n.check(f"HDR on {m}", n.cmd(f"hdr {m} on").get("error"), None)
+    modes = lambda: [m["hdr"] is not None for m in state()["monitors"]]
+    n.check("the modes", modes, [True, False, True])
+    draws("in the numbers of HDR, in a buffer they share", 0, red)
+    n.check("by way of main memory", lambda: shown(0, red, "gpu2"), (small, True))
+    B = paint("B", "00ff00")
+    n.cmd(f"move {B} 10 230")
+    draws("what is new too", 0, green)
+    n.check("on both", lambda: shown(0, green, "gpu2"), (small, True))
+    text = open(SHARE + "/uwc.log").read()
+    n.check("both ways", [text.count("the cards share a buffer") > 0, text.count("through main memory") > 0], [True, True])
+    n.cmd("hdr Virtual-3 off")
+    n.check("and off", lambda: shown(0, GREEN, "gpu2"), (small, True))
+
+
 def input():
     """Mouse, keyboard, trackpad, touchscreen, pen, lights and the lid, through libinput."""
     start('monitor "Virtual-1" { mode 1024 768 }\nmonitor "Virtual-2" { off }\n'
@@ -902,7 +928,7 @@ def input():
     n.check("and opens", said, "open")
 
 
-SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, hdr, direct, direct_hdr, input]}
+SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, hdr, direct, direct_hdr, hdr_cards, input]}
 
 
 def inside(section):
