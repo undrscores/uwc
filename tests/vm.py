@@ -85,6 +85,16 @@ def initramfs(root, version):
     return gzip.compress(cpio(files), 1)
 
 
+def has_kvm():
+    """Whether /dev/kvm is there, for us, and makes machines (in a container it may not)."""
+    try:
+        with open("/dev/kvm", "r+b", buffering=0) as kvm:
+            os.close(fcntl.ioctl(kvm, 0xAE01, 0))   # KVM_CREATE_VM
+            return True
+    except OSError:
+        return False
+
+
 class Machine:
     def __init__(self, share, kernel, initrd, section):
         self.share = share
@@ -100,10 +110,11 @@ echo o > /proc/sysrq-trigger; sleep 60
         with open(share + "/initrd", "wb") as f:
             f.write(initrd)
         shared = lambda path, tag, more="": ["-virtfs", f"local,path={path},mount_tag={tag},security_model=none,multidevs=remap{more}"]
-        # (QEMU 8.2 gets AVX wrong when it emulates it: Mesa's scaled pictures come out with a grid over them.)
-        cpu = "max,-avx,-avx2,-fma,-f16c"
+        # (QEMU 8.2 gets AVX wrong when it emulates it: Mesa's scaled pictures come out with a grid over them. A real
+        # processor is taken as it is: without AVX but with AVX-512 Linux does not start.)
+        accel, cpu = ("kvm", "host") if has_kvm() else ("tcg,thread=multi", "max,-avx,-avx2,-fma,-f16c")
         self.process = subprocess.Popen([
-            "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm", "-accel", "tcg,thread=multi", "-cpu", cpu, "-smp", "2",
+            "qemu-system-x86_64", "-machine", "q35", "-accel", accel, "-cpu", cpu, "-smp", "2",
             "-m", "3G", "-nic", "none", "-display", "none", "-vga", "none", "-no-reboot",
             "-kernel", kernel, "-initrd", share + "/initrd",
             "-append", "console=ttyS0 quiet panic=-1 mitigations=off video=Virtual-2:800x600e",
