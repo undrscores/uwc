@@ -483,26 +483,11 @@ impl Uwc {
 
             // Nobody who looks at a capture gets to see it, or its menus.
             let secret = self.capturing && o.hide_from_capture;
-            // Popups sit above their toplevel; `Space` does the same placement.
-            let g = c.geo_loc();
+            // Popups sit above their toplevel.
             if let Some(surface) = c.surface().filter(|_| !secret) {
-                for (popup, offset) in smithay::desktop::PopupManager::popups_for_surface(&surface) {
-                    let rel: Point<i32, smithay::utils::Logical> = g + offset - popup.geometry().loc;
-                    let at = origin + rel.to_f64().to_physical(scale).to_i32_round();
-                    let els = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                        renderer,
-                        popup.wl_surface(),
-                        at,
-                        Scale::from(scale),
-                        look.alpha,
-                        Kind::Unspecified,
-                    );
-                    out.extend(
-                        els.into_iter().map(|e| UwcElement::from(RescaleRenderElement::from_element(e, origin, z))),
-                    );
-                    let at = origin.to_f64() + (at - origin).to_f64().upscale(z);
-                    out.extend(self.surface_blur(shaders, popup.wl_surface(), at, k, o, c.fx.alpha as f32));
-                }
+                let o =
+                    crate::menus::Owner { at: origin, scale, zoom: z, inset: g, alpha: look.alpha, fade: c.fx.alpha };
+                out.extend(self.menu_elements(renderer, shaders, &surface, o, &deco));
             }
 
             if let (Some(s), true) = (shaders, decorated && look.dim > 0.0) {

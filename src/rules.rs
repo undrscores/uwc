@@ -51,6 +51,10 @@ pub struct Deco {
     pub blur_radius: f64,
     /// The same for the parts of a window, menu or bar that ask for blur (background_effect.rs).
     pub requested_blur_radius: f64,
+    /// How its menus look (menus.rs).
+    pub menu_opacity: f64,
+    pub menu_blur_radius: f64,
+    pub menu_corner_radius: f64,
     /// What the blur does to the light behind: brightness and saturation multipliers, and how
     /// much noise to add (0-1). Defaults leave the backdrop as it is.
     pub blur_brightness: f64,
@@ -93,6 +97,9 @@ impl Default for Deco {
             inactive_dim: 0.0,
             blur_radius: 0.0,
             requested_blur_radius: 12.0,
+            menu_opacity: 1.0,
+            menu_blur_radius: 0.0,
+            menu_corner_radius: 0.0,
             blur_brightness: 1.0,
             blur_saturation: 1.0,
             blur_noise: 0.0,
@@ -199,7 +206,7 @@ pub struct Matcher {
 }
 
 /// The options a rule can set for a layer surface.
-const LAYER_OPTIONS: [&str; 17] = [
+const LAYER_OPTIONS: &[&str] = &[
     "opacity",
     "corner-radius",
     "border-width",
@@ -213,6 +220,9 @@ const LAYER_OPTIONS: [&str; 17] = [
     "backdrop-color",
     "blur-radius",
     "requested-blur-radius",
+    "menu-opacity",
+    "menu-blur-radius",
+    "menu-corner-radius",
     "blur-brightness",
     "blur-saturation",
     "blur-noise",

@@ -39,6 +39,7 @@ mod layer;
 mod layout;
 mod marks;
 mod maximize;
+mod menus;
 mod monitors;
 mod notice;
 mod options;
