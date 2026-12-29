@@ -21,9 +21,9 @@ client-side decorations, a built-in bar.
   clients, `xdotool` moving the X pointer, pixels read from Xvfb's framebuffer file, focus read over IPC
   (needs Xvfb, xdotool, python3-pil, and Xwayland for the `x11` section, which is skipped without). Run it after
   touching rendering, stacking or hit-testing, and extend it rather than looking at screenshots by hand. Sample
-  pixels away from paint's 10 px lighter frame. Sections are independent (own Xvfb and uwc) and run in parallel; `nested.py blur drag` runs only those. Never
-  sleep for something to happen (slow CI runners broke that): `check` with a function polls; `settle` is only for
-  checking that something did not happen.
+  pixels away from paint's 10 px lighter frame. Sections are independent (own Xvfb and uwc) and run in parallel;
+  `nested.py blur drag` runs only those. Never sleep for something to happen (slow CI runners broke that): `check`
+  with a function polls; `settle` is only for checking that something did not happen.
 - `tests/real.py` does the same with real programs (it runs on nested.py's helpers; sections whose programs are missing
   are skipped, the apt line is at its top). Our own test clients only do what we think programs do: Chromium could not
   even start while every other test passed. Run it after touching focus, the lock screen, layers or the vendored smithay.
