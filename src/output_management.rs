@@ -22,6 +22,17 @@ use smithay::{
 
 use crate::{config::Vrr, state::Uwc};
 
+/// What clients set about the outputs.
+#[derive(Default)]
+pub struct Outputs {
+    /// zwlr-output-management-v1 (kanshi, wdisplays).
+    pub management: OutputManagement,
+    /// zwlr-output-power-management-v1 (swayidle): the objects there are, with the name of the output each is about.
+    pub powers: Vec<(crate::output_power::ZwlrOutputPowerV1, String)>,
+    /// The color ramps (gamma.rs).
+    pub gamma: Vec<crate::gamma::Control>,
+}
+
 const MANAGER_VERSION: u32 = 4;
 
 /// What one head of a pending configuration says.
@@ -205,9 +216,9 @@ impl HeadState {
 /// Tell the bound managers about the outputs as they are now.
 /// A free function so `Uwc` methods can call it on themselves.
 pub fn refresh(state: &mut Uwc) {
-    let mut om = std::mem::take(&mut state.output_management);
+    let mut om = std::mem::take(&mut state.outputs.management);
     om.refresh(state);
-    state.output_management = om;
+    state.outputs.management = om;
 }
 
 impl Uwc {
@@ -339,9 +350,9 @@ impl GlobalDispatch<ZwlrOutputManagerV1, (), Uwc> for Uwc {
     ) {
         let manager = data_init.init(manager, ());
         if state.monitors.is_empty() && state.away.off.is_empty() {
-            manager.done(state.output_management.serial);
+            manager.done(state.outputs.management.serial);
         }
-        state.output_management.managers.push(manager);
+        state.outputs.management.managers.push(manager);
         refresh(state);
     }
 }
@@ -362,7 +373,7 @@ impl Dispatch<ZwlrOutputManagerV1, (), Uwc> for Uwc {
             }
             zwlr_output_manager_v1::Request::Stop => {
                 manager.finished();
-                state.output_management.managers.retain(|m| m != manager);
+                state.outputs.management.managers.retain(|m| m != manager);
             }
             _ => {}
         }

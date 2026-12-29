@@ -34,28 +34,28 @@ impl Uwc {
 
     /// The white of an output as a night light makes it: how much of its red, green and blue is left (0-1).
     pub fn white_point(&self, output: &str) -> Option<[f64; 3]> {
-        let c = self.gamma.iter().find(|c| c.output == output)?;
+        let c = self.outputs.gamma.iter().find(|c| c.output == output)?;
         let ramps = c.ramps.as_ref()?;
         Some(std::array::from_fn(|i| ramps[(i + 1) * c.size - 1] as f64 / u16::MAX as f64))
     }
 
     /// The output came (back), or its hardware lost what it was told: set its ramps again.
     pub fn gamma_restore(&mut self, output: &str) {
-        let Some(i) = self.gamma.iter().position(|c| c.output == output) else {
+        let Some(i) = self.outputs.gamma.iter().position(|c| c.output == output) else {
             self.backend.set_gamma(output, None);
             return;
         };
-        let c = &self.gamma[i];
+        let c = &self.outputs.gamma[i];
         if self.backend.gamma_size(output) != Some(c.size)
             || c.ramps.as_ref().is_some_and(|r| !self.backend.set_gamma(output, Some(r)))
         {
-            self.gamma.remove(i).resource.failed();
+            self.outputs.gamma.remove(i).resource.failed();
         }
     }
 
     /// The output is gone: so is the control over it.
     pub fn gamma_forget(&mut self, output: &str) {
-        self.gamma.retain(|c| {
+        self.outputs.gamma.retain(|c| {
             if c.output == output {
                 c.resource.failed();
             }
@@ -106,11 +106,11 @@ impl Dispatch<ZwlrGammaControlManagerV1, ()> for Uwc {
         let zwlr_gamma_control_manager_v1::Request::GetGammaControl { id, output } = request else { return };
         let resource = init.init(id, ());
         let output = Output::from_resource(&output).map(|o| o.name()).unwrap_or_default();
-        let taken = state.gamma.iter().any(|c| c.output == output);
+        let taken = state.outputs.gamma.iter().any(|c| c.output == output);
         match state.backend.gamma_size(&output).filter(|size| !taken && *size > 0) {
             Some(size) => {
                 resource.gamma_size(size as u32);
-                state.gamma.push(Control { resource, output, size, ramps: None });
+                state.outputs.gamma.push(Control { resource, output, size, ramps: None });
             }
             None => resource.failed(),
         }
@@ -129,22 +129,22 @@ impl Dispatch<ZwlrGammaControlV1, ()> for Uwc {
     ) {
         let zwlr_gamma_control_v1::Request::SetGamma { fd } = request else { return };
         // One that failed is not in the list any more.
-        let Some(i) = state.gamma.iter().position(|c| c.resource == *resource) else { return };
-        let Some(ramps) = read_ramps(fd, state.gamma[i].size) else {
+        let Some(i) = state.outputs.gamma.iter().position(|c| c.resource == *resource) else { return };
+        let Some(ramps) = read_ramps(fd, state.outputs.gamma[i].size) else {
             resource.post_error(zwlr_gamma_control_v1::Error::InvalidGamma, "not three ramps of the size told");
             return;
         };
-        if state.backend.set_gamma(&state.gamma[i].output, Some(&ramps)) {
-            state.gamma[i].ramps = Some(ramps);
+        if state.backend.set_gamma(&state.outputs.gamma[i].output, Some(&ramps)) {
+            state.outputs.gamma[i].ramps = Some(ramps);
         } else {
-            state.gamma.remove(i).resource.failed();
+            state.outputs.gamma.remove(i).resource.failed();
         }
         state.ipc.dirty = true;
     }
 
     fn destroyed(state: &mut Uwc, _: ClientId, resource: &ZwlrGammaControlV1, _: &()) {
-        if let Some(i) = state.gamma.iter().position(|c| c.resource == *resource) {
-            let c = state.gamma.remove(i);
+        if let Some(i) = state.outputs.gamma.iter().position(|c| c.resource == *resource) {
+            let c = state.outputs.gamma.remove(i);
             state.backend.set_gamma(&c.output, None);
             state.ipc.dirty = true;
         }

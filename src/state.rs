@@ -10,7 +10,6 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{LoopHandle, LoopSignal},
-        wayland_protocols_wlr::output_power_management::v1::server::zwlr_output_power_v1::ZwlrOutputPowerV1,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -447,6 +446,8 @@ pub struct Uwc {
     pub blur: crate::blur::Blur,
     pub pacing: crate::presentation::Pacing,
     pub away: crate::monitors::Away,
+    pub outputs: crate::output_management::Outputs,
+    pub dnd: crate::dnd::Dnd,
     pub ids: Ids,
     pub stamps: Stamps,
 
@@ -465,13 +466,6 @@ pub struct Uwc {
     pub session_lock: crate::sessionlock::SessionLock,
     /// The IME's popups (candidate lists), drawn on top.
     pub ime_popups: Vec<smithay::wayland::input_method::PopupSurface>,
-    /// zwlr-output-management-v1 (kanshi, wdisplays).
-    pub output_management: crate::output_management::OutputManagement,
-    /// zwlr-output-power-management-v1 (swayidle): the `zwlr_output_power_v1`s there are, with the name of the output
-    /// each is about.
-    pub output_powers: Vec<(ZwlrOutputPowerV1, String)>,
-    /// The color ramps clients set (gamma.rs).
-    pub gamma: Vec<crate::gamma::Control>,
     /// The layer surface that has the keyboard (a launcher, a lock screen), over any window focus.
     pub layer_focus: Option<WlSurface>,
     pub backend: Backend,
@@ -510,10 +504,6 @@ pub struct Uwc {
     pub hints: Option<crate::hints::Hints>,
     pub touch: crate::touch::TouchState,
     pub pen: Option<crate::tablet::Pen>,
-    /// What a drag-and-drop shows under the pointer.
-    pub dnd_icon: Option<crate::dnd::DndIcon>,
-    /// Windows that go along with a drag-and-drop (toplevel_drag.rs).
-    pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
     /// Which keys uwc took, what repeats, and the key mode (keys.rs).
     pub keys: crate::keys::Keys,
     /// Whoever waits for `pick-window`: an IPC connection (pick.rs).
@@ -596,6 +586,8 @@ impl Uwc {
             blur: Default::default(),
             pacing: Default::default(),
             away: Default::default(),
+            outputs: Default::default(),
+            dnd: Default::default(),
             ids: Ids { background: Id::new(), fullscreen_bg: Id::new() },
             stamps: Stamps { next_id: 1, uses: 0, minimized: 0 },
             globals,
@@ -606,9 +598,6 @@ impl Uwc {
             toplevels: crate::toplevels::ForeignToplevels::new(&dh),
             session_lock: crate::sessionlock::SessionLock::new(&dh),
             ime_popups: Vec::new(),
-            output_management: Default::default(),
-            output_powers: Vec::new(),
-            gamma: Vec::new(),
             layer_focus: None,
             backend: Backend::None,
             switcher: None,
@@ -636,8 +625,6 @@ impl Uwc {
             hints: None,
             touch: Default::default(),
             pen: None,
-            dnd_icon: None,
-            toplevel_drags: Default::default(),
             keys: Default::default(),
             picking: None,
             deco_commit: Default::default(),

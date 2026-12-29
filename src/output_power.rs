@@ -2,12 +2,13 @@
 //! is off gets no signal, so its light goes out too (nested: it is blank), and nothing is drawn or captured from it.
 //! Turning it on again is the idle daemon's job (it sees input through ext-idle-notify); IPC `dpms` does the same.
 
+pub use smithay::reexports::wayland_protocols_wlr::output_power_management::v1::server::zwlr_output_power_v1::ZwlrOutputPowerV1;
 use smithay::{
     output::Output,
     reexports::{
         wayland_protocols_wlr::output_power_management::v1::server::{
             zwlr_output_power_manager_v1::{self, ZwlrOutputPowerManagerV1},
-            zwlr_output_power_v1::{self, Mode, ZwlrOutputPowerV1},
+            zwlr_output_power_v1::{self, Mode},
         },
         wayland_server::{
             backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
@@ -35,7 +36,7 @@ impl Uwc {
         let Some(m) = self.monitors.get_mut(m).filter(|m| m.powered != on) else { return };
         m.powered = on;
         let name = m.output.name();
-        for (p, _) in self.output_powers.iter().filter(|(_, n)| *n == name) {
+        for (p, _) in self.outputs.powers.iter().filter(|(_, n)| *n == name) {
             p.mode(mode(on));
         }
         if !on {
@@ -47,7 +48,7 @@ impl Uwc {
 
     /// The output is gone.
     pub fn output_power_forget(&mut self, output: &str) {
-        self.output_powers.retain(|(p, name)| {
+        self.outputs.powers.retain(|(p, name)| {
             if name == output {
                 p.failed();
             }
@@ -88,7 +89,7 @@ impl Dispatch<ZwlrOutputPowerManagerV1, ()> for Uwc {
         match Output::from_resource(&output).and_then(|o| state.mon_by_output(&o)) {
             Some(m) => {
                 power.mode(mode(state.monitors[m].powered));
-                state.output_powers.push((power, state.monitors[m].output.name()));
+                state.outputs.powers.push((power, state.monitors[m].output.name()));
             }
             None => power.failed(),
         }
@@ -110,13 +111,13 @@ impl Dispatch<ZwlrOutputPowerV1, ()> for Uwc {
             power.post_error(zwlr_output_power_v1::Error::InvalidMode, "no such power mode");
             return;
         };
-        let Some((_, name)) = state.output_powers.iter().find(|(p, _)| p == power) else { return };
+        let Some((_, name)) = state.outputs.powers.iter().find(|(p, _)| p == power) else { return };
         if let Some(m) = state.monitors.iter().position(|m| m.output.name() == *name) {
             state.set_powered(m, mode == Mode::On);
         }
     }
 
     fn destroyed(state: &mut Uwc, _: ClientId, power: &ZwlrOutputPowerV1, _: &()) {
-        state.output_powers.retain(|(p, _)| p != power);
+        state.outputs.powers.retain(|(p, _)| p != power);
     }
 }

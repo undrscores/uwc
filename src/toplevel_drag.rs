@@ -45,13 +45,13 @@ impl Uwc {
     /// The window that is under the pointer because it is dragged: what is dragged can be dropped on what is
     /// behind it.
     pub fn carried(&self) -> Option<u32> {
-        self.toplevel_drags.carried
+        self.dnd.toplevels.carried
     }
 
     /// The window of the drag-and-drop that is going on.
     fn dragged_along(&self) -> Option<(u32, (i32, i32))> {
-        let source = self.toplevel_drags.source.as_ref()?;
-        self.toplevel_drags.all.iter().find(|d| d.source == *source && !d.over)?.window
+        let source = self.dnd.toplevels.source.as_ref()?;
+        self.dnd.toplevels.all.iter().find(|d| d.source == *source && !d.over)?.window
     }
 
     /// Where window `id` opens (canvas px, for its own scale) if it is torn off now.
@@ -68,31 +68,31 @@ impl Uwc {
         if self.drag.what.is_none() && !self.buttons.down.is_empty() {
             self.begin_move(i);
             self.drag.from_client = self.drag.what.is_some();
-            self.toplevel_drags.carried = self.drag.what.map(|_| id);
+            self.dnd.toplevels.carried = self.drag.what.map(|_| id);
         }
     }
 
     /// Window `id` is gone, or hid itself.
     pub fn carry_forget(&mut self, id: u32) {
-        let t = &mut self.toplevel_drags;
+        let t = &mut self.dnd.toplevels;
         t.carried = t.carried.filter(|c| *c != id);
         t.all.iter_mut().filter(|d| d.window.is_some_and(|(w, _)| w == id)).for_each(|d| d.window = None);
     }
 
     /// Something went wrong (see `recover` in main.rs): no window may stay out of the pointer's reach.
     pub fn carry_reset(&mut self) {
-        (self.toplevel_drags.carried, self.toplevel_drags.source) = (None, None);
+        (self.dnd.toplevels.carried, self.dnd.toplevels.source) = (None, None);
     }
 
     /// A drag-and-drop with the pointer began.
     pub fn carry_started(&mut self, source: Option<WlDataSource>) {
-        self.toplevel_drags.source = source;
+        self.dnd.toplevels.source = source;
         self.carry_begin();
     }
 
     /// It is over.
     pub fn carry_ended(&mut self) {
-        let t = &mut self.toplevel_drags;
+        let t = &mut self.dnd.toplevels;
         let source = t.source.take();
         t.all.iter_mut().filter(|d| Some(&d.source) == source.as_ref()).for_each(|d| d.over = true);
         if let Some(id) = t.carried.take() {
@@ -135,7 +135,7 @@ impl Dispatch<XdgToplevelDragManagerV1, ()> for Uwc {
             return;
         };
         let resource = init.init(id, ());
-        let t = &mut state.toplevel_drags;
+        let t = &mut state.dnd.toplevels;
         if t.source.as_ref() == Some(&source) || t.all.iter().any(|d| d.source == source) {
             let invalid = xdg_toplevel_drag_manager_v1::Error::InvalidSource;
             return manager.post_error(invalid, "this data source is used already");
@@ -155,19 +155,19 @@ impl Dispatch<XdgToplevelDragV1, ()> for Uwc {
         _: &mut DataInit<'_, Uwc>,
     ) {
         use xdg_toplevel_drag_v1::{Error, Request};
-        let Some(d) = state.toplevel_drags.all.iter().position(|d| d.resource == *resource) else { return };
+        let Some(d) = state.dnd.toplevels.all.iter().position(|d| d.resource == *resource) else { return };
         match request {
             Request::Attach { toplevel, x_offset, y_offset } => {
                 let shown = |id| state.client_index(id).is_some_and(|i| state.clients[i].mapped);
-                if state.toplevel_drags.all[d].window.is_some_and(|(id, _)| shown(id)) {
+                if state.dnd.toplevels.all[d].window.is_some_and(|(id, _)| shown(id)) {
                     return resource.post_error(Error::ToplevelAttached, "it has a window already");
                 }
                 let surface = state.globals.xdg_shell.get_toplevel(&toplevel).map(|t| t.wl_surface().clone());
                 let window = surface.and_then(|s| state.client_by_surface(&s)).map(|i| state.clients[i].id);
-                state.toplevel_drags.all[d].window = window.map(|id| (id, (x_offset, y_offset)));
+                state.dnd.toplevels.all[d].window = window.map(|id| (id, (x_offset, y_offset)));
                 state.carry_begin();
             }
-            Request::Destroy if state.toplevel_drags.source.as_ref() == Some(&state.toplevel_drags.all[d].source) => {
+            Request::Destroy if state.dnd.toplevels.source.as_ref() == Some(&state.dnd.toplevels.all[d].source) => {
                 resource.post_error(Error::OngoingDrag, "the drag-and-drop is still going on");
             }
             _ => {}
@@ -180,6 +180,6 @@ impl Dispatch<XdgToplevelDragV1, ()> for Uwc {
         resource: &XdgToplevelDragV1,
         _: &(),
     ) {
-        state.toplevel_drags.all.retain(|d| d.resource != *resource);
+        state.dnd.toplevels.all.retain(|d| d.resource != *resource);
     }
 }
