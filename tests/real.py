@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """uwc with real programs: a terminal, a bar, a launcher, a lock screen, GTK, screenshots, recordings, the clipboard.
 
-tests/nested.py and tests/headless.rs use small clients of our own, which do what we think programs do. This is for
+tests/nested.py and tests/headless/ use small clients of our own, which do what we think programs do. This is for
 what programs really do. It runs like nested.py (uwc in Xvfb, one per section, in parallel):
 
     python3 tests/real.py              # every section; one whose programs are not installed is skipped
@@ -467,12 +467,18 @@ def chinese():
         return box and box[2] - box[0] > 200 and box
     before = shot()
 
-    def compose():
-        """fcitx5 takes a moment to see that there is a text field, and says nothing when it has."""
-        xdo("type", "nihao")
+    def ready():
+        """fcitx5 takes a moment to see that there is a text field, and says nothing when it has. (One letter: of a
+        word it could get only the end.)"""
+        xdo("type", "a")
         settle(0.3)
-        return listed() or xdo("key", "ctrl+a", "BackSpace")
-    box = need("the list of words", compose)
+        up = listed()
+        xdo("key", "Escape" if up else "BackSpace")
+        return up
+    need("fcitx5", ready)
+    need("an empty field", lambda: not listed())
+    xdo("type", "nihao")
+    box = need("the list of words", listed)
     check("the list is right under the text, not under the window", box[3] < w["y"] + w["height"] - n.view()["y"], True)
     xdo("key", "alt+u")
     check("a bind works meanwhile", lambda: os.path.exists(n.SP + "/run/ran"))

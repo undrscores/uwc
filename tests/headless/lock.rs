@@ -1,0 +1,206 @@
+//! The lock screen and idling.
+
+use super::*;
+
+#[test]
+fn idle_notifications_fire_unless_inhibited() {
+    let mut uwc = Uwc::start("idle", None);
+    let mut c = uwc.connect();
+    let w = c.window("A", 200, 100);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let seat = c.bind_seat();
+    let notifier = c.idle_notifier();
+
+    // No input happens, so a notification fires once its timeout passes.
+    let _n1 = c.idle_notification(&notifier, &seat, 150, 1);
+    std::thread::sleep(Duration::from_millis(600));
+    c.sync();
+    assert_eq!(c.app.idle_fired, vec![1], "the idle notification fired");
+
+    // While an inhibitor lives (a video player), nothing fires...
+    let manager = c.idle_inhibit_manager();
+    let qh = c.queue.handle();
+    let inhibitor = manager.create_inhibitor(&w.surface, &qh, ());
+    c.sync();
+    let _n2 = c.idle_notification(&notifier, &seat, 150, 2);
+    std::thread::sleep(Duration::from_millis(600));
+    c.sync();
+    assert!(!c.app.idle_fired.contains(&2), "an inhibitor pauses the notifications");
+
+    // ...unless nobody sees it: on another tag it does not count, and it does again back here.
+    let inhibited = |uwc: &mut Uwc, on: bool| uwc.wait("idle_inhibited", |s| s["idle_inhibited"] == on);
+    inhibited(&mut uwc, true);
+    uwc.ok("view 2");
+    inhibited(&mut uwc, false);
+    uwc.ok("view 1");
+    inhibited(&mut uwc, true);
+    uwc.ok("set view-ms 0");
+    uwc.ok("pan 5000 0");
+    inhibited(&mut uwc, false);
+    uwc.ok("pan -5000 0");
+    inhibited(&mut uwc, true);
+
+    // ...and when it goes, they fire again.
+    inhibitor.destroy();
+    c.sync();
+    std::thread::sleep(Duration::from_millis(600));
+    c.sync();
+    assert!(c.app.idle_fired.contains(&2), "the notification fires once the inhibitor is gone");
+
+    // A rule can ask for it too, for a game played with a gamepad.
+    uwc.ok(r#"rule { match title="A" focused=true; inhibit-idle true }"#);
+    inhibited(&mut uwc, true);
+    uwc.ok("view 2");
+    inhibited(&mut uwc, false);
+    // A surface that is no window at all counts too: small programs exist just for this.
+    let bare = c.app.compositor.create_surface(&qh, ());
+    let _small = manager.create_inhibitor(&bare, &qh, ());
+    c.sync();
+    inhibited(&mut uwc, true);
+}
+
+#[test]
+fn a_session_lock_covers_the_screen_and_unlocks() {
+    let mut uwc = Uwc::start("lock", None);
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    let s = uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let id = win(&s, "A")["id"].clone();
+
+    // A lock screen client: the lock is confirmed once it covers the output, and it takes
+    // the keyboard (no window has focus while the session is locked).
+    let output = c.bind_output();
+    let lock = c.lock(&output);
+    c.wait_lock("locked");
+    assert_eq!(uwc.cmd("action quit")["error"], "the screen is locked");
+    assert_eq!(uwc.state()["keyboard_focus"]["window"], Value::Null);
+
+    // Unlocking ends the lock: the window has the keyboard again.
+    lock.unlock_and_destroy();
+    c.sync();
+    let s = uwc.wait("unlocked", |s| s["keyboard_focus"]["window"] == id);
+    assert_eq!(s["keyboard_focus"]["window"], id);
+}
+
+#[test]
+fn nothing_gets_past_the_lock_screen() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("lock-input", Some("options { open-ms 0; move-ms 0; view-ms 0; snap-distance 0 }"));
+    let (mut c, mut l) = (uwc.connect(), uwc.connect());
+    let seat = c.bind_seat();
+    let w = c.window("A", 300, 200);
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok("home");
+    for x in [&mut c, &mut l] {
+        x.mouse();
+        x.keyboard();
+    }
+    let output = l.bind_output();
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 200.0, 200.0);
+    let presses = |log: Vec<String>| log.iter().filter(|e| e.starts_with("press")).count();
+    let lock = |l: &mut Client| {
+        l.app.lock_events.clear();
+        let lock = l.lock(&output);
+        l.wait_lock("locked");
+        lock
+    };
+
+    // The mouse has not moved since the screen was locked: a click is the lock screen's all the same.
+    let held = lock(&mut l);
+    c.mouse_log();
+    p.press(&mut uwc, 0x110, Pressed);
+    p.press(&mut uwc, 0x110, Released);
+    assert_eq!((presses(c.mouse_log()), presses(l.mouse_log())), (0, 1));
+    held.unlock_and_destroy();
+    l.sync();
+    p.press(&mut uwc, 0x110, Pressed);
+    p.press(&mut uwc, 0x110, Released);
+    assert_eq!((presses(c.mouse_log()), presses(l.mouse_log())), (1, 0), "the window's again");
+
+    // An open menu holds the keyboard: it closes, and the lock screen gets the keys.
+    let menu = c.popup(&w, &seat, true);
+    let held = lock(&mut l);
+    c.sync();
+    assert!(c.app.popup_done, "the menu closes");
+    menu.destroy();
+    c.key_log();
+    l.key_log();
+    uwc.tap(K_A);
+    assert_eq!((c.key_log(), l.key_log()), (vec![], vec!["down 30".to_string(), "up 30".to_string()]));
+    // Nor does one that opens now get them.
+    c.app.popup_done = false;
+    let menu = c.popup(&w, &seat, true);
+    assert!(c.app.popup_done);
+    uwc.tap(K_A);
+    assert_eq!((c.key_log(), l.key_log()), (vec![], vec!["down 30".to_string(), "up 30".to_string()]));
+    menu.destroy();
+    held.unlock_and_destroy();
+    l.sync();
+
+    // A window that is being moved stays where it is then.
+    uwc.ok("key down 125");
+    p.press(&mut uwc, 0x110, Pressed);
+    p.to(&mut uwc, 250.0, 200.0);
+    let held = lock(&mut l);
+    p.to(&mut uwc, 400.0, 400.0);
+    p.press(&mut uwc, 0x110, Released);
+    uwc.ok("key up 125");
+    held.unlock_and_destroy();
+    l.sync();
+    p.to(&mut uwc, 200.0, 200.0);
+    assert_eq!(rect4(&uwc.state(), "A"), (150, 100, 300, 200));
+
+    // A drag-and-drop does not drop what it carries.
+    let qh = c.queue.handle();
+    let manager: wl_data_device_manager::WlDataDeviceManager = c.globals.bind(&qh, 3..=3, ()).unwrap();
+    let device = manager.get_data_device(&seat, &qh, ());
+    let source = manager.create_data_source(&qh, ());
+    source.offer("text/plain".into());
+    source.set_actions(wl_data_device_manager::DndAction::Move);
+    let _pointer = seat.get_pointer(&qh, ());
+    c.sync();
+    p.press(&mut uwc, 0x110, Pressed);
+    c.sync();
+    device.start_drag(Some(&source), &w.surface, None, c.app.button_serial);
+    c.sync();
+    p.to(&mut uwc, 210.0, 210.0);
+    c.sync();
+    assert_eq!(c.app.dnd, [format!("enter {}", w.surface.id())]);
+    let held = lock(&mut l);
+    c.sync();
+    assert_eq!(c.app.dnd.last().map(String::as_str), Some("cancelled"), "{:?}", c.app.dnd);
+    p.press(&mut uwc, 0x110, Released);
+    held.unlock_and_destroy();
+    l.sync();
+    c.mouse_log();
+    p.press(&mut uwc, 0x110, Pressed);
+    p.press(&mut uwc, 0x110, Released);
+    assert!(presses(c.mouse_log()) > 0, "and the pointer goes about as before");
+}
+
+#[test]
+fn marked_binds_work_on_a_locked_screen() {
+    let log = std::env::temp_dir().join(format!("uwc-test-{}-locked-binds.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let bind = |key: &str, prop: &str| format!("{key} {prop} {{ spawn-sh \"echo {key} >> {}\"; }}\n", log.display());
+    let config = format!("binds {{ {}{} }}", bind("XF86AudioMute", "allow-when-locked=true"), bind("A", ""));
+    let mut uwc = Uwc::start("locked-binds", Some(&config));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    let output = c.bind_output();
+    let _lock = c.lock(&output);
+    c.wait_lock("locked");
+    uwc.tap(K_A);
+    uwc.tap(K_MUTE);
+    let start = Instant::now();
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    while read().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let got = read();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(got, "XF86AudioMute\n", "and the other bind does not");
+}
