@@ -23,7 +23,7 @@ pub enum Backend {
     /// Before a backend is set up, or while it is taken out of the state.
     #[default]
     None,
-    Headless,
+    Headless(Vec<headless::HeadlessOut>),
     Winit(Box<winit::WinitData>),
     Udev(Box<udev::UdevData>),
 }
@@ -32,7 +32,7 @@ impl Backend {
     pub fn name(&self) -> &'static str {
         match self {
             Backend::None => "none",
-            Backend::Headless => "headless",
+            Backend::Headless(_) => "headless",
             Backend::Winit(_) => "winit",
             Backend::Udev(_) => "udev",
         }

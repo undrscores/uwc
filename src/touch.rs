@@ -83,16 +83,16 @@ pub struct TouchState {
 impl Uwc {
     pub fn touch_input_down<B: InputBackend>(&mut self, event: B::TouchDownEvent) {
         let slot = i32::from(event.slot());
-        let (w, h) = self.global_size();
-        let pos = event.position_transformed((w as i32, h as i32).into());
+        let g = self.global_rect();
+        let pos = event.position_transformed(g.size.to_i32_round()) + g.loc;
         let time = Event::time_msec(&event);
         self.touch_down(slot, pos, time);
     }
 
     pub fn touch_input_motion<B: InputBackend>(&mut self, event: B::TouchMotionEvent) {
         let slot = i32::from(event.slot());
-        let (w, h) = self.global_size();
-        let pos = event.position_transformed((w as i32, h as i32).into());
+        let g = self.global_rect();
+        let pos = event.position_transformed(g.size.to_i32_round()) + g.loc;
         let time = Event::time_msec(&event);
         self.touch_motion(slot, pos, time);
     }

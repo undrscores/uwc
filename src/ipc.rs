@@ -441,8 +441,9 @@ impl Uwc {
                 }
                 self.damage();
             }
-            R::Mode(name, w, h, hz) => self.output_set(&name, Some((w, h, hz)), None)?,
-            R::Scale(name, s) => self.output_set(&name, None, Some(s))?,
+            R::Mode(name, w, h, hz) => self.output_set(&name, Some((w, h, hz)), None, None)?,
+            R::Scale(name, s) => self.output_set(&name, None, Some(s), None)?,
+            R::Position(name, x, y) => self.output_set(&name, None, None, Some((x, y)))?,
             R::Subscribe => {
                 if let Some(c) = self.ipc.conns.iter_mut().find(|c| c.id == id) {
                     c.subscribed = true;

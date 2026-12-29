@@ -142,12 +142,14 @@ options {
     capture-dmabuf false
 }
 
-// Outputs (in a real session). Not listed: preferred mode, scale 1. Only one output is used for now:
-// the first connected one that is not `off`.
+// Monitors. Not listed: preferred mode, scale 1, to the right of the others. `uwc msg state` has their names and
+// modes; tools like wdisplays, wlr-randr and kanshi can change all of this too (until the next reload).
 // monitor "eDP-1" {
 //     mode 2560 1440 165         // width height [refresh]; the closest available mode is used
 //     scale 1.5
 //     transform "normal"         // normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
+//     position 1920 0            // the top-left corner, in logical px (after scale); may be negative. Monitors that
+//                                // would overlap are pushed to the right; the pointer steps over gaps
 //     off                        // don't use this output
 // }
 

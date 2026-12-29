@@ -1,10 +1,9 @@
 //! zwlr-output-management-v1 (kanshi, wdisplays, bars' output widgets): every output is a head
-//! with its modes and current state; a client builds a configuration (enable / disable heads, set
-//! mode, transform, scale) and applies or tests it. Applying writes into the live monitor config
-//! and rescans the connectors on udev, so the same machinery as the config file runs; on winit
-//! and headless only scale and transform can be applied (there is no mode to change), and turning
-//! the last output off is refused. Positions are uwc's alone: monitors tile left to right, so
-//! `set_position` is accepted and ignored.
+//! with its modes and current state (one that is turned off too, so it can be turned on again); a
+//! client builds a configuration (enable / disable heads, set mode, transform, scale, position) and
+//! applies or tests it. Applying writes into the live monitor config and does what a config reload
+//! does, so the same machinery runs. Only a real session has modes to change; turning the last output off
+//! is refused. Where monitors end up is monitors.rs's say: overlapping ones are pushed apart.
 
 use smithay::reexports::wayland_protocols_wlr::output_management::v1::server::{
     zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
@@ -14,10 +13,11 @@ use smithay::reexports::wayland_protocols_wlr::output_management::v1::server::{
     zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
 };
 use smithay::{
-    output::Output,
+    output::{Mode, Output},
     reexports::wayland_server::{
         protocol::wl_output, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
     },
+    utils::Transform,
 };
 
 use crate::state::Uwc;
@@ -30,8 +30,9 @@ pub(crate) struct HeadConfig {
     monitor: String,
     enabled: bool,
     mode: Option<(i32, i32, i32)>,
-    transform: Option<smithay::utils::Transform>,
+    transform: Option<Transform>,
     scale: Option<f64>,
+    position: Option<(i32, i32)>,
 }
 
 /// The manager state: the bound managers and the head objects each was told about.
@@ -39,11 +40,28 @@ pub(crate) struct HeadConfig {
 pub struct OutputManagement {
     managers: Vec<ZwlrOutputManagerV1>,
     heads: Vec<HeadState>,
+    /// The outputs as of the last `done`.
+    shown: Vec<(String, HeadInfo)>,
     serial: u32,
 }
 
+/// What a manager's client knows about one output.
 struct HeadState {
+    manager: ZwlrOutputManagerV1,
+    name: String,
     head: ZwlrOutputHeadV1,
+    modes: Vec<(Mode, ZwlrOutputModeV1)>,
+    sent: Option<HeadInfo>,
+}
+
+/// The part of an output's state that changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HeadInfo {
+    /// `None` when the output is off.
+    position: Option<(i32, i32)>,
+    mode: Option<Mode>,
+    transform: Transform,
+    scale: f64,
 }
 
 /// The output name a head resource stands for.
@@ -70,47 +88,77 @@ struct ConfigHeadData {
 }
 
 impl OutputManagement {
-    /// Tell every bound manager about every output, from scratch: the old heads are finished,
-    /// the new state goes out with a fresh serial. Called after any change to the outputs.
+    /// Tell every bound manager what changed since it was last told, with a new serial; nothing if nothing did
+    /// (a client that applies a configuration whenever it hears `done` must not go round in circles).
+    /// Called after any change to the outputs.
     pub fn refresh(&mut self, state: &mut Uwc) {
-        self.serial = self.serial.wrapping_add(1).max(1);
-        for h in self.heads.drain(..) {
-            h.head.finished();
-        }
-        let managers: Vec<ZwlrOutputManagerV1> = self.managers.clone();
-        let serial = self.serial;
-        for manager in &managers {
-            let Ok(client) = state.display_handle.get_client(manager.id()) else { continue };
-            for m in &state.monitors {
-                let version = MANAGER_VERSION.min(manager.version());
-                let Ok(head) = client.create_resource::<ZwlrOutputHeadV1, HeadData, Uwc>(
-                    &state.display_handle,
-                    version,
-                    HeadData { monitor: m.output.name() },
-                ) else {
-                    continue;
-                };
-                send_head(&client, &state.display_handle, &head, &m.output, &m.origin, version);
-                manager.head(&head);
-                self.heads.push(HeadState { head });
+        let info = |o: &Output, position| HeadInfo {
+            position,
+            mode: o.current_mode(),
+            transform: o.current_transform(),
+            scale: o.current_scale().fractional_scale(),
+        };
+        let on = state.monitors.iter().map(|m| {
+            let at = m.origin.to_i32_round::<i32>();
+            (&m.output, info(&m.output, Some((at.x, at.y))))
+        });
+        let outputs: Vec<(&Output, HeadInfo)> =
+            on.chain(state.off_outputs.iter().map(|o| (o, info(o, None)))).collect();
+        self.managers.retain(|m| m.is_alive());
+        self.heads.retain(|h| {
+            // The same output with other modes is another display: a new head.
+            let still = outputs.iter().any(|(o, _)| {
+                o.name() == h.name && o.modes().iter().eq(h.modes.iter().map(|(m, _)| m)) && h.manager.is_alive()
+            });
+            if !still {
+                h.modes.iter().for_each(|(_, m)| m.finished());
+                h.head.finished();
             }
-            manager.done(serial);
+            still
+        });
+        let mut changed: Vec<ZwlrOutputManagerV1> = Vec::new();
+        for manager in &self.managers {
+            let mut news = false;
+            for (output, now) in &outputs {
+                let mine = |h: &HeadState| h.manager == *manager && h.name == output.name();
+                let i = self.heads.iter().position(mine).or_else(|| {
+                    self.heads.push(new_head(&state.display_handle, manager, output)?);
+                    Some(self.heads.len() - 1)
+                });
+                let Some(h) = i.map(|i| &mut self.heads[i]) else { continue };
+                if h.sent != Some(*now) {
+                    h.send(now);
+                    news = true;
+                }
+            }
+            if news {
+                changed.push(manager.clone());
+            }
+        }
+        // An output that went is news as well, so everyone hears `done` when there is any.
+        let shown: Vec<(String, HeadInfo)> = outputs.iter().map(|(o, i)| (o.name(), *i)).collect();
+        if shown != self.shown {
+            self.shown = shown;
+            changed = self.managers.clone();
+        }
+        if !changed.is_empty() {
+            self.serial = self.serial.wrapping_add(1).max(1);
+            changed.iter().for_each(|m| m.done(self.serial));
         }
     }
 }
 
-/// One head's worth of events: the output's identity and its current state (the modes are part
-/// of the head's identity and are not re-sent on refresh; a client re-binding gets everything).
-fn send_head(
-    client: &Client,
-    dh: &DisplayHandle,
-    head: &ZwlrOutputHeadV1,
-    output: &Output,
-    origin: &smithay::utils::Point<f64, smithay::utils::Logical>,
-    version: u32,
-) {
+/// A head for `output`, introduced to the manager's client: what the output is and its modes.
+fn new_head(dh: &DisplayHandle, manager: &ZwlrOutputManagerV1, output: &Output) -> Option<HeadState> {
+    let client = dh.get_client(manager.id()).ok()?;
+    let version = MANAGER_VERSION.min(manager.version());
+    let name = output.name();
+    let head = client
+        .create_resource::<ZwlrOutputHeadV1, HeadData, Uwc>(dh, version, HeadData { monitor: name.clone() })
+        .ok()?;
+    manager.head(&head);
     let p = output.physical_properties();
-    head.name(output.name());
+    head.name(name.clone());
     head.description(output.description());
     head.physical_size(p.size.w, p.size.h);
     if version >= 2 {
@@ -118,34 +166,37 @@ fn send_head(
         head.model(p.model.clone());
         head.serial_number(String::new());
     }
-    // The modes, marking the current and the preferred one.
-    let current = output.current_mode();
-    let preferred = output.preferred_mode();
+    let mut modes = Vec::new();
     for mode in output.modes() {
-        let Ok(m) = client.create_resource::<ZwlrOutputModeV1, ModeData, Uwc>(
-            dh,
-            version.min(3),
-            ModeData { size: (mode.size.w, mode.size.h), refresh: mode.refresh },
-        ) else {
-            continue;
-        };
+        let data = ModeData { size: (mode.size.w, mode.size.h), refresh: mode.refresh };
+        let m = client.create_resource::<ZwlrOutputModeV1, ModeData, Uwc>(dh, version.min(3), data).ok()?;
+        head.mode(&m);
         m.size(mode.size.w, mode.size.h);
         m.refresh(mode.refresh);
-        if Some(mode) == preferred {
+        if Some(mode) == output.preferred_mode() {
             m.preferred();
         }
-        head.mode(&m);
-        if Some(mode) == current {
-            head.current_mode(&m);
-        }
+        modes.push((mode, m));
     }
-    head.enabled(1);
-    head.position(origin.x as i32, origin.y as i32);
-    head.transform(wl_output::Transform::from(output.current_transform()));
-    head.scale(output.current_scale().fractional_scale());
+    Some(HeadState { manager: manager.clone(), name, head, modes, sent: None })
 }
 
-/// Tell the bound managers about the outputs as they are now (a new serial, new head objects).
+impl HeadState {
+    fn send(&mut self, now: &HeadInfo) {
+        self.head.enabled(now.position.is_some() as i32);
+        if let Some((x, y)) = now.position {
+            if let Some((_, m)) = self.modes.iter().find(|(m, _)| Some(*m) == now.mode) {
+                self.head.current_mode(m);
+            }
+            self.head.position(x, y);
+            self.head.transform(wl_output::Transform::from(now.transform));
+            self.head.scale(now.scale);
+        }
+        self.sent = Some(*now);
+    }
+}
+
+/// Tell the bound managers about the outputs as they are now.
 /// A free function so `Uwc` methods can call it on themselves.
 pub fn refresh(state: &mut Uwc) {
     let mut om = std::mem::take(&mut state.output_management);
@@ -154,13 +205,15 @@ pub fn refresh(state: &mut Uwc) {
 }
 
 impl Uwc {
-    /// IPC `mode` / `scale`: change one output's video mode (w, h and a refresh rate in Hz, else the fastest
-    /// of that size) and/or scale, through the same path a client's output-management apply takes.
+    /// IPC `mode` / `scale` / `position`: change one output's video mode (w, h and a refresh rate in Hz, else
+    /// the fastest of that size), scale and/or place, through the same path a client's output-management apply
+    /// takes.
     pub fn output_set(
         &mut self,
         name: &str,
         mode: Option<(i32, i32, Option<f64>)>,
         scale: Option<f64>,
+        position: Option<(i32, i32)>,
     ) -> Result<(), String> {
         let Some(mon) = self.monitors.iter().find(|m| m.output.name() == name) else {
             return Err(format!("no output `{name}`"));
@@ -176,85 +229,88 @@ impl Uwc {
                 Some(best.map(|m| (w, h, m.refresh)).ok_or_else(|| format!("`{name}` has no {w}x{h} mode"))?)
             }
         };
-        let head = HeadConfig { monitor: name.to_string(), enabled: true, mode, transform: None, scale };
+        let head = HeadConfig { monitor: name.to_string(), enabled: true, mode, transform: None, scale, position };
         if self.output_management_apply(vec![head], true) {
             Ok(())
         } else {
-            Err("this backend cannot change modes (only a real session can; a nested or headless one only scale)"
-                .into())
+            Err("this backend cannot change modes (only a real session can)".into())
         }
     }
 
-    /// Apply (or test) a configuration a client built over zwlr-output-management. On udev the
-    /// entries become the live monitor config and the connectors are rescanned (the same path a
-    /// config reload takes); on winit and headless only scale and transform exist to change, and
-    /// turning outputs off or setting modes fails.
+    /// Apply (or test) a configuration a client built over zwlr-output-management: the entries become the
+    /// live monitor config (until the next reload, like IPC `set`), then the backend and the layout follow it as
+    /// after a config reload. There are modes to set in a real session only, and a nested one cannot turn its
+    /// only output off.
     pub fn output_management_apply(&mut self, heads: Vec<HeadConfig>, apply: bool) -> bool {
-        if heads.is_empty() || !heads.iter().any(|h| h.enabled) {
+        use crate::{backend::Backend, monitors::FAR};
+        // Something has to stay on: an entry, or a monitor no entry speaks of.
+        let stays = |m: &crate::state::Monitor| !heads.iter().any(|h| h.monitor == m.output.name());
+        if heads.is_empty() || !(heads.iter().any(|h| h.enabled) || self.monitors.iter().any(stays)) {
             return false;
         }
+        let (real, nested) = (
+            matches!(self.backend, Backend::Udev(_)),
+            !matches!(self.backend, Backend::Udev(_) | Backend::Headless(_)),
+        );
         for h in &heads {
-            if let Some((w, hh, _)) = h.mode {
-                // A client picks these: keep them to what a display can be.
-                if !(1..=16384).contains(&w) || !(1..=16384).contains(&hh) {
-                    return false;
-                }
-            }
-            if h.mode.is_some_and(|(_, _, r)| !(0..=1_000_000).contains(&r)) {
+            if nested && !h.enabled {
                 return false;
             }
-            if let Some(s) = h.scale {
-                if !(0.1..=10.0).contains(&s) {
+            // A client picks the numbers: keep them to what a display can be.
+            if let Some((w, hh, r)) = h.mode {
+                if !(1..=16384).contains(&w) || !(1..=16384).contains(&hh) || !(0..=1_000_000).contains(&r) {
                     return false;
                 }
+                // Naming the mode it has is fine anywhere (kanshi and wdisplays always name one).
+                let has = |o: &Output| {
+                    o.name() == h.monitor
+                        && o.current_mode().is_some_and(|m| m.size == (w, hh).into() && m.refresh == r)
+                };
+                let mut outputs = self.monitors.iter().map(|m| &m.output).chain(&self.off_outputs);
+                if !real && !outputs.any(has) {
+                    return false;
+                }
+            }
+            if h.scale.is_some_and(|s| !(0.1..=10.0).contains(&s)) {
+                return false;
+            }
+            if h.position.is_some_and(|(x, y)| !(-FAR..=FAR).contains(&x) || !(-FAR..=FAR).contains(&y)) {
+                return false;
             }
         }
         if !apply {
             return true;
         }
-        let real = matches!(self.backend, crate::backend::Backend::Udev(_));
-        if !real && heads.iter().any(|h| !h.enabled || h.mode.is_some()) {
-            return false;
-        }
-        // The entries become the live monitor config (until the next reload, like IPC `set`).
         for h in &heads {
-            let entry = self.config.monitors.iter_mut().find(|c| c.name == h.monitor);
-            match entry {
-                Some(c) => {
-                    c.off = !h.enabled;
-                    if let Some((w, hh, r)) = h.mode {
-                        c.mode = Some((w, hh, Some(r as f64 / 1000.0)));
-                    }
-                    c.scale = h.scale.or(c.scale);
-                    c.transform = h.transform.or(c.transform);
-                }
-                None => self.config.monitors.push(crate::config::MonitorConfig {
+            let i = self.config.monitors.iter().position(|c| c.name == h.monitor).unwrap_or_else(|| {
+                self.config.monitors.push(crate::config::MonitorConfig {
                     name: h.monitor.clone(),
-                    mode: h.mode.map(|(w, hh, r)| (w, hh, Some(r as f64 / 1000.0))),
-                    scale: h.scale,
-                    transform: h.transform,
-                    off: !h.enabled,
-                }),
-            }
+                    mode: None,
+                    scale: None,
+                    transform: None,
+                    position: None,
+                    off: false,
+                });
+                self.config.monitors.len() - 1
+            });
+            let c = &mut self.config.monitors[i];
+            c.off = !h.enabled;
+            c.mode = h.mode.map(|(w, hh, r)| (w, hh, Some(r as f64 / 1000.0))).or(c.mode);
+            c.scale = h.scale.or(c.scale);
+            c.transform = h.transform.or(c.transform);
+            c.position = h.position.or(c.position);
         }
-        if real {
-            self.backend.config_changed(&self.config);
-            self.udev_scan_connectors();
-        } else {
-            // Winit / headless: the scale and transform go straight onto the output.
+        if nested {
             for h in &heads {
-                if let Some(m) = self.monitors.iter().find(|m| m.output.name() == h.monitor) {
-                    m.output.change_current_state(
-                        None,
-                        h.transform,
-                        h.scale.map(smithay::output::Scale::Fractional),
-                        None,
-                    );
+                if let Some(o) = self.monitors.iter().map(|m| m.output.clone()).find(|o| o.name() == h.monitor) {
+                    self.set_output_state(&o, h.scale, h.transform);
                 }
             }
-            self.damage();
         }
-        refresh(self);
+        self.backend.config_changed(&self.config);
+        self.udev_scan_connectors();
+        self.headless_outputs();
+        self.monitors_changed();
         true
     }
 }
@@ -273,6 +329,9 @@ impl GlobalDispatch<ZwlrOutputManagerV1, (), Uwc> for Uwc {
         data_init: &mut DataInit<'_, Uwc>,
     ) {
         let manager = data_init.init(manager, ());
+        if state.monitors.is_empty() && state.off_outputs.is_empty() {
+            manager.done(state.output_management.serial);
+        }
         state.output_management.managers.push(manager);
         refresh(state);
     }
@@ -347,6 +406,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData, Uwc> for Uwc {
                     mode: None,
                     transform: None,
                     scale: None,
+                    position: None,
                 });
                 data_init.init(id, ConfigHeadData { heads: data.heads.clone(), index: heads.len() - 1 });
             }
@@ -358,6 +418,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData, Uwc> for Uwc {
                     mode: None,
                     transform: None,
                     scale: None,
+                    position: None,
                 });
             }
             zwlr_output_configuration_v1::Request::Test => {
@@ -372,7 +433,6 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData, Uwc> for Uwc {
                 let heads = data.heads.lock().unwrap().clone();
                 if state.output_management_apply(heads, true) {
                     config.succeeded();
-                    refresh(state);
                 } else {
                     config.failed();
                 }
@@ -407,8 +467,11 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData, Uwc> for Uwc {
                     entry.mode = Some((width, height, refresh));
                 }
             }
-            // Monitors tile left to right in uwc; the position is accepted and ignored.
-            zwlr_output_configuration_head_v1::Request::SetPosition { .. } => {}
+            zwlr_output_configuration_head_v1::Request::SetPosition { x, y } => {
+                if let Some(entry) = heads.get_mut(data.index) {
+                    entry.position = Some((x, y));
+                }
+            }
             zwlr_output_configuration_head_v1::Request::SetTransform { transform } => {
                 if let WEnum::Value(t) = transform {
                     if let Some(entry) = heads.get_mut(data.index) {
