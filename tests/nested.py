@@ -23,6 +23,7 @@ from PIL import Image
 
 TIMEOUT = float(os.environ.get("UWC_TEST_TIMEOUT", 15))   # for one condition; only a failure ever waits this long
 SECTION_TIMEOUT = 180   # for a whole section
+SCRIPT = __file__   # real.py has sections of its own
 ROOT, BAR = (32, 32, 32), (0x24, 0x28, 0x3b)
 PAINT, XPAINT, CAPTURE = (f"./target/debug/examples/{e}" for e in ["paint", "xpaint", "capture"])
 
@@ -111,7 +112,10 @@ def start(config=""):
         sys.exit("FAIL uwc did not start")
     wenv = dict(env, WAYLAND_DISPLAY=os.path.basename(sock[0])[len("uwc-"):-len(".sock")])
     ipc = socket.socket(socket.AF_UNIX)
-    ipc.connect(sock[0])
+
+    def connected():   # the socket is there a moment before it listens
+        return ipc.connect_ex(sock[0]) == 0
+    need("uwc to listen", connected)
     ipc_file = ipc.makefile()
     need("the first frame", lambda: px(640, 400) != (0, 0, 0))
 
@@ -1093,7 +1097,7 @@ SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, n
 
 def run_section(name):
     t = time.monotonic()
-    p = subprocess.Popen([sys.executable, __file__, "--section", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    p = subprocess.Popen([sys.executable, SCRIPT, "--section", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True)
     try:
         out, _ = p.communicate(timeout=SECTION_TIMEOUT)

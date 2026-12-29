@@ -1,0 +1,464 @@
+#!/usr/bin/env python3
+"""uwc with real programs: a terminal, a bar, a launcher, a lock screen, GTK, screenshots, recordings, the clipboard.
+
+tests/nested.py and tests/headless.rs use small clients of our own, which do what we think programs do. This is for
+what programs really do. It runs like nested.py (uwc in Xvfb, one per section, in parallel):
+
+    python3 tests/real.py              # every section; one whose programs are not installed is skipped
+    python3 tests/real.py lock bar     # only these
+
+On Ubuntu: apt install foot waybar swaylock swayidle swaybg grim slurp wl-clipboard fuzzel mako-notifier libnotify-bin
+mpv gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm xclip ffmpeg dbus-x11 fonts-dejavu-core
+(and xvfb, xwayland, xdotool, python3-pil); for `browser`: Chromium or Chrome.
+"""
+import os, re, shutil, signal, subprocess, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import nested as n
+from nested import check, cmd, color, move, need, px, settle, settled, spawn, start, wait, xdo
+
+# uwc's window; 80 px of it are below the edge of the X screen, so only grim sees them.
+SCREEN = (1280, 800)
+QUICK = "open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n layer-ms 0\n xwayland false\n"
+
+
+def run(*args, **kw):
+    """A program that ends by itself: its output."""
+    kw = {"env": n.wenv, "capture_output": True, "text": True, "timeout": 20, **kw}
+    return subprocess.run(args, **kw)
+
+
+def log(name):
+    return open(f"{n.SP}/{name}.log", "w")
+
+
+def prog(*args, **kw):
+    """A program that keeps running, with a log for when something is wrong."""
+    f = log(os.path.basename(args[0]))
+    return spawn(list(args), stdout=f, stderr=f, **kw)
+
+
+def state(key):
+    return lambda: cmd("state")[key]
+
+
+def locked():
+    return "locked" in cmd("action zoom-reset").get("error", "")
+
+
+def app(app_id):
+    return next((w for w in cmd("state")["windows"] if w["app_id"] == app_id), None)
+
+
+def window(app_id):
+    w = need(f"a window of {app_id}", lambda: app(app_id))
+    settled()
+    return app(app_id) or w
+
+
+def layer(namespace):
+    return next((l for l in n.mon()["layers"] if l["namespace"] == namespace), None)
+
+
+def keyboard(namespace):
+    return (cmd("state")["keyboard_focus"] or {}).get("layer") == namespace
+
+
+def read(name):
+    p = f"{n.SP}/{name}"
+    return open(p).read() if os.path.exists(p) else None
+
+
+def foot(*args):
+    n.write("foot.ini", "[main]\nfont=DejaVu Sans Mono:size=10\n[colors]\nbackground=203040\n")
+    p = prog("foot", "-c", n.SP + "/foot.ini", *args)
+    return p, window("foot")
+
+
+def type_line(text):
+    run("wtype", text)
+    run("wtype", "-k", "Return")
+
+
+def terminal():
+    """foot: typing, resizing, closing, zoom."""
+    start(QUICK)
+    n.focus_x_window()
+    p, w = foot("sh")
+    check("it has the keyboard", lambda: app("foot")["focused"])
+    xdo("type", f"echo typed > {n.SP}/typed")
+    xdo("key", "Return")
+    check("real keys arrive", lambda: read("typed"), "typed\n")
+    type_line(f"echo virtual > {n.SP}/virtual")
+    check("wtype's keys arrive", lambda: read("virtual"), "virtual\n")
+
+    def size():
+        type_line(f"stty size > {n.SP}/size.new; mv {n.SP}/size.new {n.SP}/size")
+        return need("stty", lambda: read("size"))
+    before = size()
+    os.remove(n.SP + "/size")
+    cmd(f"resize {w['id']} 900 600")
+    check("it takes another size", lambda: abs(app("foot")["width"] - 900) < 20)
+    check("and its terminal knows", size() != before)
+    cmd(f"close {w['id']}")
+    check("it closes when asked", lambda: app("foot"), None)
+    check("the program is gone", lambda: p.poll() is not None)
+
+
+def lock():
+    """swaylock: nothing shows, no key gets through, a lock screen that dies leaves it locked, another takes over."""
+    start(QUICK)
+    n.focus_x_window()
+    foot("sh")
+    first = prog("swaylock", "-c", "3060c0", "--no-unlock-indicator")
+    check("the session is locked", locked)
+    blue = (0x30, 0x60, 0xc0)
+    check("only the lock screen shows", lambda: [px(*p) for p in [(5, 5), (640, 360), (1275, 715)]], [blue] * 3)
+    xdo("type", f"touch {n.SP}/leak")
+    xdo("key", "Return")
+    settle()
+    check("typing does not reach the terminal", os.path.exists(n.SP + "/leak"), False)
+    check("grim takes no picture", run("grim", n.SP + "/locked.png").returncode != 0)
+    first.send_signal(signal.SIGKILL)
+    check("still locked when the lock screen dies", lambda: (locked(), [px(*p) for p in [(5, 5), (1275, 715)]]),
+          (True, [n.ROOT] * 2))
+    second = prog("swaylock", "-c", "20a040", "--no-unlock-indicator")
+    check("another lock screen takes over", lambda: px(640, 360), (0x20, 0xa0, 0x40))
+    second.send_signal(signal.SIGUSR1)
+    check("which can unlock", locked, False)
+    check("the terminal shows again", lambda: app("foot")["focused"])
+    xdo("type", f"touch {n.SP}/after")
+    xdo("key", "Return")
+    check("and has the keyboard", lambda: os.path.exists(n.SP + "/after"))
+
+
+def bar():
+    """waybar: its place, windows keep clear of it, its list of windows."""
+    start(QUICK)
+    n.write("waybar.json", '{"layer":"top","position":"top","height":30,"modules-left":["wlr/taskbar"],'
+            '"wlr/taskbar":{"format":"{title}","on-click":"activate"}}')
+    n.write("waybar.css", "* { border: none; border-radius: 0; font-size: 13px; min-height: 0 }\n"
+            "window#waybar { background: #102030; color: #ffffff }\n"
+            "#taskbar button { padding: 0 20px; background: #803010 }\n")
+    prog("dbus-run-session", "waybar", "-c", n.SP + "/waybar.json", "-s", n.SP + "/waybar.css")
+    check("the bar is up", lambda: bool(layer("waybar")))
+    check("and drawn", lambda: px(1200, 5), (0x10, 0x20, 0x30))
+    area = need("room for the bar", lambda: (a := n.mon()["work_area"])["y"] >= 30 and a)
+    check("the work area starts below it", area["y"], 30)
+    foot()
+    check("a window in its list", lambda: px(6, 5), (0x80, 0x30, 0x10))
+    a = n.paint("other", 300, 200, "d03030")
+    cmd(f"focus {a}")
+    check("the other window has the keyboard", lambda: app("foot")["focused"], False)
+    move(8, 15)
+    xdo("click", 1)
+    check("a click on the list goes to the window", lambda: app("foot")["focused"])
+    cmd(f"maximize {app('foot')['id']}")
+    check("a maximized window keeps clear of the bar", lambda: px(1200, 5), (0x10, 0x20, 0x30))
+
+
+def launcher():
+    """fuzzel: takes the keyboard, starts a program, gives it back; Escape."""
+    start(QUICK)
+    n.focus_x_window()
+    os.makedirs(n.SP + "/data/applications")
+    n.write("data/applications/t.desktop", "[Desktop Entry]\nType=Application\nName=Zebra\n"
+            f"Exec=touch {n.SP}/started\n")
+    e = dict(n.wenv, XDG_DATA_HOME=n.SP + "/data")
+    foot("sh")
+    p = prog("fuzzel", "--selection-color=d03030ff", env=e)
+    need("fuzzel to have the keyboard", lambda: keyboard("launcher"))
+    xdo("type", "zebr")
+    need("the program in its list", lambda: any(color(px(640, y)) == "red" for y in range(200, 600, 5)))
+    xdo("key", "Return")
+    check("it starts the program", lambda: os.path.exists(n.SP + "/started"))
+    check("and goes away", lambda: (layer("launcher"), p.poll()), (None, 0))
+    prog("fuzzel", "--selection-color=d03030ff", env=e)
+    need("fuzzel to have the keyboard", lambda: keyboard("launcher"))
+    xdo("key", "Escape")
+    check("Escape closes it", lambda: layer("launcher"), None)
+    xdo("type", f"touch {n.SP}/back")
+    xdo("key", "Return")
+    check("the terminal has the keyboard again", lambda: os.path.exists(n.SP + "/back"))
+
+
+def clipboard():
+    """wl-copy, wl-paste, and to and from X11 programs."""
+    start(QUICK.replace("xwayland false", "xwayland true"))
+    spawn(["wl-copy", "from wayland"])
+    check("wl-paste gets it", lambda: run("wl-paste", "-n").stdout, "from wayland")
+    spawn(["wl-copy", "--primary", "middle"])
+    check("the primary selection too", lambda: run("wl-paste", "-n", "--primary").stdout, "middle")
+    big = "0123456789abcdef" * 40000
+    subprocess.run(["wl-copy"], input=big, text=True, env=n.wenv, timeout=20)
+    check("640 kB arrives whole", lambda: run("wl-paste", "-n").stdout == big)
+    display = need("Xwayland", lambda: cmd("state")["x11_display"])
+    x = dict(n.wenv, DISPLAY=display)
+    xterm = prog("xterm", "-e", "sleep 1000", env=x)
+    w = need("xterm", lambda: next((w for w in cmd("state")["windows"] if w["app_id"].lower() == "xterm"), None))
+    subprocess.run(["wl-copy", "to x"], env=n.wenv, timeout=20)
+    cmd(f"focus {w['id']}")
+    paste = lambda: run("xclip", "-o", "-selection", "clipboard", env=x).stdout
+    check("an X11 program gets what a Wayland one copied", paste, "to x")
+    subprocess.run(["xclip", "-i", "-selection", "clipboard"], input="from x", text=True, env=x, timeout=20,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check("and the other way round", lambda: run("wl-paste", "-n").stdout, "from x")
+    subprocess.run(["xclip", "-i", "-selection", "clipboard"], input=big, text=True, env=x, timeout=20,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check("640 kB from X11 arrives whole", lambda: run("wl-paste", "-n").stdout == big)
+    check("xterm is still there", xterm.poll(), None)
+
+
+def pictures():
+    """grim, slurp, wf-recorder; a window that hides from captures."""
+    start(QUICK)
+    from PIL import Image
+    a = n.paint("red", 300, 200, "d03030")
+    w = n.find("red")
+    vp = n.view()
+    x, y = round(w["x"] - vp["x"]), round(w["y"] - vp["y"])
+    shot = lambda *a: (run("grim", *a, n.SP + "/s.png").returncode, Image.open(n.SP + "/s.png").convert("RGB"))
+    code, im = shot()
+    check("grim: the whole screen", (code, im.size, color(im.getpixel((x + 150, y + 100)))), (0, SCREEN, "red"))
+    code, im = shot("-g", f"{x},{y} 300x200")
+    check("grim: a part", (code, im.size, color(im.getpixel((150, 100)))), (0, (300, 200), "red"))
+    s = spawn(["slurp"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+    need("slurp", lambda: layer("selection"))
+    move(100, 100)
+    xdo("mousedown", 1)
+    move(300, 250)
+    xdo("mouseup", 1)
+    check("slurp: an area", s.communicate(timeout=20)[0].strip(), "100,100 201x151")
+    s = spawn(["slurp"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    n.focus_x_window()
+    need("slurp to have the keyboard", lambda: keyboard("selection"))
+    xdo("key", "Escape")
+    check("slurp: Escape", lambda: s.poll() is not None)
+    cmd('rule { match title="red"; hide-from-capture true }')
+    check("a hidden window is black", lambda: color(shot()[1].getpixel((x + 150, y + 100))), "black")
+    cmd("rule clear")
+    r = prog("wf-recorder", "-f", n.SP + "/v.mkv", "-c", "libx264", "-p", "preset=ultrafast", "-r", "20")
+    for i in range(20):
+        cmd(f"move {a} {w['x'] + 10 * i} {w['y']}")
+        settle(0.08)
+    r.send_signal(signal.SIGINT)
+    cmd(f"move {a} 0 0")   # it looks at the signal when the next frame comes
+    check("wf-recorder ends well", lambda: r.poll(), 0)
+    v = run("ffprobe", "-v", "error", "-count_frames", "-show_entries",
+            "stream=width,height,nb_read_frames", "-of", "csv=p=0", n.SP + "/v.mkv").stdout.strip().split(",")
+    check("its recording has frames of the whole screen", v[:2] == [str(x) for x in SCREEN] and int(v[2]) > 5)
+
+
+def gtk(which):
+    n.focus_x_window()
+    e = dict(n.wenv, GDK_BACKEND="wayland", GSK_RENDERER="cairo", NO_AT_BRIDGE="1", GTK_A11Y="none")
+    p = prog("dbus-run-session", which, env=e)
+    w = need(which, lambda: next(iter(cmd("state")["windows"]), None))
+    settled()
+    return p, w["id"]
+
+
+def geometry(i):
+    w = next(w for w in cmd("state")["windows"] if w["id"] == i)
+    return w["width"], w["height"]
+
+
+def toolkit(which):
+    start(QUICK)
+    p, i = gtk(which)
+    get = lambda: next((w for w in cmd("state")["windows"] if w["id"] == i), {})
+    before = geometry(i)
+    check("it has the keyboard", lambda: get().get("focused"))
+    cmd(f"maximize {i}")
+    check("maximizes", lambda: geometry(i), SCREEN)
+    cmd(f"unmaximize {i}")
+    check("and goes back", lambda: geometry(i), before)
+    cmd(f"fullscreen {i}")
+    check("goes fullscreen", lambda: (get().get("fullscreen"), geometry(i)), (True, SCREEN))
+    cmd(f"unfullscreen {i}")
+    check("and back", lambda: (get().get("fullscreen"), geometry(i)), (False, before))
+    cmd(f"resize {i} 1000 650")
+    check("resizes", lambda: geometry(i)[0], 1000)
+    cmd(f"minimize {i}"); cmd(f"restore {i}")
+    check("is alive after all that", p.poll(), None)
+    cmd(f"close {i}")
+    check("closes", lambda: get(), {})
+
+
+def gtk3():
+    """gtk3-demo."""
+    toolkit("gtk3-demo")
+
+
+def gtk4():
+    """gtk4-demo."""
+    toolkit("gtk4-demo")
+
+
+def video():
+    """mpv: plays, keeps the screen on while it is in view, goes fullscreen by its own key; swayidle."""
+    start(QUICK)
+    n.focus_x_window()
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=0xd03030:s=320x200:r=25:d=120", "-c:v", "libx264",
+        "-preset", "ultrafast", "-pix_fmt", "yuv420p", n.SP + "/v.mp4")
+    prog("swayidle", "timeout", "1", f"echo idle >> {n.SP}/idle", "resume", f"echo resume >> {n.SP}/idle")
+    check("swayidle: idle after a second", lambda: read("idle"), "idle\n")
+    move(300, 300)
+    check("the pointer ends that", lambda: (read("idle") or "").startswith("idle\nresume\n"))
+    p = prog("mpv", "--no-config", "--vo=wlshm", "--ao=null", "--osc=no", "--osd-level=0", "--loop", n.SP + "/v.mp4")
+    w = window("mpv")
+    check("it plays", lambda: color(px(*centre(w["id"]))), "red")
+    check("the screen stays on", state("idle_inhibited"))
+    cmd("view 2")
+    check("but not from another tag", state("idle_inhibited"), False)
+    cmd("view 1")
+    cmd(f"focus {w['id']}")
+    xdo("key", "f")
+    check("its own key makes it fullscreen", lambda: app("mpv")["fullscreen"])
+    check("over the whole screen", lambda: [color(px(*q)) for q in [(5, 5), (1275, 715)]], ["red"] * 2)
+    xdo("key", "f")
+    check("and back", lambda: app("mpv")["fullscreen"], False)
+    xdo("key", "q")
+    check("q ends it", lambda: (p.poll(), app("mpv")), (0, None))
+    check("the screen may go off again", state("idle_inhibited"), False)
+
+
+def centre(i):
+    w, vp = next(w for w in cmd("state")["windows"] if w["id"] == i), n.view()
+    return tuple(round(((w[a] - vp[a]) + w[b] / 2) * vp["zoom"]) for a, b in [("x", "width"), ("y", "height")])
+
+
+def notes():
+    """mako: a notification, over windows, that a click takes away; the keyboard stays where it is."""
+    start(QUICK)
+    n.focus_x_window()
+    foot("sh")
+    n.write("mako", "background-color=#208040\nwidth=300\nheight=100\nmargin=10\nborder-size=0\nborder-radius=0\n")
+    n.write("notes.sh", f"mako -c {n.SP}/mako & sleep 1\nnotify-send -t 60000 hello world\nsleep 1000\n")
+    prog("dbus-run-session", "sh", n.SP + "/notes.sh")
+    check("a notification shows", lambda: px(1255, 15), (0x20, 0x80, 0x40))
+    check("the terminal keeps the keyboard", app("foot")["focused"])
+    move(1250, 20)
+    xdo("click", 1)
+    check("a click takes it away", lambda: px(1255, 15) != (0x20, 0x80, 0x40))
+
+
+def outputs():
+    """wlr-randr and kanshi change the scale; swaybg follows."""
+    start(QUICK)
+    prog("swaybg", "-c", "#308050")
+    check("swaybg: a wallpaper", lambda: [px(5, 5), px(1275, 715)], [(0x30, 0x80, 0x50)] * 2)
+    check("wlr-randr lists the output", "winit" in run("wlr-randr").stdout)
+    check("wlr-randr sets the scale", run("wlr-randr", "--output", "winit", "--scale", "2").returncode, 0)
+    check("it is set", lambda: n.mon()["scale"], 2.0)
+    check("the wallpaper still covers it", lambda: [px(5, 5), px(1275, 715)], [(0x30, 0x80, 0x50)] * 2)
+    n.write("kanshi", "profile {\n output winit scale 1.5\n}\n")
+    prog("kanshi", "-c", n.SP + "/kanshi")
+    check("kanshi's profile is applied", lambda: n.mon()["scale"], 1.5)
+
+
+CHROME = next((p for p in ["/opt/pw-browsers/chromium", shutil.which("chromium"), shutil.which("google-chrome")]
+               if p and os.path.exists(p)), "chromium")
+
+
+def browser():
+    """Chromium: tabs torn off and put back, its menu, fullscreen, typing, the clipboard."""
+    start(QUICK + "snap-distance 0\n")
+    n.focus_x_window()
+    for name, c in [("Alpha", "d03030"), ("Beta", "3050d0")]:
+        n.write(name + ".html", f"<title>{name}</title><style>html{{background:#{c}}}</style><textarea autofocus "
+                f"style='width:300px;height:100px' oninput='document.title=\"{name} \"+value'></textarea>"
+                "<script>onkeydown=e=>{if(e.key=='F2')document.documentElement.requestFullscreen()}</script>")
+    prog(CHROME, "--no-sandbox", "--test-type", "--ozone-platform=wayland", "--disable-gpu", "--no-first-run",
+         "--no-default-browser-check", "--disable-background-networking", "--disable-component-update",
+         "--host-resolver-rules=MAP * ~NOTFOUND", "--no-proxy-server",   # nothing here needs the network
+         f"--user-data-dir={n.SP}/chrome",
+         *[f"file://{n.SP}/{name}.html" for name in ["Alpha", "Beta"]])
+    title = lambda name: next((w for w in cmd("state")["windows"] if w["title"].startswith(name)), None)
+    a = need("the first tab", lambda: title("Alpha"))["id"]
+    check("it gives its window an icon", lambda: (title("Alpha")["icon"] or "").endswith(".pam"))
+    cmd(f"resize {a} 800 500"); cmd(f"move {a} 100 100"); cmd("home")
+    check("resizes", lambda: geometry(a), (800, 500))
+    check("draws its page", lambda: color(px(700, 500)), "red")
+
+    def drag(points):
+        for x, y in points:
+            move(x, y)
+            settle(0.03)
+    # The tabs are 256 px wide or less; the second one starts after the first.
+    move(400, 118)
+    settle(0.3)
+    xdo("mousedown", 1)
+    drag([(400 + 4 * k, 118 + 30 * k) for k in range(12)])
+    b = need("a window of its own", lambda: title("Beta"))["id"]
+    at = lambda: (round((w := title("Beta"))["x"] - n.view()["x"]), round(w["y"] - n.view()["y"]))
+    x, y = need("under the pointer", lambda: (p := at())[0] < 444 and p[1] < 448 and p)
+    drag([(444 + 20 * k, 448 + 5 * k) for k in range(5)])
+    check("which goes along with the pointer", at, (x + 80, y + 20))
+    xdo("mouseup", 1)
+    move(300, 650)
+    settle()
+    check("and stays where it is let go", at(), (x + 80, y + 20))
+    check("with the page of the tab", lambda: color(px(x + 700, 690)), "blue")
+    # Back: its only tab onto the other window's.
+    cmd(f"move {b} 100 640"); cmd(f"focus {b}"); cmd("home")
+    settled()
+    move(200, 658)
+    settle(0.3)
+    xdo("mousedown", 1)
+    drag([(200 + 20 * k, 658 - 45 * k) for k in range(12)] + [(430, 118), (440, 118), (450, 118)])
+    need("the window to go", lambda: len(cmd("state")["windows"]) == 1)   # the tab is among the others now
+    xdo("mouseup", 1)
+    check("a tab can be put back", lambda: [w["title"][:4] for w in cmd("state")["windows"]], ["Beta"])
+
+    # The page has the keyboard: type, copy, and paste from elsewhere.
+    move(300, 300)
+    xdo("click", 1)
+    xdo("type", "hello")
+    check("what is typed arrives", lambda: bool(title("Beta hello")))
+    xdo("key", "ctrl+a", "ctrl+c")
+    check("what is copied too", lambda: run("wl-paste", "-n").stdout, "hello")
+    subprocess.run(["wl-copy", "from outside"], env=n.wenv, timeout=20)
+    xdo("key", "ctrl+a", "ctrl+v")
+    check("and what is pasted", lambda: bool(title("Beta from outside")))
+    grey = px(700, 500)
+    move(700, 500)
+    xdo("click", 3)
+    check("a menu opens at the pointer", lambda: px(720, 520) != grey)
+    xdo("key", "Escape")
+    check("Escape closes it", lambda: px(720, 520), grey)
+    xdo("key", "F2")
+    check("a page can go fullscreen", lambda: title("Beta")["fullscreen"])
+    check("over all of the screen", lambda: [color(px(*p)) for p in [(5, 600), (1275, 715)]], ["blue"] * 2)
+    xdo("key", "Escape")
+    check("and back", lambda: (title("Beta")["fullscreen"], geometry(title("Beta")["id"])), (False, (800, 500)))
+
+
+NEEDS = {
+    terminal: "foot wtype", lock: "swaylock foot grim", bar: "waybar foot dbus-run-session", launcher: "fuzzel foot",
+    clipboard: "wl-copy wl-paste xclip xterm Xwayland", pictures: "grim slurp wf-recorder ffprobe",
+    gtk3: "gtk3-demo dbus-run-session", gtk4: "gtk4-demo dbus-run-session",
+    video: "mpv ffmpeg swayidle", notes: "mako notify-send foot dbus-run-session", outputs: "wlr-randr kanshi swaybg",
+    browser: CHROME + " wl-copy wl-paste",
+}
+
+
+def needing(f, programs):
+    def section():
+        missing = [p for p in programs.split() if not shutil.which(p)]
+        if missing:
+            print(f"SKIP {f.__name__}: no {', '.join(missing)} here", flush=True)
+        else:
+            f()
+            if n.failed and os.environ.get("UWC_TEST_LOGS"):
+                for name in sorted(os.listdir(n.SP)):
+                    if name.endswith(".log"):
+                        print(f"--- {name}\n" + open(f"{n.SP}/{name}", errors="replace").read()[-1500:])
+    return section
+
+
+n.SECTIONS = {f.__name__: needing(f, p) for f, p in NEEDS.items()}
+n.SCRIPT = os.path.abspath(__file__)
+
+if __name__ == "__main__":
+    n.main(sys.argv[1:])

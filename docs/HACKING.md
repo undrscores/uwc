@@ -15,6 +15,7 @@ cargo run -- --headless 1280x720     # no display, for tests
 cargo run -- -t                      # validate the config and exit
 cargo test                           # unit tests + end-to-end tests against a headless uwc
 python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, PIL; Xwayland for its x11 section); section names run only those
+python3 tests/real.py                # the same with real programs (foot, waybar, swaylock, GTK, Chromium...); one that is not installed is skipped
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
