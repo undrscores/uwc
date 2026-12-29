@@ -1881,6 +1881,7 @@ dependencies = [
  "anyhow",
  "bitflags 2.13.3",
  "calloop 0.14.5",
+ "gbm",
  "png",
  "serde",
  "serde_json",

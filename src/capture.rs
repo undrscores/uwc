@@ -1,6 +1,6 @@
 //! Drawing into a client's buffer, for the capture protocols (window previews, screenshots): render
 //! elements into an offscreen texture with the backend's renderer, read it back, copy it into the
-//! client's shm buffer. Only shm buffers are offered (every capture client supports them); a
+//! client's shm buffer; or straight into a dmabuf of the client, on the GPU (`capture-dmabuf`). A
 //! headless uwc has no renderer, so captures there fail cleanly.
 
 use smithay::{
@@ -9,12 +9,9 @@ use smithay::{
         renderer::{
             damage::OutputDamageTracker,
             element::memory::MemoryRenderBuffer,
-            element::{
-                utils::{Relocate, RelocateRenderElement},
-                RenderElement,
-            },
+            element::RenderElement,
             gles::{GlesRenderer, GlesTexture},
-            Bind, ExportMem, Offscreen,
+            Bind, Blit, ExportMem, Offscreen, TextureFilter,
         },
     },
     reexports::wayland_server::{
@@ -37,7 +34,7 @@ pub struct Captures {
     pub ext: crate::ext_capture::ExtCapture,
     pub export: crate::export::ToplevelExport,
     pub screencopy: crate::screencopy::Screencopy,
-    /// The render node and formats output captures can be written to as dmabufs; set by the udev backend.
+    /// The render node and formats captures can be written to as dmabufs; set by the udev backend.
     pub dmabuf: Option<DmabufOffer>,
     /// The picture being drawn is for a capture, not for the screen.
     pub drawing: bool,
@@ -61,7 +58,16 @@ impl Captures {
 /// The shm format captures are offered in (ARGB8888, which every client supports).
 pub const FORMAT: wl_shm::Format = wl_shm::Format::Argb8888;
 
-/// The dmabuf buffers an output capture can be written into: the render node and what the renderer can
+/// `capture-dmabuf`: which programs may have their pictures in the memory of the video card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd)]
+pub enum Dmabufs {
+    Off,
+    /// Those that use wlr-screencopy: xdg-desktop-portal-wlr before 0.8 shares nothing without.
+    Auto,
+    All,
+}
+
+/// The dmabuf buffers a capture can be written into: the render node and what the renderer can
 /// draw to. Only the udev backend knows them (`Captures::dmabuf`); offered when `capture-dmabuf` is on.
 #[derive(Debug, Clone)]
 pub struct DmabufOffer {
@@ -87,6 +93,12 @@ impl DmabufOffer {
         DmabufOffer { device, formats }
     }
 
+    /// The one format for protocols whose clients take only one, with or without transparency.
+    pub fn best(&self, alpha: bool) -> Option<Fourcc> {
+        let first = if alpha { Fourcc::Argb8888 } else { Fourcc::Xrgb8888 };
+        self.formats.iter().map(|f| f.0).find(|f| *f == first).or(self.formats.first().map(|f| f.0))
+    }
+
     /// `device` as the byte array the protocols send (a dev_t in native byte order).
     pub fn device_bytes(&self) -> Vec<u8> {
         self.device.to_ne_bytes().to_vec()
@@ -98,9 +110,9 @@ impl DmabufOffer {
     }
 }
 
-/// Whether `buffer` is a dmabuf an output capture of `size` can be rendered into (the client may only use what
-/// was offered: format and modifier). `Ok(None)`: it is not a dmabuf at all (the caller checks it as shm).
-pub fn check_dmabuf(
+/// Whether `buffer` is a dmabuf a capture of `size` can be rendered into (the client may only use a format that
+/// was offered). `Ok(None)`: it is not a dmabuf at all (the caller checks it as shm).
+fn check_dmabuf(
     buffer: &WlBuffer,
     size: Size<i32, Physical>,
     offer: Option<&DmabufOffer>,
@@ -112,22 +124,18 @@ pub fn check_dmabuf(
         return Err(format!("buffer is {}x{}, expected {}x{}", have.w, have.h, size.w, size.h));
     }
     let f = dmabuf.format();
-    let allowed = offer.formats.iter().any(|(c, mods)| *c == f.code && mods.contains(&f.modifier));
-    if !allowed {
-        return Err(format!("buffer format {:?} with modifier {:?} was not offered", f.code, f.modifier));
+    // (Not every protocol says which modifiers are right: with a wrong one drawing fails, and with it the capture.)
+    if !offer.formats.iter().any(|(code, _)| *code == f.code) {
+        return Err(format!("buffer format {:?} was not offered", f.code));
     }
     Ok(Some(dmabuf.clone()))
 }
 
-/// Whether `buffer` can take an output capture of `size`: a dmabuf that was offered, else shm.
-pub fn check_output_buffer(
-    buffer: &WlBuffer,
-    size: Size<i32, Physical>,
-    offer: Option<&DmabufOffer>,
-) -> Result<(), String> {
+/// Whether `buffer` can take a capture of `size`: a dmabuf that was offered, else shm.
+pub fn check_buffer(buffer: &WlBuffer, size: Size<i32, Physical>, offer: Option<&DmabufOffer>) -> Result<(), String> {
     match check_dmabuf(buffer, size, offer)? {
         Some(_) => Ok(()),
-        None => check_buffer(buffer, size),
+        None => check_shm(buffer, size),
     }
 }
 
@@ -145,23 +153,62 @@ pub struct Picture {
     pub clear: [f32; 4],
 }
 
+/// Render `elements` (front to back) into the client's `buffer`.
+pub fn render_into<E: RenderElement<GlesRenderer>>(
+    r: &mut GlesRenderer,
+    elements: &[E],
+    picture: Picture,
+    buffer: &WlBuffer,
+    offer: Option<&DmabufOffer>,
+) -> Result<(), String> {
+    match check_dmabuf(buffer, picture.turn.transform_size(picture.region.size), offer)? {
+        Some(dmabuf) => render_region_to_dmabuf(r, elements, picture, dmabuf),
+        None => render_region_to_shm(r, elements, picture, buffer),
+    }
+}
+
 /// Render `elements` (front to back) into the client's `dmabuf`. Waits for the GPU, so the client can read it at once.
-pub fn render_region_to_dmabuf<E: RenderElement<GlesRenderer>>(
+fn render_region_to_dmabuf<E: RenderElement<GlesRenderer>>(
     r: &mut GlesRenderer,
     elements: &[E],
     picture: Picture,
     mut dmabuf: Dmabuf,
 ) -> Result<(), String> {
-    let Picture { region, turn, scale, clear, .. } = picture;
-    // Move the region to the buffer's top-left instead of drawing everything and cropping.
-    let at = Point::<i32, Physical>::from((-region.loc.x, -region.loc.y));
-    let moved: Vec<RelocateRenderElement<&E>> =
-        elements.iter().map(|e| RelocateRenderElement::from_element(e, at, Relocate::Relative)).collect();
-    let mut fb = r.bind(&mut dmabuf).map_err(|e| format!("bind the client's dmabuf: {e}"))?;
-    let mut tracker = OutputDamageTracker::new(turn.transform_size(region.size), scale, turn);
-    let result = tracker.render_output(r, &mut fb, 0, &moved, clear).map_err(|e| format!("render: {e:?}"))?;
-    result.sync.wait().map_err(|e| format!("waiting for the GPU: {e:?}"))?;
-    Ok(())
+    let Picture { size, region, turn, scale, clear } = picture;
+    if region == Rectangle::from_size(size) {
+        let mut fb = r.bind(&mut dmabuf).map_err(|e| format!("bind the client's dmabuf: {e}"))?;
+        let mut tracker = OutputDamageTracker::new(turn.transform_size(size), scale, turn);
+        let result = tracker.render_output(r, &mut fb, 0, elements, clear).map_err(|e| format!("render: {e:?}"))?;
+        return result.sync.wait().map_err(|e| format!("waiting for the GPU: {e:?}"));
+    }
+    // A part goes by way of a picture of everything: moving the elements instead would leave behind what their
+    // shaders cut off (rounded corners).
+    let (mut whole, part) = render_whole(r, elements, picture)?;
+    let from = r.bind(&mut whole).map_err(|e| format!("bind: {e}"))?;
+    let mut to = r.bind(&mut dmabuf).map_err(|e| format!("bind the client's dmabuf: {e}"))?;
+    r.blit(&from, &mut to, part, Rectangle::from_size(part.size), TextureFilter::Nearest)
+        .map_err(|e| format!("copy: {e}"))?;
+    // Safety: it only waits for what was drawn so far.
+    r.with_context(|gl| unsafe { gl.Finish() }).map_err(|e| format!("waiting for the GPU: {e}"))
+}
+
+/// Render `elements` (front to back) for the whole output into a texture; also where in it the wanted part is.
+fn render_whole<E: RenderElement<GlesRenderer>>(
+    r: &mut GlesRenderer,
+    elements: &[E],
+    picture: Picture,
+) -> Result<(GlesTexture, Rectangle<i32, Physical>), String> {
+    let Picture { size, scale, region, turn, clear } = picture;
+    // (Turned the other way: smithay's transforms are those of the panel, not of the picture.)
+    let region = turn.invert().transform_rect_in(region, &size);
+    let size = turn.transform_size(size);
+    let mut tex: GlesTexture =
+        r.create_buffer(Fourcc::Abgr8888, (size.w, size.h).into()).map_err(|e| format!("offscreen buffer: {e}"))?;
+    let mut fb = r.bind(&mut tex).map_err(|e| format!("bind: {e}"))?;
+    let mut tracker = OutputDamageTracker::new(size, scale, turn);
+    tracker.render_output(r, &mut fb, 0, elements, clear).map_err(|e| format!("render: {e:?}"))?;
+    drop(fb);
+    Ok((tex, region))
 }
 
 /// A time for `ready` events: CLOCK_MONOTONIC as (seconds, nanoseconds).
@@ -172,7 +219,7 @@ pub fn now() -> (u64, u32) {
 }
 
 /// Whether `buffer` is an shm buffer a capture of `size` can be written into.
-pub fn check_buffer(buffer: &WlBuffer, size: Size<i32, Physical>) -> Result<(), String> {
+fn check_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> Result<(), String> {
     with_buffer_contents_mut(buffer, |_, len, d| {
         if !matches!(d.format, wl_shm::Format::Argb8888 | wl_shm::Format::Xrgb8888) {
             return Err(format!("buffer format {:?}, expected Argb8888 or Xrgb8888", d.format));
@@ -194,6 +241,11 @@ pub fn check_buffer(buffer: &WlBuffer, size: Size<i32, Physical>) -> Result<(), 
 }
 
 impl Uwc {
+    /// What captures may be written into besides shm: with a video card, and `capture-dmabuf` at least at `least`.
+    pub fn dmabuf_offer(&self, least: Dmabufs) -> Option<&DmabufOffer> {
+        self.captures.dmabuf.as_ref().filter(|_| self.config.capture_dmabuf >= least)
+    }
+
     /// Run `f` with the backend's renderer, if this backend has one.
     pub fn with_renderer<T>(&mut self, f: impl FnOnce(&mut Uwc, &mut GlesRenderer) -> T) -> Option<T> {
         // Check before taking: a failed match must not leave the backend taken.
@@ -278,8 +330,12 @@ impl Uwc {
     /// Draw window `id` alone (its surfaces, no decoration, unzoomed, at the output scale) into `buffer`.
     pub fn capture_window(&mut self, id: u32, buffer: &WlBuffer) -> Result<(), String> {
         let size = self.window_capture_size(id).ok_or("the window is gone or has no size")?;
-        check_buffer(buffer, size)?;
+        let offer = self.dmabuf_offer(Dmabufs::All).cloned();
+        check_buffer(buffer, size, offer.as_ref())?;
         let scale = self.output_scale();
+        // Transparent around the window.
+        let region = Rectangle::from_size(size);
+        let picture = Picture { size, scale, region, turn: Transform::Normal, clear: [0.0; 4] };
         let res = self.with_renderer(|state, r| {
             let Some(i) = state.client_index(id) else { return Err("the window is gone".to_string()) };
             let c = &state.clients[i];
@@ -289,17 +345,17 @@ impl Uwc {
             if state.deco_for(c).hide_from_capture {
                 let all = Rectangle::from_size(size).to_f64();
                 let black = crate::render::black_box(None, &c.deco_ids[1], state.deco_commit, all, 0.0);
-                return render_to_shm(r, &[black], size, scale, buffer);
+                return render_into(r, &[black], picture, buffer, offer.as_ref());
             }
             let elements = c.render_content(r, at, scale, 1.0);
-            render_to_shm(r, &elements, size, scale, buffer)
+            render_into(r, &elements, picture, buffer, offer.as_ref())
         });
         res.unwrap_or_else(|| Err("this backend cannot render (headless)".into()))
     }
 }
 
 /// Render `elements` (front to back) at `size` into a memory buffer (a closing window's last
-/// frame): transparent around them, like `render_to_shm` without the shm copy.
+/// frame): transparent around them, like a capture without the copy into the buffer of a client.
 pub fn render_to_memory<E: RenderElement<GlesRenderer>>(
     r: &mut GlesRenderer,
     elements: &[E],
@@ -321,37 +377,16 @@ pub fn render_to_memory<E: RenderElement<GlesRenderer>>(
     Ok(MemoryRenderBuffer::from_slice(&pixels, Fourcc::Argb8888, (size.w, size.h), 1, Transform::Normal, None))
 }
 
-/// Render `elements` (front to back) at `size` into the shm `buffer` (already checked).
-pub fn render_to_shm<E: RenderElement<GlesRenderer>>(
-    r: &mut GlesRenderer,
-    elements: &[E],
-    size: Size<i32, Physical>,
-    scale: f64,
-    buffer: &WlBuffer,
-) -> Result<(), String> {
-    // Transparent around the window.
-    let region = Rectangle::from_size(size);
-    render_region_to_shm(r, elements, Picture { size, scale, region, turn: Transform::Normal, clear: [0.0; 4] }, buffer)
-}
-
 /// Render `elements` (front to back) into the shm `buffer`, whose size was checked.
-pub fn render_region_to_shm<E: RenderElement<GlesRenderer>>(
+fn render_region_to_shm<E: RenderElement<GlesRenderer>>(
     r: &mut GlesRenderer,
     elements: &[E],
     picture: Picture,
     buffer: &WlBuffer,
 ) -> Result<(), String> {
-    let Picture { size, scale, region, turn, clear } = picture;
-    // (Turned the other way: smithay's transforms are those of the panel, not of the picture.)
-    let region = turn.invert().transform_rect_in(region, &size);
-    let size = turn.transform_size(size);
-    let bsize: Size<i32, Buffer> = (size.w, size.h).into();
-    let mut tex: GlesTexture =
-        r.create_buffer(Fourcc::Abgr8888, bsize).map_err(|e| format!("offscreen buffer: {e}"))?;
+    let (mut whole, region) = render_whole(r, elements, picture)?;
     let mapping = {
-        let mut fb = r.bind(&mut tex).map_err(|e| format!("bind: {e}"))?;
-        let mut tracker = OutputDamageTracker::new(size, scale, turn);
-        tracker.render_output(r, &mut fb, 0, elements, clear).map_err(|e| format!("render: {e:?}"))?;
+        let fb = r.bind(&mut whole).map_err(|e| format!("bind: {e}"))?;
         let area =
             Rectangle::<i32, Buffer>::new((region.loc.x, region.loc.y).into(), (region.size.w, region.size.h).into());
         r.copy_framebuffer(&fb, area, Fourcc::Argb8888).map_err(|e| format!("read back: {e}"))?

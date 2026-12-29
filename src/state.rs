@@ -352,12 +352,6 @@ impl Uwc {
         self.monitors.get(m).map(|x| x.origin).unwrap_or((0.0, 0.0).into())
     }
 
-    /// Whether the window is drawn anywhere at all.
-    /// What output captures may be written into besides shm: only with `capture-dmabuf` on and a udev backend.
-    pub fn dmabuf_offer(&self) -> Option<&crate::capture::DmabufOffer> {
-        self.config.capture_dmabuf.then_some(self.captures.dmabuf.as_ref()).flatten()
-    }
-
     // ---- windows ------------------------------------------------------------------------
 
     pub fn client_index(&self, id: u32) -> Option<usize> {

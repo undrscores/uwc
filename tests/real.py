@@ -9,12 +9,14 @@ what programs really do. It runs like nested.py (uwc in Xvfb, one per section, i
 
 On Ubuntu: apt install foot waybar swaylock swayidle swaybg grim slurp wl-clipboard fuzzel mako-notifier libnotify-bin
 mpv fcitx5 fcitx5-chinese-addons zenity gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm
-xclip ffmpeg dbus-x11 fonts-dejavu-core (and xvfb, xwayland, xdotool, python3-pil); for `java`: default-jdk; for `browser`: Chromium or Chrome.
+xclip ffmpeg dbus-x11 fonts-dejavu-core (and xvfb, xwayland, xdotool, python3-pil); for `java`: default-jdk; for `browser`: Chromium
+or Chrome; for `portal`: what tests/share.py says.
 """
 import os, shutil, signal, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nested as n
+from PIL import Image
 from nested import check, cmd, color, move, need, px, settle, settled, spawn, start, xdo
 
 # uwc's window; 80 px of it are below the edge of the X screen, so only grim sees them.
@@ -600,6 +602,23 @@ def browser():
     check("and back", lambda: (title("Beta")["fullscreen"], geometry(title("Beta")["id"])), (False, (800, 500)))
 
 
+def portal():
+    """Sharing the screen as browsers and OBS do: xdg-desktop-portal, xdg-desktop-portal-wlr and PipeWire."""
+    start(QUICK + "root-color #203040\n")
+    spawn([n.PAINT, "A", "300", "200", "ff0000"])
+    got = n.share(n.win("A")["id"])
+    if "unable to receive a valid format" in (read("xdg-desktop-portal-wlr.log") or ""):
+        print("SKIP xdg-desktop-portal-wlr before 0.8 needs a video card: tests/vm.py", flush=True)
+        return
+    check("it works", got, n.SP + "/shared.png")
+    if os.path.exists(got):
+        with Image.open(got) as im:
+            colours = {c: count for count, c in im.convert("RGB").getcolors(1 << 20)}
+        check("all of it arrives", im.size, SCREEN)
+        check("with the window", colours.get((255, 0, 0), 0) > 40000)
+        check("and what is around it", colours.get((0x20, 0x30, 0x40), 0) > 900000)
+
+
 NEEDS = {
     terminal: "foot wtype", lock: "swaylock foot grim", bar: "waybar foot dbus-run-session", launcher: "fuzzel foot",
     clipboard: "wl-copy wl-paste xclip xterm Xwayland", pictures: "grim slurp wf-recorder ffprobe",
@@ -607,6 +626,7 @@ NEEDS = {
     java: "java Xwayland",
     video: "mpv ffmpeg swayidle", notes: "mako notify-send foot dbus-run-session", outputs: "wlr-randr kanshi swaybg", turned: "wlr-randr grim", chinese: "fcitx5 zenity dbus-run-session grim",
     browser: CHROME + " wl-copy wl-paste",
+    portal: "dbus-run-session pipewire wireplumber gst-launch-1.0",
 }
 
 

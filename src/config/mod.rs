@@ -155,7 +155,7 @@ pub struct Config {
     /// Real session only: offer linux-drm-syncobj-v1 when the GPU supports it.
     pub explicit_sync: bool,
     /// Real session only: offer dmabuf buffers to output capture clients (wlr-screencopy, ext-image-copy-capture).
-    pub capture_dmabuf: bool,
+    pub capture_dmabuf: crate::capture::Dmabufs,
     /// A GLSL file drawing the background behind everything ("" = root-color).
     pub background_shader: String,
     /// A picture behind everything (picture.rs): the file, how it lies on the canvas, screen px per picture px at
@@ -331,7 +331,7 @@ impl Config {
             hardware_cursor: true,
             direct_scanout: true,
             explicit_sync: true,
-            capture_dmabuf: false,
+            capture_dmabuf: crate::capture::Dmabufs::Auto,
             background_shader: String::new(),
             background_image: String::new(),
             background_image_mode: crate::picture::Mode::Tile,

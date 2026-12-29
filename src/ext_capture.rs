@@ -35,7 +35,11 @@ use wayland_protocols::ext::{
     },
 };
 
-use crate::{capture, screencopy::Shot, state::Uwc};
+use crate::{
+    capture::{self, Dmabufs},
+    screencopy::Shot,
+    state::Uwc,
+};
 
 /// What a capture source is.
 #[derive(Clone)]
@@ -172,11 +176,10 @@ impl Uwc {
         }
     }
 
-    fn announce_constraints(&self, session: &ExtImageCopyCaptureSessionV1, size: Size<i32, Physical>, source: &Source) {
+    fn announce_constraints(&self, session: &ExtImageCopyCaptureSessionV1, size: Size<i32, Physical>) {
         session.buffer_size(size.w as u32, size.h as u32);
         session.shm_format(capture::FORMAT);
-        // Dmabufs for whole outputs only; a window capture stays shm.
-        if let (Source::Output(_), Some(offer)) = (source, self.dmabuf_offer()) {
+        if let Some(offer) = self.dmabuf_offer(Dmabufs::All) {
             session.dmabuf_device(offer.device_bytes());
             for (code, mods) in &offer.formats {
                 session.dmabuf_format(*code as u32, capture::DmabufOffer::modifier_bytes(mods));
@@ -215,7 +218,7 @@ impl Uwc {
                 // The source was resized: new constraints, and this frame cannot be filled.
                 s.size = size;
                 drop(s);
-                self.announce_constraints(session_res, size, &session.source);
+                self.announce_constraints(session_res, size);
                 frame.failed(FailureReason::BufferConstraints);
                 return true;
             }
@@ -223,11 +226,7 @@ impl Uwc {
                 return false;
             }
         }
-        let checked = match &session.source {
-            Source::Output(_) => capture::check_output_buffer(&buffer, size, self.dmabuf_offer()),
-            Source::Window(_) => capture::check_buffer(&buffer, size),
-        };
-        if let Err(e) = checked {
+        if let Err(e) = capture::check_buffer(&buffer, size, self.dmabuf_offer(Dmabufs::All)) {
             tracing::debug!("image copy capture: {e}");
             frame.failed(FailureReason::BufferConstraints);
             return true;
@@ -425,7 +424,7 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for Uwc {
                 let session = init.init(session, data.clone());
                 let _ = data.resource.set(session.clone());
                 match size.filter(|_| !state.is_locked()) {
-                    Some(size) => state.announce_constraints(&session, size, &src.clone()),
+                    Some(size) => state.announce_constraints(&session, size),
                     None => session.stopped(),
                 }
             }

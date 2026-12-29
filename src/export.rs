@@ -15,7 +15,7 @@ use smithay::reexports::wayland_server::{
 };
 
 use crate::{
-    capture,
+    capture::{self, Dmabufs},
     protocols::hyprland_toplevel_export::server::{
         hyprland_toplevel_export_frame_v1::{self, HyprlandToplevelExportFrameV1},
         hyprland_toplevel_export_manager_v1::{self, HyprlandToplevelExportManagerV1},
@@ -62,6 +62,9 @@ impl Uwc {
             return;
         };
         frame.buffer(capture::FORMAT, size.w as u32, size.h as u32, size.w as u32 * 4);
+        if let Some(format) = self.dmabuf_offer(Dmabufs::All).and_then(|o| o.best(true)) {
+            frame.linux_dmabuf(format as u32, size.w as u32, size.h as u32);
+        }
         if frame.version() >= 2 {
             frame.buffer_done();
         }
@@ -200,7 +203,7 @@ impl Dispatch<HyprlandToplevelExportFrameV1, FrameData> for Uwc {
             *used = true;
             drop(used);
             if let Some(size) = state.window_capture_size(data.window) {
-                if let Err(e) = capture::check_buffer(&buffer, size) {
+                if let Err(e) = capture::check_buffer(&buffer, size, state.dmabuf_offer(Dmabufs::All)) {
                     frame.post_error(hyprland_toplevel_export_frame_v1::Error::InvalidBuffer, e);
                     return;
                 }

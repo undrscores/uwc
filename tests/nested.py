@@ -17,7 +17,7 @@ same for a precondition. `settle` is for the opposite, giving something that mus
 
 Needs: Xvfb, xdotool, python3-pil, and Xwayland for the section `x11` (skipped without). Run from the repo root.
 """
-import atexit, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+import atexit, contextlib, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
@@ -80,7 +80,41 @@ def cleanup():
     for p in reversed(pids):
         p.kill()
         p.wait()
-    shutil.rmtree(SP, ignore_errors=True)
+    # What those started in turn, like the services of a D-Bus session, and what these had mounted.
+    end = time.monotonic() + 5
+    while time.monotonic() < end and (descendants(SP) or os.path.exists(SP)):
+        for pid in descendants(SP):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        shutil.rmtree(SP, ignore_errors=True)
+        time.sleep(0.02)
+
+
+def share(window):
+    """Share the screen (share.py) while a window moves about: the picture that arrives, or what went wrong."""
+    # (python3-gi is for the python3 of the system.)
+    python = next((p for p in ["/usr/bin/python3.12", "/usr/bin/python3"] if os.path.exists(p)), "python3")
+    out, x = SP + "/shared.png", 0
+    with open(SP + "/share.log", "w") as log:
+        p = spawn([python, "tests/share.py", out], stdout=log, stderr=log)
+        end = time.monotonic() + 90
+        while p.poll() is None and time.monotonic() < end:
+            x = (x + 5) % 100
+            cmd(f"move {window} {x} 100")
+            time.sleep(0.05)
+    return out if p.poll() == 0 else open(SP + "/share.log").read()[-3000:]
+
+
+def descendants(directory):
+    """The programs that have this directory in their environment."""
+    found = []
+    for path in glob.glob("/proc/[0-9]*/environ"):
+        with contextlib.suppress(OSError):   # it is gone, or someone else's
+            with open(path, "rb") as f, open(path.replace("environ", "comm")) as name:
+                # (fusermount3 unmounts when the program it is for ends, and then ends itself.)
+                if directory.encode() in f.read() and name.read().strip() != "fusermount3":
+                    found.append(int(path.split("/")[2]))
+    return [pid for pid in found if pid != os.getpid()]
 
 
 def start(config=""):

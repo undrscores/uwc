@@ -155,6 +155,7 @@ tests/headless/    end-to-end, a file per subject: spawn uwc --headless, connect
                    (server.rs is the uwc under test, client.rs the client, events.rs what the client hears)
 tests/nested.py    drawing and real pointer input: uwc nested in Xvfb, pixels read back
 tests/real.py      the same with real programs
+tests/share.py     shares the screen through a portal and PipeWire, for the two others
 tests/vm.py        uwc as a real session in QEMU: monitors, input devices, virtual terminals, the video card
 examples/          test clients (paint, xpaint, capture) and scripts to start from
 shaders/ themes/   shaders and colours for users
