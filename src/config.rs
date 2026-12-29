@@ -304,6 +304,8 @@ pub struct Keyboard {
     pub options: Option<String>,
     pub repeat_rate: i32,
     pub repeat_delay: i32,
+    /// Num Lock is on at the start.
+    pub numlock: bool,
 }
 
 impl Default for Keyboard {
@@ -316,6 +318,7 @@ impl Default for Keyboard {
             options: None,
             repeat_rate: 25,
             repeat_delay: 600,
+            numlock: false,
         }
     }
 }
@@ -349,7 +352,7 @@ pub enum SendEvents {
 }
 
 /// `input { touchpad { ... } }` / `mouse { ... }`: libinput settings; `None` keeps the device default.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Pointer {
     pub tap: Option<bool>,
     pub tap_and_drag: Option<bool>,
@@ -365,6 +368,35 @@ pub struct Pointer {
     /// true = left/right/middle for 1/2/3 fingers ("lrm"), false = "lmr".
     pub tap_button_map_lrm: Option<bool>,
     pub send_events: Option<SendEvents>,
+    /// What apps get of the scrolling: 0.5 is half.
+    pub scroll_factor: Option<f64>,
+}
+
+impl Pointer {
+    /// These settings, and `base` for what they leave open.
+    fn over(self, base: Pointer) -> Pointer {
+        macro_rules! over {
+            ($($field:ident)*) => { Pointer { $($field: self.$field.or(base.$field)),* } };
+        }
+        over!(tap tap_and_drag drag_lock natural_scroll disable_while_typing left_handed middle_emulation scroll_method
+              click_method accel_profile accel_speed tap_button_map_lrm send_events scroll_factor)
+    }
+}
+
+/// The settings of pointer devices: per kind, and for the ones with a name that fits, in file order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Pointers {
+    pub touchpad: Pointer,
+    pub mouse: Pointer,
+    pub devices: Vec<(String, Pointer)>,
+}
+
+impl Pointers {
+    pub fn of(&self, name: &str, touchpad: bool) -> Pointer {
+        let base = if touchpad { self.touchpad } else { self.mouse };
+        let its = self.devices.iter().filter(|(pattern, _)| crate::rules::glob(pattern, name));
+        its.fold(base, |all, (_, p)| p.over(all))
+    }
 }
 
 /// `monitor "NAME" { mode W H [HZ]; scale S; transform "90" }`.
@@ -520,8 +552,7 @@ pub struct Config {
     /// `tag N { ... }`: what a tag looks like, over the global options (index = tag - 1).
     pub tag_looks: Vec<TagLook>,
     pub keyboard: Keyboard,
-    pub touchpad: Pointer,
-    pub mouse_input: Pointer,
+    pub pointers: Pointers,
     pub monitors: Vec<MonitorConfig>,
     /// Every file that went into this config (the main one and its includes), for watching.
     pub files: Vec<PathBuf>,
@@ -699,8 +730,7 @@ impl Config {
             hot_zone_delay_ms: 250.0,
             tag_looks: vec![TagLook::default(); crate::canvas::TAGCOUNT],
             keyboard: Keyboard::default(),
-            touchpad: Pointer::default(),
-            mouse_input: Pointer::default(),
+            pointers: Pointers::default(),
             monitors: Vec::new(),
             files,
         };
@@ -766,8 +796,9 @@ impl Config {
                                 let mut k = cfg.keyboard.clone();
                                 parse_keyboard(s, &mut k).map(|()| cfg.keyboard = k)
                             }
-                            "touchpad" => parse_pointer(s, &mut cfg.touchpad),
-                            "mouse" => parse_pointer(s, &mut cfg.mouse_input),
+                            "touchpad" => parse_pointer(s, &mut cfg.pointers.touchpad),
+                            "mouse" => parse_pointer(s, &mut cfg.pointers.mouse),
+                            "device" => parse_device(s).map(|d| cfg.pointers.devices.push(d)),
                             _ => Err(anyhow!("unknown input section")),
                         };
                         wrong.unless(r.with_context(|| format!("input {} (line {})", s.name, s.line)));
@@ -1045,6 +1076,7 @@ fn parse_keyboard(n: &Node, k: &mut Keyboard) -> Result<()> {
             "xkb-options" => k.options = Some(s()?),
             "repeat-rate" => k.repeat_rate = range(num()?, 0.0, 1000.0)? as i32,
             "repeat-delay" => k.repeat_delay = range(num()?, 0.0, 10000.0)? as i32,
+            "numlock" => k.numlock = flag(f)?,
             other => bail!("unknown keyboard setting `{other}`"),
         }
     }
@@ -1077,6 +1109,14 @@ fn flag(f: &Node) -> Result<bool> {
         Some(Val::Bool(b)) => Ok(*b),
         _ => bail!("`{}` takes nothing, true or false", f.name),
     }
+}
+
+/// `device "NAME" { ... }`: the settings of a pointer section, for the devices with that name.
+fn parse_device(n: &Node) -> Result<(String, Pointer)> {
+    let name = n.arg_str(0).ok_or_else(|| anyhow!("a device needs its name (`uwc msg inputs` lists them)"))?;
+    let mut p = Pointer::default();
+    parse_pointer(n, &mut p)?;
+    Ok((name.to_string(), p))
 }
 
 fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
@@ -1117,6 +1157,10 @@ fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
             "accel-speed" => {
                 let v = f.args.first().and_then(Val::as_num).ok_or_else(|| anyhow!("accel-speed needs a number"))?;
                 p.accel_speed = Some(range(v, -1.0, 1.0)?);
+            }
+            "scroll-factor" => {
+                let v = f.args.first().and_then(Val::as_num).ok_or_else(|| anyhow!("scroll-factor needs a number"))?;
+                p.scroll_factor = Some(range(v, 0.01, 100.0)?);
             }
             "tap-button-map" => {
                 p.tap_button_map_lrm = Some(match s()? {
@@ -1820,16 +1864,25 @@ mod tests {
     #[test]
     fn input_and_monitor_sections() {
         let c = Config::parse(
-            "input {\n keyboard { xkb-layout \"de\"; xkb-options \"ctrl:nocaps\"; repeat-rate 40 }\n touchpad { tap; natural-scroll false; scroll-method \"edge\"; accel-speed 0.5 }\n mouse { accel-profile \"flat\" }\n}\nmonitor \"eDP-1\" { mode 1920 1080 60; scale 1.5; transform \"90\"; position -1920 40 }",
+            "input {\n keyboard { xkb-layout \"de\"; xkb-options \"ctrl:nocaps\"; repeat-rate 40 }\n touchpad { tap; natural-scroll false; scroll-method \"edge\"; accel-speed 0.5 }\n mouse { accel-profile \"flat\" }\n device \"*Track*\" { accel-speed 0.1; scroll-factor 0.5 }\n device \"Apple Trackpad\" { tap false }\n}\nmonitor \"eDP-1\" { mode 1920 1080 60; scale 1.5; transform \"90\"; position -1920 40 }",
             Some(Path::new("/x/c.kdl")),
         )
         .unwrap();
         assert_eq!(c.keyboard.layout, "de");
         assert_eq!(c.keyboard.repeat_rate, 40);
-        assert_eq!(c.touchpad.tap, Some(true));
-        assert_eq!(c.touchpad.natural_scroll, Some(false));
-        assert_eq!(c.touchpad.scroll_method, Some(ScrollMethod::Edge));
-        assert_eq!(c.mouse_input.accel_profile, Some(AccelProfile::Flat));
+        let p = &c.pointers;
+        assert_eq!(p.touchpad.tap, Some(true));
+        assert_eq!(p.touchpad.natural_scroll, Some(false));
+        assert_eq!(p.touchpad.scroll_method, Some(ScrollMethod::Edge));
+        assert_eq!(p.mouse.accel_profile, Some(AccelProfile::Flat));
+        // A device takes what its kind says, and what is said for its name over that.
+        let of = |name, touchpad| {
+            let d = p.of(name, touchpad);
+            (d.tap, d.accel_speed, d.scroll_factor, d.accel_profile)
+        };
+        assert_eq!(of("Synaptics", true), (Some(true), Some(0.5), None, None));
+        assert_eq!(of("Apple Trackpad", true), (Some(false), Some(0.1), Some(0.5), None));
+        assert_eq!(of("Trackball", false), (None, Some(0.1), Some(0.5), Some(AccelProfile::Flat)));
         let m = &c.monitors[0];
         assert_eq!((m.name.as_str(), m.mode, m.scale), ("eDP-1", Some((1920, 1080, Some(60.0))), Some(1.5)));
         assert_eq!(m.transform, Some(smithay::utils::Transform::_90));
@@ -1843,6 +1896,8 @@ mod tests {
             "input { keyboard { xkb-layout \"no-such-layout\" } }",
             "input { touchpad { tap 3 } }",
             "input { touchpad { accel-speed 2 } }",
+            "input { device { tap } }",
+            "input { device \"a\" { scroll-factor 0 } }",
             "input { touchpad { scroll-method \"sideways\" } }",
             "input { joystick { } }",
             "monitor { scale 2 }",

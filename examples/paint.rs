@@ -16,7 +16,8 @@
 //!                                                     # candidates under the focused window
 //!     cargo run --example paint -- --wallpaper 202040      # a full-screen background layer
 //!     cargo run --example paint -- --mover "title" 300 200 ff3366   # a window that asks the compositor to
-//!                                                     # move it when a button is pressed on it (CSD title bar)
+//!                                                     # move it when a button is pressed on it (CSD title bar);
+//!                                                     # prints "scroll PX" for scrolling
 //!     cargo run --example paint -- --dragger "title" 300 200 ff3366   # a window that starts a drag-and-drop when
 //!                                                     # a button is pressed on it, with a green 60x40 icon 10 px
 //!                                                     # right of and below the pointer
@@ -585,6 +586,8 @@ impl Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for App {
                 d.icon.damage(0, 0, 60, 40);
                 d.icon.commit();
             }
+        } else if let Event::Axis { value, .. } = e {
+            println!("scroll {value}");
         } else if let Event::Enter { surface, .. } = e {
             *ENTERED.lock().unwrap() = Some(surface);
         }

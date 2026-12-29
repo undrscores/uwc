@@ -81,6 +81,21 @@ impl Backend {
         }
     }
 
+    /// Which lights the keyboards have on.
+    pub fn set_leds(&mut self, leds: smithay::input::keyboard::LedState) {
+        if let Backend::Udev(u) = self {
+            u.set_leds(leds);
+        }
+    }
+
+    /// The input devices, where they are ours to name.
+    pub fn inputs(&self) -> Vec<crate::protocol::Input> {
+        match self {
+            Backend::Udev(u) => u.inputs(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn config_changed(&mut self, config: &Config) {
         if let Backend::Udev(u) = self {
             u.config_changed(config);

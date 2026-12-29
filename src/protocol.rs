@@ -41,6 +41,7 @@ pub enum Request {
     Rules,
     GetWindow(u32),
     PickWindow,
+    Inputs,
     Pan(f64, f64),
     PanTo(f64, f64),
     Tile(TileCmd),
@@ -131,6 +132,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rule { ... } | rule clear", "add a window rule until the next reload / remove those"),
     ("rules", "how many rules are in effect"),
     ("get-window ID", "a window's decoration with its rules applied"),
+    ("inputs", "the input devices and what they are, for `device` sections (none when nested or headless)"),
     ("pick-window", "click a window or a bar: answers with its details and what to match it with in a rule"),
     ("pan DX DY", "move the view by canvas px"),
     (
@@ -241,6 +243,7 @@ impl Request {
             "rules" => none(Request::Rules)?,
             "get-window" => Request::GetWindow(id(0)?),
             "pick-window" => Request::PickWindow,
+            "inputs" => Request::Inputs,
             "pan" => Request::Pan(num(0)?, num(1)?),
             "panto" => Request::PanTo(num(0)?, num(1)?),
             "fling" => Request::Fling(num(0)?, num(1)?),
@@ -532,6 +535,15 @@ pub struct KeyboardLayout {
     pub index: usize,
     pub name: String,
     pub count: usize,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
+/// An input device, as a `device` section of the config names it.
+#[derive(Serialize)]
+pub struct Input {
+    pub name: String,
+    pub kinds: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -639,6 +651,9 @@ pub enum Event {
         /// The properties for `match` in a rule for just this one.
         #[serde(rename = "match")]
         matches: Option<String>,
+    },
+    Inputs {
+        inputs: Vec<Input>,
     },
     Binds {
         binds: Vec<crate::bindlist::BindLine>,

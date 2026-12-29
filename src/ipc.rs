@@ -440,6 +440,8 @@ impl Uwc {
                 index: self.layout.0,
                 name: self.layout.1.clone(),
                 count: self.layout.2,
+                caps_lock: self.locks.caps_lock,
+                num_lock: self.locks.num_lock,
             },
             hints: self.hints_active(),
             key_mode: self.keys.mode.clone(),
@@ -563,6 +565,7 @@ impl Uwc {
                 self.damage();
             }
             R::PickWindow => unreachable!("answered in ipc_line"),
+            R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),
             R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
             R::Rules => {
                 return Self::event(P::Event::Rules { file: self.config.rules.len(), ipc: self.ipc_rules.len() })
