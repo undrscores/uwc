@@ -362,8 +362,8 @@ fn bar(height: u32, color: &str) {
 
 /// A half-transparent black bar along the top edge that does what it is told on stdin, a line at a time, with
 /// "ok" printed when the compositor has seen it: `region +0,0,800,40 -10,10,20,20` (rects to add and subtract)
-/// or `region` (none) for ext-background-effect's set_blur_region, and `commit`; as a window also `menu`: a popup of
-/// 100x100 at its top left with blur behind all of it.
+/// or `region` (none) for ext-background-effect's set_blur_region, and `commit`; as a bar also `close`; as a window
+/// `menu`: a popup of 100x100 at its top left with blur behind all of it.
 fn glass(height: i32, window: bool) {
     use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
     use wayland_protocols::xdg::shell::client::xdg_positioner;
@@ -380,12 +380,14 @@ fn glass(height: i32, window: bool) {
     let effect = effects.get_background_effect(&surface, &qh, ());
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
     let xdg = window.then(|| wm.get_xdg_surface(&surface, &qh, ()));
+    let mut bar = None;
     if let Some(xdg) = &xdg {
         xdg.get_toplevel(&qh, ()).set_title("glass".into());
     } else {
         let layer = shell.get_layer_surface(&surface, None, zwlr_layer_shell_v1::Layer::Top, "glass".into(), &qh, ());
         layer.set_size(0, height as u32);
         layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+        bar = Some(layer);
     }
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
@@ -419,6 +421,7 @@ fn glass(height: i32, window: bool) {
                 region.destroy();
             }
             Some("commit") => surface.commit(),
+            Some("close") => bar.take().unwrap().destroy(),
             Some("menu") => {
                 let pos = wm.create_positioner(&qh, ());
                 pos.set_size(100, 100);

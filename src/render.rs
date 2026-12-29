@@ -28,7 +28,7 @@ use smithay::backend::renderer::gles::GlesPixelProgram;
 use crate::{
     deco::{compile_user, spin_degrees, uses_time, Paint, RoundedElement, ShaderElement, Shaders, UserShader, GL_LOG},
     rules::Deco,
-    state::{Client, Ghost, Pass, Uwc},
+    state::{Client, Pass, Plane, Uwc},
 };
 
 render_elements! {
@@ -66,20 +66,20 @@ impl crate::state::Client {
             crate::state::Shell::Wayland(w) => {
                 AsRenderElements::<GlesRenderer>::render_elements(w, renderer, origin, Scale::from(scale), alpha)
             }
-            crate::state::Shell::X11(s) => s
-                .wl_surface()
-                .map(|surf| {
-                    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                        renderer,
-                        &surf,
-                        origin,
-                        Scale::from(scale),
-                        alpha,
-                        Kind::Unspecified,
-                    )
-                })
-                .unwrap_or_default(),
+            crate::state::Shell::X11(_) => self.render_window(renderer, origin, scale, alpha),
         }
+    }
+
+    /// The same without its menus, for who draws those above it themselves.
+    pub fn render_window(
+        &self,
+        renderer: &mut GlesRenderer,
+        origin: Point<i32, Physical>,
+        scale: f64,
+        alpha: f32,
+    ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+        let Some(surface) = self.surface() else { return Vec::new() };
+        render_elements_from_surface_tree(renderer, &surface, origin, Scale::from(scale), alpha, Kind::Unspecified)
     }
 }
 
@@ -150,6 +150,11 @@ impl<'a> Framed<'a> {
         let radius = o.corner_radius * k;
         let inner_radius = (radius - border).max(0.0);
         Framed { o, look, ids, focused: false, fade: 1.0, k, content, outer, border, radius, inner_radius }
+    }
+
+    /// Not all there yet.
+    pub fn faded(self, fade: f64) -> Framed<'a> {
+        Framed { fade, ..self }
     }
 
     /// Without its border and corners, if `on`.
@@ -288,9 +293,10 @@ impl Uwc {
             out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Top]));
         }
         out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Over));
-        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Over));
+        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Plane::Pass(Pass::Over)));
         let mut fullscreen = self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Fullscreen);
-        fullscreen.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Fullscreen));
+        let ghosts = self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Plane::Pass(Pass::Fullscreen));
+        fullscreen.extend(ghosts);
         if !fullscreen.is_empty() {
             out.extend(fullscreen);
             let (w, h) = self.screen_size_of(m);
@@ -307,7 +313,7 @@ impl Uwc {
             out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Top]));
         }
         out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Canvas));
-        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Canvas));
+        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Plane::Pass(Pass::Canvas)));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Bottom, Layer::Background]));
         if let Some((program, _)) = background {
             let (w, h) = self.screen_size_of(m);
@@ -514,7 +520,7 @@ impl Uwc {
             if secret {
                 out.push(black_box(shaders, backdrop_id, commit, content, inner_radius));
             } else {
-                let els = c.render_content(renderer, origin, scale, look.alpha);
+                let els = c.render_window(renderer, origin, scale, look.alpha);
                 for e in els {
                     let e = RescaleRenderElement::from_element(e, origin, z);
                     out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
@@ -546,20 +552,16 @@ impl Uwc {
         user: &HashMap<String, GlesPixelProgram>,
         scale: f64,
         m: usize,
-        pass: Pass,
+        plane: Plane,
     ) -> Vec<UwcElement> {
         let mut out: Vec<UwcElement> = Vec::new();
         let commit = self.deco_commit;
         let vp = self.viewport_of(m);
 
-        let its = |g: &Ghost| match (g.fullscreen, g.over) {
-            (true, _) => Pass::Fullscreen,
-            (_, true) => Pass::Over,
-            _ => Pass::Canvas,
-        };
-        for g in self.ghosts.iter().filter(|g| its(g) == pass && g.visible_on(m)) {
+        for g in self.ghosts.iter().filter(|g| g.plane == plane && g.visible_on(m)) {
             let o = &g.deco;
-            if self.capturing && o.hide_from_capture {
+            // (What selected a part of the screen is not in the screenshot that follows.)
+            if self.capturing && (o.hide_from_capture || matches!(plane, Plane::Layer(_))) {
                 continue;
             }
             let look = self.look_of(g.focused, false, g.alpha, 1.0, o);

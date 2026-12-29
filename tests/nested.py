@@ -570,8 +570,38 @@ def glass():
     # Its menu, over the window at its top left, asks for itself.
     tell("menu")
     check("a menu's own blur", lambda: smooth(*ys), "|s|ss|")
+    # The menu and the window each let half of the light through; the menu is there once, not twice.
+    im, light = shot(), lambda im, y: sum(im.getpixel((599 - x, y))[0] for x in (24, 25, 26)) / 3
+    check("and is drawn once", 0.4 < light(im, 150) / light(im, 210) < 0.6)
     cmd(f"zoom 0.5 {600} {250}"); settled()
     check("at zoom 0.5", lambda: smooth(170, 180, 220, 230, 245, 255, 320, 330), "|ss||ss|")
+
+
+def fades():
+    """Layer surfaces fade in and out (`layer-ms`); a gliding window swings past its place (`bounce`)."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n layer-ms 1200")
+    bright = lambda: px(600, 50)[0]
+    spawn([PAINT, "--wallpaper", "f0f0f0"])
+    check("a wallpaper fades in", lambda: 60 < bright() < 200)
+    check("all the way", bright, 0xf0)
+    p = spawn([PAINT, "--glass", "100"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    check("a bar as well", lambda: 130 < bright() < 220)
+    check("until it is there", bright, 0x78)
+    print("close", file=p.stdin, flush=True)
+    check("and out", lambda: 140 < bright() < 220)
+    check("until it is gone", bright, 0xf0)
+    cmd("set layer-ms 0")
+    p.kill()
+
+    W = paint("W", 200, 200, "d03030")
+    cmd(f"move {W} 100 200"); settled()
+    cmd("set move-ms 800"); cmd("set bounce 0.8")
+    red = (0xd0, 0x30, 0x30)
+    beyond = lambda: px(730, 300) == red
+    cmd(f"move {W} 500 200")
+    check("a bouncing window goes past its place", beyond)
+    settled()
+    check("and comes back to it", (beyond(), px(650, 300)), (False, red))
 
 
 def dnd():
@@ -935,7 +965,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 

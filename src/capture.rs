@@ -27,7 +27,7 @@ use smithay::{
 
 use crate::{
     backend::Backend,
-    state::{Ghost, Uwc},
+    state::{Ghost, Pass, Plane, Uwc},
 };
 
 /// The shm format captures are offered in (ARGB8888, which every client supports).
@@ -195,7 +195,11 @@ impl Uwc {
         let deco = self.deco_for(c);
         let focused = self.focus == Some(c.id);
         let blur = self.window_blur(c, &deco);
-        let over = self.in_pass(self.mon_of(c), crate::state::Pass::Over).any(|o| o.id == c.id);
+        let plane = Plane::Pass(match c.fullscreen {
+            true => Pass::Fullscreen,
+            _ if self.in_pass(self.mon_of(c), Pass::Over).any(|o| o.id == c.id) => Pass::Over,
+            _ => Pass::Canvas,
+        });
         let (canvas, pin, pin_mon, scale, fullscreen, fs_mon) =
             (c.canvas, c.pin, c.pin_mon, c.scale, c.fullscreen, c.fs_mon);
         let px = Size::from(((size.w as f64 * k).round() as i32, (size.h as f64 * k).round() as i32));
@@ -219,11 +223,12 @@ impl Uwc {
             scale,
             fullscreen,
             fs_mon,
-            over,
+            plane,
             deco,
             focused,
             alpha: 1.0,
             scale_fx: 1.0,
+            shrink_to: self.config.open_scale,
             fade_ms: self.config.close_ms,
             deco_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
             blur,

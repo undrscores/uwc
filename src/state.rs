@@ -63,6 +63,9 @@ pub struct Fx {
     pub alpha: f64,
     pub scale: f64,
     pub off: (f64, f64),
+    /// How fast `scale` and `off` change, per second (`bounce`: a spring does not stop when it gets there).
+    pub scale_v: f64,
+    pub off_v: (f64, f64),
     /// How long the fade/grow and the glide take, as configured when they started.
     pub fade_ms: f64,
     pub move_ms: f64,
@@ -73,8 +76,17 @@ pub struct Fx {
 }
 
 impl Fx {
-    pub const REST: Fx =
-        Fx { alpha: 1.0, scale: 1.0, off: (0.0, 0.0), fade_ms: 0.0, move_ms: 0.0, focus_fade: 1.0, focus_ms: 0.0 };
+    pub const REST: Fx = Fx {
+        alpha: 1.0,
+        scale: 1.0,
+        off: (0.0, 0.0),
+        scale_v: 0.0,
+        off_v: (0.0, 0.0),
+        fade_ms: 0.0,
+        move_ms: 0.0,
+        focus_fade: 1.0,
+        focus_ms: 0.0,
+    };
 
     pub fn at_rest(&self) -> bool {
         self.alpha == 1.0 && self.scale == 1.0 && self.off == (0.0, 0.0) && self.focus_fade == 1.0
@@ -97,14 +109,15 @@ pub struct Ghost {
     pub scale: f64,
     pub fullscreen: bool,
     pub fs_mon: usize,
-    /// It was over a fullscreen window.
-    pub over: bool,
+    /// Between what it is drawn.
+    pub plane: Plane,
     /// The options with its rules applied, and whether it had focus, when it closed.
     pub deco: crate::rules::Deco,
     pub focused: bool,
-    /// Fade-out state: opacity heads to 0, size to `open_scale` (the open animation reversed).
+    /// Fade-out state: opacity heads to 0, size to `shrink_to` (a window's `open_scale`, the open animation reversed).
     pub alpha: f64,
     pub scale_fx: f64,
+    pub shrink_to: f64,
     pub fade_ms: f64,
     /// Ids for the dim, backdrop, border and shadow shader elements.
     pub deco_ids: [Id; 4],
@@ -429,6 +442,13 @@ pub enum Pass {
     Over,
     Fullscreen,
     Canvas,
+}
+
+/// Where a ghost is in the stack: with the windows of a pass, or in a layer of the layer shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plane {
+    Pass(Pass),
+    Layer(smithay::wayland::shell::wlr_layer::Layer),
 }
 
 pub struct Monitor {
@@ -1264,6 +1284,7 @@ impl Uwc {
             || self.monitors.iter().any(|m| m.target.is_some())
             || self.clients.iter().any(|c| !c.fx.at_rest())
             || !self.ghosts.is_empty()
+            || self.layers_fading()
     }
 
     /// Call before starting an animation when none was running: time counts from now, not from the
@@ -1280,7 +1301,8 @@ impl Uwc {
         let view = self.step_view(dt) | self.step_fling(dt) | self.step_edge_pan(dt);
         let fx = self.step_fx(dt);
         let ghosts = self.step_ghosts(dt);
-        view || fx || ghosts
+        let layers = self.step_layers(dt);
+        view || fx || ghosts || layers
     }
 
     /// While a canvas window is dragged with the pointer against a screen edge: the view's velocity.
@@ -1369,26 +1391,33 @@ impl Uwc {
         true
     }
 
-    /// Windows' open, move and tag fades close in on rest, each by the same fraction per time.
+    /// Windows' open, move and tag fades close in on rest, each by the same fraction per time, or (`bounce`) as if
+    /// on a spring.
     fn step_fx(&mut self, dt: f64) -> bool {
+        let bounce = self.config.bounce;
         let mut moving = false;
         let mut finished = false;
         for c in self.clients.iter_mut().filter(|c| !c.fx.at_rest()) {
             let f = &mut c.fx;
             let k = |ms: f64| 1.0 - (-dt / (ms / 1000.0 / 4.0).max(1e-4)).exp();
-            let (kf, km) = (k(f.fade_ms), k(f.move_ms));
-            f.alpha += (1.0 - f.alpha) * kf;
-            f.scale += (1.0 - f.scale) * kf;
-            f.off = (f.off.0 - f.off.0 * km, f.off.1 - f.off.1 * km);
+            f.alpha += (1.0 - f.alpha) * k(f.fade_ms);
+            let ease = |x: f64, v: f64, ms: f64| crate::canvas::spring(x, v, dt, ms, bounce);
+            let grown = ease(f.scale - 1.0, f.scale_v, f.fade_ms);
+            (f.scale, f.scale_v) = (1.0 + grown.0, grown.1);
+            let (x, y) = (ease(f.off.0, f.off_v.0, f.move_ms), ease(f.off.1, f.off_v.1, f.move_ms));
+            (f.off, f.off_v) = ((x.0, y.0), (x.1, y.1));
             f.focus_fade += (1.0 - f.focus_fade) * k(f.focus_ms);
             if (1.0 - f.alpha) < 0.01 {
                 f.alpha = 1.0;
             }
-            if (1.0 - f.scale).abs() < 0.002 {
-                f.scale = 1.0;
+            // There, and not about to swing on past it.
+            let still = |v: f64, ms: f64, by: f64| (v * ms / 4000.0).abs() < by;
+            if (1.0 - f.scale).abs() < 0.002 && still(f.scale_v, f.fade_ms, 0.002) {
+                (f.scale, f.scale_v) = (1.0, 0.0);
             }
-            if f.off.0.abs() < 0.25 && f.off.1.abs() < 0.25 {
-                f.off = (0.0, 0.0);
+            let slow = still(f.off_v.0, f.move_ms, 0.25) && still(f.off_v.1, f.move_ms, 0.25);
+            if f.off.0.abs() < 0.25 && f.off.1.abs() < 0.25 && slow {
+                (f.off, f.off_v) = ((0.0, 0.0), (0.0, 0.0));
             }
             if (1.0 - f.focus_fade) < 0.01 {
                 f.focus_fade = 1.0;
@@ -1412,18 +1441,17 @@ impl Uwc {
         moving
     }
 
-    /// Closing windows fade out, each by the same fraction per time as the other eases, towards
-    /// `open_scale` (the open animation reversed). Gone once fully transparent.
+    /// Closing windows and layer surfaces fade out, each by the same fraction per time as the other eases, windows
+    /// shrinking towards `open_scale` (the open animation reversed). Gone once fully transparent.
     fn step_ghosts(&mut self, dt: f64) -> bool {
         if self.ghosts.is_empty() {
             return false;
         }
-        let target = self.config.open_scale;
         let mut moving = false;
         for g in &mut self.ghosts {
             let k = 1.0 - (-dt / (g.fade_ms / 1000.0 / 4.0).max(1e-4)).exp();
             g.alpha -= g.alpha * k;
-            g.scale_fx += (target - g.scale_fx) * k;
+            g.scale_fx += (g.shrink_to - g.scale_fx) * k;
             if g.alpha < 0.01 {
                 g.alpha = 0.0;
             } else {
@@ -2463,11 +2491,12 @@ mod tests {
             scale: 1.0,
             fullscreen: false,
             fs_mon: 0,
-            over: false,
+            plane: Plane::Pass(Pass::Canvas),
             deco: Default::default(),
             focused: false,
             alpha: 1.0,
             scale_fx,
+            shrink_to: 1.0,
             fade_ms: 160.0,
             deco_ids: std::array::from_fn(|_| Id::new()),
             blur: None,

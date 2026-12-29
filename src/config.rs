@@ -450,6 +450,10 @@ pub struct Config {
     /// The `vars` of the file, so IPC `set` can use them too.
     pub vars: HashMap<String, String>,
     pub pan_step: f64,
+    /// How long bars, launchers and notifications take to fade in and out.
+    pub layer_ms: f64,
+    /// How much windows that glide or grow swing past where they are going: 0 not at all, 1 a lot.
+    pub bounce: f64,
     /// How long eased view moves (pan keys, centre, fit, bookmarks, home) take; 0 = jump.
     pub view_ms: f64,
     /// How long a view has to be still for `view-back` to return to it.
@@ -696,6 +700,8 @@ impl Config {
             edge_pan_speed: 900.0,
             open_ms: 160.0,
             open_scale: 0.92,
+            bounce: 0.0,
+            layer_ms: 120.0,
             move_ms: 140.0,
             tag_ms: 140.0,
             close_ms: 160.0,
