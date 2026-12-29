@@ -711,8 +711,8 @@ impl Uwc {
     }
 
     /// Resizing a tile with the mouse: the pointer's horizontal travel (canvas px) moves the main
-    /// split. Columns have no split to move (nor is there one in monocle), so the window is floated instead. Returns whether the
-    /// resize became a tile resize (and its starting ratio).
+    /// split. Columns have no split to move (nor is there one in monocle), so the window is floated instead. Returns
+    /// whether the resize became a tile resize (and its starting ratio).
     pub fn tile_begin_resize(&mut self, id: u32) -> Option<(Region, f64)> {
         let i = self.client_index(id)?;
         let region = self.tile_region(i)?;

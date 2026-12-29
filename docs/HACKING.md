@@ -99,6 +99,7 @@ src/picture.rs     `background-image`: a picture on the canvas
 src/pointer_warp.rs  wp-pointer-warp-v1
 src/sessionlock.rs ext-session-lock: the lock screen
 src/snap.rs        snapping while dragging, with guide lines
+src/titles.rs      titles over windows when zoomed far out
 src/toplevel_drag.rs  xdg-toplevel-drag: torn-off browser tabs
 src/widgets.rs     windows that are part of the canvas (`open { widget }`)
 src/backend/       udev (real session), winit (nested), headless (tests)

@@ -183,8 +183,8 @@ impl Action {
     }
 }
 
-/// What a tag has of its own: the colour behind the canvas, a background shader and a picture (None = the global option), a
-/// name, and the layout it starts with.
+/// What a tag has of its own: the colour behind the canvas, a background shader and a picture (None = the global
+/// option), a name, and the layout it starts with.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TagLook {
     pub name: Option<String>,
@@ -507,6 +507,9 @@ pub struct Config {
     pub snap_grid: f64,
     pub snap_color: Color,
     pub hint_scale: f64,
+    /// Windows show their title below this zoom (0 = never), this many screen px per font px large.
+    pub title_below_zoom: f64,
+    pub title_scale: f64,
     pub focus_on_activation: crate::activation::FocusOn,
     /// Input turns the monitors on when all of them are off.
     pub wake_on_input: bool,
@@ -723,6 +726,8 @@ impl Config {
             snap_grid: 0.0,
             snap_color: [1.0, 0.416, 0.757, 1.0],
             hint_scale: 3.0,
+            title_below_zoom: 0.4,
+            title_scale: 2.0,
             focus_on_activation: crate::activation::FocusOn::Input,
             wake_on_input: true,
             offscreen_marks: crate::marks::Which::All,

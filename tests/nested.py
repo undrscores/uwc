@@ -575,6 +575,33 @@ def picture():
     need("the end of it", lambda: not cmd("state")["monitors"][0]["animating"])
 
 
+def titles():
+    """Zoomed out far, windows say what they are."""
+    start("open-ms 0\n move-ms 0\n view-ms 0\n title-below-zoom 0.4\n focus-color \"#00aa00\"")
+    A, B = paint("Reading", 1600, 1000, "d03030"), paint("Writing", 1600, 1000, "3050d0")
+    cmd(f"move {A} 0 0"); cmd(f"move {B} 2000 0"); cmd(f"focus {B}")
+    move(1200, 700)
+    cmd("home")
+
+    def colors(x, y):
+        """What is in the middle of a window: letters (white), the box behind them, the window."""
+        im = shot().crop((x - 40, y - 12, x + 40, y + 12))
+        got = {c for _, c in im.getcolors(80 * 24)}
+        return ("letters" if (255, 255, 255) in got else "", "focused" if (0, 170, 0) in got else "")
+    check("no titles close by", lambda: colors(640, 400), ("", ""))
+    cmd("zoom 0.25"); cmd("panto 0 0")
+    # 400x250 each, at 0,0 and at 500,0.
+    check("a title in the middle", lambda: colors(200, 125), ("letters", ""))
+    check("the one in use stands out", lambda: colors(700, 125), ("letters", "focused"))
+    check("the window is around it", at(100, 60), "red")
+    cmd("panto 800 0")
+    check("in the part that is on the screen", lambda: colors(100, 125), ("letters", ""))
+    cmd("panto 0 0"); cmd(f"move {B} 400 200")
+    check("under what covers it", lambda: colors(200, 125), ("", ""))
+    cmd("set title-below-zoom 0")
+    check("off", lambda: colors(300, 175), ("", ""))
+
+
 def glass():
     """A bar that asks for blur behind parts of itself (ext-background-effect). It lies over the right edge of a
     red window: along that edge the picture is sharp where there is no blur and smooth where there is."""
@@ -1051,7 +1078,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, glass, picture]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, glass, picture, titles]}
 
 # ---- running them --------------------------------------------------------------------------------
 
