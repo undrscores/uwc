@@ -102,12 +102,52 @@ pub fn edge_pan_velocity(p: (f64, f64), bounds: (f64, f64), size: f64, speed: f6
     (axis(p.0, bounds.0), axis(p.1, bounds.1))
 }
 
+/// One step of `dt` seconds of something that is `x` away from where it is going, at speed `v`, and takes about `ms`
+/// to get there: (distance, speed) after it. With `bounce` 0 it closes in on it by the same fraction per time; above
+/// that it is a weight on a spring, less damped the higher. Exact, so how often it is called does not matter.
+pub fn spring(x: f64, v: f64, dt: f64, ms: f64, bounce: f64) -> (f64, f64) {
+    let tau = (ms / 1000.0 / 4.0).max(1e-4);
+    if bounce <= 0.0 {
+        return (x * (-dt / tau).exp(), 0.0);
+    }
+    let zeta = 1.0 - 0.8 * bounce.min(1.0);
+    let w = 1.2 / tau;
+    let (decay, wd) = (zeta * w, w * (1.0 - zeta * zeta).sqrt());
+    let b = (v + decay * x) / wd;
+    let (sin, cos) = (wd * dt).sin_cos();
+    let e = (-decay * dt).exp();
+    (e * (x * cos + b * sin), e * ((b * wd - decay * x) * cos - (x * wd + decay * b) * sin))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn close(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
+    }
+
+    #[test]
+    fn a_spring_swings_past_and_settles_however_often_it_is_stepped() {
+        let run = |dt: f64, bounce: f64| {
+            let (mut x, mut v, mut far) = (100.0, 0.0, 0.0f64);
+            let mut at = Vec::new();
+            for n in 1..=(2.0 / dt) as usize {
+                (x, v) = spring(x, v, dt, 200.0, bounce);
+                far = far.min(x);
+                if n as f64 * dt <= 0.128 + 1e-9 {
+                    at = vec![x, v];
+                }
+            }
+            (at, far, x)
+        };
+        let (coarse, far, end) = run(0.016, 0.5);
+        let (fine, ..) = run(0.004, 0.5);
+        assert!((coarse[0] - fine[0]).abs() < 1e-6 && (coarse[1] - fine[1]).abs() < 1e-3, "{coarse:?} {fine:?}");
+        assert!(far < -3.0 && far > -30.0, "past it by {far}");
+        assert!(end.abs() < 0.01, "ends at {end}");
+        assert!(run(0.016, 1.0).1 < far - 10.0, "more bounce goes further");
+        assert_eq!(run(0.016, 0.0).1, 0.0, "none stops there");
     }
 
     #[test]
