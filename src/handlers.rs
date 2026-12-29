@@ -34,9 +34,7 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         output::OutputHandler,
         selection::{
-            data_device::{
-                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-            },
+            data_device::{set_data_device_focus, DataDeviceHandler, DataDeviceState},
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
             SelectionHandler, SelectionSource, SelectionTarget,
         },
@@ -107,6 +105,7 @@ impl CompositorHandler for Uwc {
                     }
                     if root == *surface {
                         self.note_tile_hints(i);
+                        self.resize_commit(i);
                         if !self.clients[i].mapped {
                             if attached && w.geometry().size.w > 0 {
                                 self.map_client(i);
@@ -125,6 +124,7 @@ impl CompositorHandler for Uwc {
             self.note_icon(i);
         }
 
+        self.dnd_icon_commit(surface);
         self.layer_commit(&root);
         self.pace_hidden_window(&root);
 
@@ -327,6 +327,7 @@ impl XdgShellHandler for Uwc {
             ever_mapped: false,
             floating: false,
             limits: ((0, 0), (0, 0)),
+            anchor: None,
             tile_min: (0, 0),
             tile_want: None,
             urgent: false,
@@ -437,13 +438,13 @@ impl XdgShellHandler for Uwc {
         surface: ToplevelSurface,
         _seat: wl_seat::WlSeat,
         _serial: Serial,
-        _edges: xdg_toplevel::ResizeEdge,
+        edges: xdg_toplevel::ResizeEdge,
     ) {
         if self.buttons_down.is_empty() {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
-            self.begin_resize(i);
+            self.begin_resize(i, crate::resize::Edges::of_xdg(edges));
             self.drag_from_client = self.drag.is_some();
         }
     }
@@ -551,20 +552,6 @@ impl DataDeviceHandler for Uwc {
         &self.data_device_state
     }
 }
-
-impl ClientDndGrabHandler for Uwc {
-    // A drag-and-drop goes by what is under the pointer or finger, not by what was pressed.
-    fn started(
-        &mut self,
-        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
-        _icon: Option<WlSurface>,
-        _seat: Seat<Self>,
-    ) {
-        self.press = None;
-        self.touch.held = None;
-    }
-}
-impl ServerDndGrabHandler for Uwc {}
 
 impl OutputHandler for Uwc {}
 

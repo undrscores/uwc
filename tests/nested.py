@@ -522,6 +522,22 @@ def glass():
     check("and none again", lambda: smooth(*ys), "||||||")
 
 
+def dnd():
+    """A drag-and-drop between clients shows its icon at the pointer, over everything, until the drop."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    D, B = paint("D", 300, 200, "d03030", "--dragger"), paint("B", 300, 200, "3050d0")
+    cmd(f"move {D} 100 100"); cmd(f"move {B} 700 100"); settled()
+    green = (0x20, 0xd0, 0x20)
+    # The icon is 60x40, 10 px right of and below the pointer; the cursor's own picture is up to 24 px.
+    move(200, 200)
+    xdo("mousedown", 1)
+    check("the icon is at the pointer", lambda: (px(260, 240), px(275, 240)), (green, (0xd0, 0x30, 0x30)))
+    move(800, 200)
+    check("and follows it over another window", lambda: (px(860, 240), px(260, 240)), (green, (0xd0, 0x30, 0x30)))
+    xdo("mouseup", 1)
+    check("the drop takes it away", at(860, 240), "blue")
+
+
 def drag():
     """Dragging with real pointer input: edge pan, client-requested moves, bare canvas; popup grabs."""
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
@@ -592,7 +608,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, dnd, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 

@@ -199,6 +199,9 @@ impl Uwc {
         } else {
             Vec::new()
         };
+        if with_cursor {
+            out.extend(self.dnd_icon_elements(renderer, m, scale));
+        }
         out.extend(self.hint_elements(renderer, m, scale));
         out.extend(self.guide_elements(m, scale));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Overlay]));
@@ -207,7 +210,7 @@ impl Uwc {
         fullscreen.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, true));
         if !fullscreen.is_empty() {
             out.extend(fullscreen);
-            let (w, h) = self.screen_size();
+            let (w, h) = self.screen_size_of(m);
             let geo = Rectangle::from_size(Size::from(((w * scale).round() as i32, (h * scale).round() as i32)));
             out.push(UwcElement::from(SolidColorRenderElement::new(
                 self.fullscreen_bg_id.clone(),
@@ -222,7 +225,7 @@ impl Uwc {
         out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, false));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Bottom, Layer::Background]));
         if let Some((program, _)) = background {
-            let (w, h) = self.screen_size();
+            let (w, h) = self.screen_size_of(m);
             let vp = self.viewport_of(m);
             out.push(UwcElement::from(ShaderElement::user_background(
                 &program,

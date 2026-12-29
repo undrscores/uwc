@@ -80,6 +80,8 @@ pub struct TouchState {
     pub forwarded: HashSet<i32>,
     /// What the first of them went down on: it gets them all until the last one lifts.
     pub held: Option<Held>,
+    /// Where a finger was last.
+    pub last: Point<f64, Logical>,
 }
 
 impl Uwc {
@@ -116,6 +118,7 @@ impl Uwc {
     pub fn touch_down(&mut self, slot: i32, pos: Point<f64, Logical>, time: u32) {
         self.idle_notifier.notify_activity(&self.seat);
         self.cur = self.mon_at(pos);
+        self.touch.last = pos;
         let local = pos - self.origin_of(self.cur);
         let tslot = TouchSlot::from(Some(slot as u32));
         let serial = SERIAL_COUNTER.next_serial();
@@ -167,6 +170,7 @@ impl Uwc {
     }
 
     pub fn touch_motion(&mut self, slot: i32, pos: Point<f64, Logical>, time: u32) {
+        self.touch.last = pos;
         self.idle_notifier.notify_activity(&self.seat);
         // The finger may have crossed onto another monitor; local coordinates are per-monitor.
         self.cur = self.mon_at(pos);

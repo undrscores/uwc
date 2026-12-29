@@ -15,7 +15,7 @@ use smithay::{
             Kind,
         },
     },
-    input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     utils::{IsAlive, Logical, Physical, Point, Scale, Transform},
     wayland::compositor::with_states,
 };
@@ -85,19 +85,20 @@ impl CursorTheme {
         }
     }
 
-    /// The image for `icon` at `scale` (falling back to the theme's default, then to a built-in
-    /// arrow), `ms` into the animation for an animated cursor.
-    pub fn image(&mut self, icon: &str, scale: f64, ms: u64) -> (&CursorImage, bool) {
+    /// The image for `icon` at `scale` (under its older X names too, falling back to the theme's default,
+    /// then to a built-in arrow), `ms` into the animation for an animated cursor.
+    pub fn image(&mut self, icon: CursorIcon, scale: f64, ms: u64) -> (&CursorImage, bool) {
         let px = ((self.size as f64) * scale).round().max(1.0) as u32;
+        let names = || [icon.name()].into_iter().chain(icon.alt_names().iter().copied()).chain(["default", "left_ptr"]);
         // Load first, so the lookups below borrow the cache only immutably.
-        for name in [icon, "default", "left_ptr"] {
+        for name in names() {
             let key = (name.to_string(), px);
             if !self.cache.contains_key(&key) {
                 let img = load(&self.theme, name, px);
                 self.cache.insert(key, img);
             }
         }
-        for name in [icon, "default", "left_ptr"] {
+        for name in names() {
             let key = &(name.to_string(), px);
             if let Some(f) = self.cache[key].as_ref() {
                 return (f.at(ms), f.animated());
@@ -169,6 +170,15 @@ fn arrow(px: u32) -> CursorImage {
 }
 
 impl Uwc {
+    /// The shape shown, unless a client draws the pointer itself or hid it.
+    pub fn cursor_shape(&self) -> Option<&'static str> {
+        let own = match &self.cursor_status {
+            CursorImageStatus::Named(icon) => Some(*icon),
+            _ => None,
+        };
+        self.drag_cursor().or(own).map(|i| i.name())
+    }
+
     /// The pointer as render elements at output scale `scale` (empty when hidden, and while
     /// a locked pointer holds it still).
     pub fn cursor_elements_at(
@@ -181,7 +191,12 @@ impl Uwc {
             return vec![];
         }
         let pos: Point<f64, Physical> = (pos.x * scale, pos.y * scale).into();
-        match &self.cursor_status {
+        // uwc's own drags show what they do, whatever the window under the pointer wants.
+        let status = match self.drag_cursor() {
+            Some(icon) => CursorImageStatus::Named(icon),
+            None => self.cursor_status.clone(),
+        };
+        match &status {
             CursorImageStatus::Hidden => vec![],
             CursorImageStatus::Surface(surface) if surface.alive() => {
                 let hotspot = with_states(surface, |s| {
@@ -203,8 +218,8 @@ impl Uwc {
             }
             status => {
                 let icon = match status {
-                    CursorImageStatus::Named(icon) => icon.name(),
-                    _ => "default",
+                    CursorImageStatus::Named(icon) => *icon,
+                    _ => CursorIcon::Default,
                 };
                 let ms = self.start_time.elapsed().as_millis() as u64;
                 let (img, animated) = self.cursor_theme.image(icon, scale, ms);

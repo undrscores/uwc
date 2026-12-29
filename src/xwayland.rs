@@ -61,6 +61,7 @@ impl Uwc {
             ever_mapped: true,
             floating: false,
             limits: ((0, 0), (0, 0)),
+            anchor: None,
             tile_min: (0, 0),
             tile_want: None,
             urgent: false,
@@ -298,11 +299,11 @@ impl XwmHandler for Uwc {
         }
     }
 
-    fn resize_request(&mut self, _: XwmId, s: X11Surface, _button: u32, _edge: ResizeEdge) {
+    fn resize_request(&mut self, _: XwmId, s: X11Surface, _button: u32, edge: ResizeEdge) {
         // The X client holds an implicit grab; uwc's own drag takes over from here and ends
         // on the button release, which the grab delivers.
         if let Some(i) = self.x11_client(&s) {
-            self.begin_resize(i);
+            self.begin_resize(i, Some(crate::resize::Edges::of_x11(edge)));
         }
     }
 

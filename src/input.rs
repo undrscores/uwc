@@ -467,9 +467,9 @@ impl Uwc {
                     }
                 }
             }
-            Drag::Resize { id, start, orig } => {
+            Drag::Resize { id, start, orig, edges } => {
                 let (dx, dy) = delta(start, zooms(self, id).1);
-                self.resize_client(id, orig.w + dx as i32, orig.h + dy as i32)
+                self.drag_resize(id, orig, edges, dx, dy);
             }
             Drag::TileResize { region, start, ratio0, zoom } => {
                 self.tile_resize_to(region, ratio0, (pos.x - start.x) / zoom.max(1e-6));
@@ -492,21 +492,7 @@ impl Uwc {
         // A tile is lifted out of its slot; where it is dropped decides what happens (tile_drop).
         self.drag = Some(Drag::Move { id: c.id, start: self.cursor, orig: c.pin.unwrap_or(c.canvas) });
         self.drag_last = self.cursor;
-    }
-
-    pub fn begin_resize(&mut self, i: usize) {
-        let c = &self.clients[i];
-        if c.fullscreen {
-            return;
-        }
-        let (id, orig) = (c.id, c.size());
-        let zoom = self.place_at_rest(&self.clients[i]).zoom;
-        // A tile moves the split of its layout; anything else changes its own size.
-        self.drag = Some(match self.tile_begin_resize(id) {
-            Some((region, ratio0)) => Drag::TileResize { region, start: self.cursor, ratio0, zoom },
-            None => Drag::Resize { id, start: self.cursor, orig },
-        });
-        self.drag_last = self.cursor;
+        self.damage();
     }
 
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
@@ -581,7 +567,7 @@ impl Uwc {
                     if let Some(id) = under.map(|i| self.clients[i].id) {
                         self.focus_client(Some(id));
                         if let Some(i) = self.client_index(id) {
-                            self.begin_resize(i);
+                            self.begin_resize(i, None);
                         }
                         return;
                     }
@@ -589,6 +575,7 @@ impl Uwc {
                 Some(Action::DragPan) => {
                     self.drag = Some(Drag::Pan);
                     self.drag_last = self.cursor;
+                    self.damage();
                     return;
                 }
                 // Any other bind runs; the press is ours, so the client never sees it or its release.
@@ -604,6 +591,7 @@ impl Uwc {
                 (None | Some(Under::Layer { background: true, .. }), None) if button == BTN_LEFT => {
                     self.drag = Some(Drag::Pan);
                     self.drag_last = self.cursor;
+                    self.damage();
                     return;
                 }
                 // A click on a layer surface that takes keyboard input gives it the keyboard.
@@ -621,8 +609,10 @@ impl Uwc {
             }
         } else if let Some(drag) = self.drag.take() {
             // A tile that was carried goes where it was dropped.
-            if let Drag::Move { id, .. } = drag {
-                self.tile_drop(id);
+            match drag {
+                Drag::Move { id, .. } => self.tile_drop(id),
+                Drag::Resize { id, .. } => self.end_resize(id),
+                Drag::Pan | Drag::TileResize { .. } => {}
             }
             // The alignment lines go with the drag.
             if !std::mem::take(&mut self.guides.list).is_empty() {
