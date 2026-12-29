@@ -1547,7 +1547,9 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
         "Shift" => Some("Shift_L"),
         _ => None,
     };
-    let sym = xkb::keysym_from_name(tap.unwrap_or(key), xkb::KEYSYM_CASE_INSENSITIVE);
+    // (libxkbcommon takes a C string: no NUL in it.)
+    let known = !key.contains('\0');
+    let sym = if known { xkb::keysym_from_name(tap.unwrap_or(key), xkb::KEYSYM_CASE_INSENSITIVE) } else { 0.into() };
     if sym.raw() == 0 {
         bail!("unknown key `{key}`");
     }
@@ -1797,6 +1799,12 @@ fn parse_action(n: &Node) -> Result<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nul_in_a_key_is_an_unknown_key() {
+        let e = Config::parse("binds { \"Mod+\0Return\" { none; } }", None).unwrap_err();
+        assert!(format!("{e:#}").contains("unknown key"), "{e:#}");
+    }
 
     #[test]
     fn builtin_default_is_valid() {

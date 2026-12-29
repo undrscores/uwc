@@ -537,7 +537,7 @@ impl Monitor {
     }
 
     /// Where the view of `tag` is going: the end of an eased move, else the view itself.
-    pub fn view_of(&self, tag: usize, _tagset: u32) -> Viewport {
+    pub fn view_of(&self, tag: usize) -> Viewport {
         match self.target {
             Some((t, v)) if t == tag => v,
             _ => self.vp[tag],
@@ -545,7 +545,7 @@ impl Monitor {
     }
 
     pub fn target_viewport(&self, tagset: u32) -> Viewport {
-        self.view_of(lowest_tag(tagset), tagset)
+        self.view_of(lowest_tag(tagset))
     }
 }
 
@@ -1849,6 +1849,7 @@ impl Uwc {
 
     /// Move a window to canvas position `x`, `y`. A pinned window goes where that is on screen now.
     pub fn move_client(&mut self, id: u32, x: f64, y: f64) {
+        let (x, y) = crate::canvas::on_canvas((x, y));
         if let Some(i) = self.client_index(id) {
             if self.clients[i].pin.is_some() {
                 let s = self.viewport().canvas_to_screen((x, y));

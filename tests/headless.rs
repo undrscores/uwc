@@ -2038,9 +2038,8 @@ fn a_panic_in_a_handler_does_not_take_the_session_down() {
             .find(|e| e.file_name().to_string_lossy().ends_with(".sock"))
             .map(|e| e.path())
     };
-    // The panic happens while this very request is handled, so the reply never comes.
-    writeln!(uwc.ipc, "crash").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    // The panic happens while this very request is handled; whoever asked is told.
+    assert!(uwc.cmd("crash")["error"].as_str().unwrap().contains("a bug"));
     assert!(uwc.child.try_wait().unwrap().is_none(), "uwc is still running");
     // A fresh connection works, the window is still there and the wayland client is still connected.
     let s = UnixStream::connect(sock(&uwc).unwrap()).unwrap();
@@ -2411,6 +2410,74 @@ fn hostile_ipc_input_is_refused_and_the_compositor_keeps_running() {
     }
     assert!(uwc.child.try_wait().unwrap().is_none(), "uwc is still running");
     assert_eq!(uwc.state()["windows"].as_array().unwrap().len(), 1);
+}
+
+/// Commands in no sensible order, with far-off numbers: each gets an answer and none of them trips uwc up (the log is
+/// checked for panics at the end of every test, and a debug build panics on overflows). Always the same ones.
+#[test]
+fn random_commands_do_not_trip_it_up() {
+    let mut uwc = Uwc::start("random", Some("options { snap-grid 7 }\nbinds defaults=true { }"));
+    let mut c = uwc.connect();
+    let wins: Vec<_> = (0..5).map(|i| c.window(&format!("R{i}"), 200 + 90 * i, 150)).collect();
+    let ids: Vec<u64> = (0..5).map(|i| win(&uwc.state(), &format!("R{i}"))["id"].as_u64().unwrap()).collect();
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut pick = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 20) as usize % n
+    };
+    let numbers = ["0", "-1", "300", "-40.5", "1e6", "-1e9", "1e9", "0.001"];
+    let layouts = ["master-stack", "dwindle", "spiral", "columns", "row", "monocle"];
+    let plain = [
+        "home",
+        "overview",
+        "back",
+        "forward",
+        "tile cycle",
+        "tile off",
+        "action tile-promote",
+        "action toggle-maximize",
+        "action toggle-fullscreen",
+        "action toggle-float",
+        "action toggle-pin",
+        "action jump-hints",
+        "action switch-windows",
+        "action fit-window",
+        "action restore-window",
+        "action move-group right",
+        "action resize-window left",
+        "action view-all",
+        "action cycle-tag next",
+        "swipe-begin 3",
+        "swipe-update 40 -30",
+        "swipe-end",
+    ];
+    for _ in 0..1500 {
+        let (id, n, m, tag) = (ids[pick(5)], numbers[pick(8)], numbers[pick(8)], 1 + pick(9));
+        let line = match pick(16) {
+            0 => format!("move {id} {n} {m}"),
+            1 => format!("resize {id} {n} {m}"),
+            2 => format!("pan {n} {m}"),
+            3 => format!("panto {n} {m}"),
+            4 => format!("zoom {n} {m} {m}"),
+            5 => format!("fling {n} {m}"),
+            6 => format!("tile {}", layouts[pick(6)]),
+            7 => format!("tile once {}", layouts[pick(6)]),
+            8 => format!("send {id} {tag}"),
+            9 => format!("view {tag}"),
+            10 => format!("focus {id}"),
+            11 => format!("{} {id}", ["minimize", "restore", "pin", "unpin", "summon", "above", "maximize"][pick(7)]),
+            _ => plain[pick(plain.len())].to_string(),
+        };
+        let answer = uwc.cmd(&line);
+        assert!(!answer["error"].as_str().is_some_and(|e| e.contains("a bug")), "{line}: {answer}");
+    }
+    let s = uwc.state();
+    assert_eq!(s["windows"].as_array().unwrap().len(), 5);
+    assert!(s["windows"].as_array().unwrap().iter().filter(|w| w["focused"] == true).count() <= 1);
+    c.sync();
+    drop(wins);
 }
 
 #[test]

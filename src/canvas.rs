@@ -6,6 +6,15 @@
 pub const ZOOM_MIN: f64 = 0.05;
 pub const ZOOM_MAX: f64 = 8.0;
 
+/// The canvas is not quite infinite: this far from its middle it ends, for views and windows (a hundred million px,
+/// 50000 screens). Positions are told to programs and laid out in whole px, which have to fit in 32 bits.
+pub const EDGE: f64 = 1e8;
+
+/// The point of the canvas nearest to `p`.
+pub fn on_canvas(p: (f64, f64)) -> (f64, f64) {
+    (p.0.clamp(-EDGE, EDGE), p.1.clamp(-EDGE, EDGE))
+}
+
 /// A screen rectangle `(x, y, width, height)` in logical px.
 pub type Area = (f64, f64, f64, f64);
 
@@ -23,6 +32,11 @@ impl Default for Viewport {
 }
 
 impl Viewport {
+    /// Show canvas point `p` at the top-left of the screen.
+    pub fn go_to(&mut self, p: (f64, f64)) {
+        (self.x, self.y) = on_canvas(p);
+    }
+
     pub fn canvas_to_screen(&self, p: (f64, f64)) -> (f64, f64) {
         ((p.0 - self.x) * self.zoom, (p.1 - self.y) * self.zoom)
     }
@@ -33,14 +47,12 @@ impl Viewport {
 
     /// Move the view by a screen-space delta (dragging the canvas under the pointer).
     pub fn pan_screen(&mut self, dx: f64, dy: f64) {
-        self.x -= dx / self.zoom;
-        self.y -= dy / self.zoom;
+        self.pan_canvas(-dx / self.zoom, -dy / self.zoom);
     }
 
     /// Move the view by a canvas-space delta.
     pub fn pan_canvas(&mut self, dx: f64, dy: f64) {
-        self.x += dx;
-        self.y += dy;
+        self.go_to((self.x + dx, self.y + dy));
     }
 
     /// Multiply the zoom by `factor`, keeping the canvas point under screen point `at` fixed.
@@ -52,15 +64,13 @@ impl Viewport {
         let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         let c = self.screen_to_canvas(at);
         self.zoom = zoom;
-        self.x = c.0 - at.0 / zoom;
-        self.y = c.1 - at.1 / zoom;
+        self.go_to((c.0 - at.0 / zoom, c.1 - at.1 / zoom));
     }
 
     /// Centre canvas point `c` in `area`, a screen rectangle `(x, y, w, h)` in logical px (the work
     /// area: the screen minus what bars reserve).
     pub fn center_on(&mut self, c: (f64, f64), area: Area) {
-        self.x = c.0 - (area.0 + area.2 / 2.0) / self.zoom;
-        self.y = c.1 - (area.1 + area.3 / 2.0) / self.zoom;
+        self.go_to((c.0 - (area.0 + area.2 / 2.0) / self.zoom, c.1 - (area.1 + area.3 / 2.0) / self.zoom));
     }
 
     /// Zoom and pan so the canvas rectangle `(x, y, w, h)` fits `area` with `margin` screen px around it.
@@ -125,6 +135,17 @@ mod tests {
 
     fn close(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
+    }
+
+    #[test]
+    fn the_canvas_ends_somewhere() {
+        let mut v = Viewport::default();
+        v.pan_canvas(1e300, -5.0);
+        assert_eq!((v.x, v.y), (EDGE, -5.0));
+        (0..100).for_each(|_| v.pan_screen(1e9, 1e9));
+        assert_eq!((v.x, v.y), (-EDGE, -EDGE));
+        v.center_on((1e12, 0.0), (0.0, 0.0, 100.0, 100.0));
+        assert_eq!((v.x, v.y), (EDGE, -50.0));
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::{
     ffi::OsStr,
     io::{ErrorKind, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
+    panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -335,7 +336,7 @@ impl Uwc {
                     "name": m.output.name(),
                     "rect": {"x": m.origin.x as i64, "y": m.origin.y as i64, "width": m.size.w as i64, "height": m.size.h as i64},
                     "views": (0..TAGCOUNT).map(|i| {
-                        let v = m.view_of(i, ts);
+                        let v = m.view_of(i);
                         json!({"tag": i + 1, "x": v.x.round() as i64, "y": v.y.round() as i64, "zoom": v.zoom})
                     }).collect::<Vec<_>>(),
                 })
@@ -403,7 +404,7 @@ impl Uwc {
                             active: ts & (1 << i) != 0,
                             occupied: occ & (1 << i) != 0,
                             urgent: urg & (1 << i) != 0,
-                            viewport: view(&m.view_of(i, ts)),
+                            viewport: view(&m.view_of(i)),
                             bookmarks: m.bookmarks[i]
                                 .iter()
                                 .enumerate()
@@ -494,7 +495,13 @@ impl Uwc {
             }
             return;
         }
-        let reply = match request.and_then(|r| self.ipc_exec(id, r)) {
+        // Whoever asked waits for an answer, also when a bug gets in the way (`serve` in main.rs deals with that).
+        let answer = AssertUnwindSafe(|| request.and_then(|r| self.ipc_exec(id, r)));
+        let answer = catch_unwind(answer).unwrap_or_else(|bug| {
+            self.ipc_error(id, "uwc ran into a bug doing this; its log says more");
+            resume_unwind(bug)
+        });
+        let reply = match answer {
             Ok(Some(v)) => v,
             Ok(None) => serde_json::to_value(P::Ok { ok: true }).unwrap(),
             Err(error) => serde_json::to_value(P::Error { error }).unwrap(),
@@ -643,8 +650,7 @@ impl Uwc {
                 }
             }
             R::PanTo(x, y) => self.with_viewport_eased(|v, _| {
-                v.x = x;
-                v.y = y;
+                v.go_to((x, y));
             }),
             R::Zoom(z, at) => {
                 let (sw, sh) = self.screen_size();
