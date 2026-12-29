@@ -2,7 +2,7 @@
 //! for `uwc msg binds`. Binds that belong together (a key for each tag, a key for each direction) share a line.
 
 use crate::{
-    config::ModKey,
+    config::{ModKey, Trigger},
     kdl::{Node, Val},
 };
 
@@ -19,6 +19,8 @@ pub struct BindLine {
     pub action: String,
     /// What the config calls it (`title="..."`); "" keeps it off the screen.
     pub title: Option<String>,
+    #[serde(skip)]
+    pub trigger: Trigger,
 }
 
 fn arg(v: &Val) -> String {
@@ -31,7 +33,7 @@ fn arg(v: &Val) -> String {
 }
 
 impl BindLine {
-    pub fn new(n: &Node, mode: Option<&str>, mod_key: ModKey) -> Option<BindLine> {
+    pub fn new(n: &Node, mode: Option<&str>, mod_key: ModKey, trigger: Trigger) -> Option<BindLine> {
         let act = n.kids.first()?;
         let name = mod_key.name();
         let mut keys: Vec<&str> = n.name.split('+').map(|p| if p == "Mod" { name } else { p }).collect();
@@ -54,6 +56,7 @@ impl BindLine {
             on_release,
             action: action.join(" "),
             title: n.props.iter().find(|(k, _)| k == "title").map(|(_, v)| arg(v)),
+            trigger,
         })
     }
 
@@ -210,7 +213,10 @@ mod tests {
 
     fn list(src: &str, mode: Option<&str>) -> Vec<BindLine> {
         let nodes = crate::kdl::parse(src).unwrap();
-        nodes.iter().filter_map(|n| BindLine::new(n, mode, ModKey::Super)).collect()
+        nodes
+            .iter()
+            .filter_map(|n| BindLine::new(n, mode, ModKey::Super, Trigger::Mouse(Default::default(), 0)))
+            .collect()
     }
 
     #[test]

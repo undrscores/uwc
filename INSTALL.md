@@ -85,7 +85,8 @@ it exits non-zero if something would stop a session from starting.
 
 - `~/.config/uwc/config.kdl` is read when present and reloaded when you save it; a file only needs what it changes.
   `config.def.kdl` is the built-in default and documents every option. `uwc -t` checks a config and exits.
-- A config with a `binds` section **replaces** the default binds, so copy the whole file first when you want your own.
+- Your own keys go in `binds defaults=true { Mod+T { spawn "kitty"; } }`: the keys it names change, the other default
+  binds stay (`Mod+G { none; }` takes one away). A plain `binds { ... }` **replaces** them all.
 - `~/.config/uwc/startup`, if executable, runs once the compositor is up: start your bar, notification daemon,
   wallpaper and idle daemon from it. For example:
 

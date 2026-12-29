@@ -76,6 +76,8 @@ impl Dir {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// `none`: takes a bind away.
+    None,
     Spawn(Vec<String>),
     SpawnSh(String),
     CloseWindow,
@@ -631,12 +633,16 @@ impl Config {
             expand_includes(&mut doc, dir, &mut files, &mut depth, &mut wrong);
         }
 
-        // The user's binds replace the default section as a whole, like in uwm; options merge.
+        // The user's binds replace the default section as a whole, like in uwm, unless they say `defaults=true`;
+        // options merge.
         let mut nodes: Vec<Node> = Vec::new();
         if let Some(d) = defaults {
-            let user_has_binds = doc.iter().any(|n| n.name == "binds");
+            let has = |n: &Node| n.props.iter().any(|(k, v)| k == "defaults" && v.as_bool() == Some(true));
+            let mut binds = doc.iter().filter(|n| n.name == "binds").peekable();
+            let user_has_binds = binds.peek().is_some() && !binds.any(has);
             nodes.extend(d.into_iter().filter(|n| !(user_has_binds && n.name == "binds")));
         }
+        let built_in = nodes.len();
         nodes.extend(doc);
 
         let mut vars = HashMap::new();
@@ -829,7 +835,17 @@ impl Config {
                 cfg.files.push(p);
             }
         }
-        for n in nodes.iter().filter(|n| n.name == "binds") {
+        for (i, n) in nodes.iter().enumerate().filter(|(_, n)| n.name == "binds") {
+            if i >= built_in {
+                // Yours go over the built-in ones. (Of two that come to the same key otherwise, such as Mod+1 and
+                // Mod+Alt+1 where Mod is Alt, the first counts.)
+                let yours = n.kids.iter().filter_map(|b| parse_bind(b, cfg.mod_key).ok());
+                let yours: Vec<Trigger> = yours.map(|b| b.trigger()).collect();
+                cfg.drop_binds(&yours);
+            }
+            for (p, _) in n.props.iter().filter(|(p, v)| p != "defaults" || v.as_bool().is_none()) {
+                wrong.add(format!("`binds` takes defaults=true, not `{p}` like this (line {})", n.line));
+            }
             for b in &n.kids {
                 wrong.unless(cfg.add_bind(b).with_context(|| format!("bind `{}` (line {})", b.name, b.line)));
             }
@@ -845,7 +861,8 @@ impl Config {
                 let what = || format!("mode \"{name}\", bind `{}` (line {})", b.name, b.line);
                 match wrong.unless(parse_bind(b, cfg.mod_key).with_context(what)) {
                     Some(Bind::Key(k)) => {
-                        cfg.bind_lines.extend(BindLine::new(b, Some(name), cfg.mod_key));
+                        let trigger = Trigger::Key(k.mods, k.sym, k.on_release);
+                        cfg.bind_lines.extend(BindLine::new(b, Some(name), cfg.mod_key, trigger));
                         keys.push(k);
                     }
                     Some(Bind::Mouse(_) | Bind::Wheel(_)) => {
@@ -901,13 +918,27 @@ impl Config {
         Ok(c)
     }
 
+    /// The binds there are make room for the ones that are to come.
+    fn drop_binds(&mut self, for_these: &[Trigger]) {
+        let stays = |t: Trigger| !for_these.contains(&t);
+        self.keys.retain(|k| stays(Trigger::Key(k.mods, k.sym, k.on_release)));
+        self.mouse.retain(|m| stays(Trigger::Mouse(m.mods, m.button)));
+        self.wheel.retain(|w| stays(Trigger::Wheel(w.mods, w.dir)));
+        self.bind_lines.retain(|l| stays(l.trigger));
+    }
+
     fn add_bind(&mut self, n: &Node) -> Result<()> {
-        match parse_bind(n, self.mod_key)? {
+        let bind = parse_bind(n, self.mod_key)?;
+        let trigger = bind.trigger();
+        if *bind.action() == Action::None {
+            return Ok(());
+        }
+        match bind {
             Bind::Key(k) => self.keys.push(k),
             Bind::Mouse(m) => self.mouse.push(m),
             Bind::Wheel(w) => self.wheel.push(w),
         }
-        self.bind_lines.extend(BindLine::new(n, None, self.mod_key));
+        self.bind_lines.extend(BindLine::new(n, None, self.mod_key, trigger));
         Ok(())
     }
 
@@ -1353,6 +1384,33 @@ enum Bind {
     Wheel(crate::wheel::WheelBind),
 }
 
+/// What sets a bind off: two binds with the same one are about the same key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Trigger {
+    /// (Whether it is about letting go.)
+    Key(Mods, Keysym, bool),
+    Mouse(Mods, u32),
+    Wheel(Mods, Dir),
+}
+
+impl Bind {
+    fn trigger(&self) -> Trigger {
+        match self {
+            Bind::Key(k) => Trigger::Key(k.mods, k.sym, k.on_release),
+            Bind::Mouse(m) => Trigger::Mouse(m.mods, m.button),
+            Bind::Wheel(w) => Trigger::Wheel(w.mods, w.dir),
+        }
+    }
+
+    fn action(&self) -> &Action {
+        match self {
+            Bind::Key(k) => &k.action,
+            Bind::Mouse(m) => &m.action,
+            Bind::Wheel(w) => &w.action,
+        }
+    }
+}
+
 /// One line of `environment { }`: `NAME "value"`, or `NAME null` to take a variable away.
 fn parse_variable(n: &Node) -> Result<(String, Option<String>)> {
     if n.name.is_empty() || n.name.contains(['=', '\0']) {
@@ -1473,6 +1531,7 @@ fn parse_action(n: &Node) -> Result<Action> {
         }
         "spawn-sh" => Action::SpawnSh(strs()?.into_iter().next().ok_or_else(|| anyhow!("spawn-sh needs a command"))?),
         "close-window" => Action::CloseWindow,
+        "none" => Action::None,
         "quit" => Action::Quit,
         "view-tag" => Action::ViewTag(tag()?),
         "toggle-view-tag" => Action::ToggleViewTag(tag()?),
@@ -1828,6 +1887,30 @@ mod tests {
         assert_eq!(c.deco.corner_radius, 3.0);
         // A made-up option is still rejected.
         assert!(Config::parse("options { sparkle 1 }", p).is_err());
+    }
+
+    #[test]
+    fn binds_go_over_the_default_ones_when_asked() {
+        let p = Some(Path::new("/x/c.kdl"));
+        let plain = Config::defaults_for(p);
+        // One replaced (its modifiers in another order), two taken away, one new.
+        let c = Config::parse(
+            "binds defaults=true { Shift+Mod+Q { spawn \"bye\"; }\n Mod+G { none; }\n Mod+Shift+WheelUp { none; }\n \
+             Mod+F12 { quit; } }",
+            p,
+        )
+        .unwrap();
+        assert_eq!((c.keys.len(), c.wheel.len()), (plain.keys.len(), plain.wheel.len() - 1));
+        assert_eq!(c.bind_lines.len(), plain.bind_lines.len() - 1);
+        let does = |keys: &str| -> Vec<&str> {
+            c.bind_lines.iter().filter(|l| l.keys == keys).map(|l| l.action.as_str()).collect()
+        };
+        assert_eq!(does("Shift+Super+Q"), ["spawn bye"]);
+        assert_eq!((does("Super+Shift+Q").len(), does("Super+G").len()), (0, 0));
+        assert_eq!((does("Super+F12"), does("Super+Shift+G")), (vec!["quit"], vec!["toggle-float"]));
+        for bad in ["binds default=true { }", "binds defaults=1 { }"] {
+            assert!(Config::parse(bad, p).is_err(), "{bad}");
+        }
     }
 
     #[test]
