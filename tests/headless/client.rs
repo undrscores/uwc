@@ -386,16 +386,20 @@ impl Client {
         m
     }
 
-    /// Lock the session over `output` (a lock screen client): returns the lock, the surface
-    /// covering the output and its buffer.
+    /// Lock the session over `output` (a lock screen client).
     pub fn lock(&mut self, output: &wl_output::WlOutput) -> ext_session_lock_v1::ExtSessionLockV1 {
         self.lock_with_surface(output).0
     }
 
+    /// The same: returns the lock, the surface covering the output and what makes it a lock surface.
     pub fn lock_with_surface(
         &mut self,
         output: &wl_output::WlOutput,
-    ) -> (ext_session_lock_v1::ExtSessionLockV1, wl_surface::WlSurface) {
+    ) -> (
+        ext_session_lock_v1::ExtSessionLockV1,
+        wl_surface::WlSurface,
+        ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+    ) {
         let qh = self.queue.handle();
         let manager = self
             .globals
@@ -403,7 +407,7 @@ impl Client {
             .expect("ext_session_lock_manager_v1");
         let lock = manager.lock(&qh, ());
         let surface = self.app.compositor.create_surface(&qh, ());
-        let _ls = lock.get_lock_surface(&surface, output, &qh, ());
+        let role = lock.get_lock_surface(&surface, output, &qh, ());
         self.sync();
         // The configure told the output's size; draw a frame over it.
         let (w, h) = self
@@ -420,7 +424,7 @@ impl Client {
         surface.attach(Some(&buf), 0, 0);
         surface.commit();
         self.sync();
-        (lock, surface)
+        (lock, surface, role)
     }
 
     /// Roundtrips until the text input got a leave event.

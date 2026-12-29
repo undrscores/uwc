@@ -83,6 +83,27 @@ fn a_session_lock_covers_the_screen_and_unlocks() {
 }
 
 #[test]
+fn a_lock_screen_may_clear_its_surface_when_it_is_done() {
+    let mut uwc = Uwc::start("lock-clear", None);
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    let s = uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let id = win(&s, "A")["id"].clone();
+    let output = c.bind_output();
+    let (lock, surface, role) = c.lock_with_surface(&output);
+    c.wait_lock("locked");
+
+    // As Quickshell does it: the surface is no lock surface any more when it is cleared, so that is no mistake.
+    lock.unlock_and_destroy();
+    role.destroy();
+    surface.attach(None, 0, 0);
+    surface.commit();
+    surface.destroy();
+    c.sync(); // (fails when uwc cut the connection)
+    uwc.wait("unlocked", |s| s["keyboard_focus"]["window"] == id);
+}
+
+#[test]
 fn nothing_gets_past_the_lock_screen() {
     use wl_pointer::ButtonState::{Pressed, Released};
     let mut uwc = Uwc::start("lock-input", Some("options { open-ms 0; move-ms 0; view-ms 0; snap-distance 0 }"));

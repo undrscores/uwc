@@ -106,6 +106,12 @@ where
                         let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
                         let attributes = attributes.unwrap().lock().unwrap();
 
+                        // uwc: the client destroyed the lock surface, so this is a surface like any other, which may
+                        // be cleared (Qt does that when it unlocks).
+                        if !attributes.surface.is_alive() {
+                            return;
+                        }
+
                         let Some(state) = attributes.last_acked else {
                             attributes.surface.post_error(
                                 ext_session_lock_surface_v1::Error::CommitBeforeFirstAck,

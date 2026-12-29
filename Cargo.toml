@@ -76,6 +76,7 @@ overflow-checks = false
 # one that frees the picture of its window icon after use, as Chromium does when it starts, and never tells X11
 # windows that they have no frame, so that Java's stay empty. The vendored copy is smithay 0.7.1 plus:
 # - a guard in wlr_layer/handlers.rs (upstream master has the same one),
+# - the same guard for lock surfaces in session_lock/lock.rs: Quickshell's lock screen was killed when it unlocked,
 # - `==` for `!=` in `remove_destruction_hook` in shm/mod.rs,
 # - `_NET_FRAME_EXTENTS` in xwayland/xwm/mod.rs (`no_frame`),
 # - `lend_input_focus` in xwayland/xwm/surface.rs, for keys that go to a window without the focus,

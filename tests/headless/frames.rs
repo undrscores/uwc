@@ -77,7 +77,7 @@ fn only_windows_in_view_draw_at_full_speed() {
     // The lock screen draws, what is behind it does not.
     let mut l = uwc.connect();
     let output = l.bind_output();
-    let (lock, surface) = l.lock_with_surface(&output);
+    let (lock, surface, _role) = l.lock_with_surface(&output);
     l.wait_lock("locked");
     for _ in 0..3 {
         assert!(frame_wait(&mut l, &surface) < fast, "a lock screen has to be able to move");
