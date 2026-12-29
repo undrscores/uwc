@@ -132,7 +132,7 @@ proven.
 | wp-alpha-modifier-v1: a client multiplies its surface's alpha (rendering picks it up automatically), so e.g. a video can fade itself | done |
 | xdg-toplevel-icon-v1: a client sets its toplevel's icon, a stock name and/or pixel buffers; the name is on the window in the IPC state (`icon_name`), the largest of them is written to `$XDG_CACHE_HOME/uwc/icons/<id>.pam` (RGBA, premultiplied) and reported as the window's `icon` | done |
 | Xwayland (`xwayland true`, needs the Xwayland binary; a real session or nested): X11 windows are windows like any other: on the canvas, in a free spot, with the rules, layouts, hooks, uwc's decoration and the IPC. Their menus and tooltips (override-redirect windows) keep to their window: they move and zoom with it. A program is told where its window is on the screen whenever the view comes to rest, so that it keeps menus on the screen; a spot the user gave (`-geometry`) is honoured; the clipboard and primary selection are bridged both ways (an X selection is re-published to wayland clients, a wayland one is offered to X clients). Programs uwc starts get its `DISPLAY`, which the IPC state has as `x11_display`. If Xwayland stops, its windows go and a new one starts, on the same display. Tested nested: drawing, menus (also zoomed), clicks, keys, rules, resizing, maximizing, titles, urgency. With real programs: the clipboard both ways (xterm, xclip), Java (Swing), Firefox, Blender | done |
-| Sandboxed apps (sandbox.rs): `wp_security_context_v1` (Flatpak and others get a restricted socket); a client that came in through one is not shown the privileged globals (layer shell, screen/window capture, virtual keyboard and pointer, input methods, data control, session lock, output management, workspaces, toplevel lists), see docs/SECURITY.md | done, tested with a hand-made socket, not with a real Flatpak |
+| Sandboxed apps (sandbox.rs): `wp_security_context_v1` (Flatpak and others get a restricted socket); a client that came in through one is not shown the privileged globals (layer shell, screen/window capture, virtual keyboard and pointer, input methods, data control, session lock, output management, workspaces, toplevel lists), see docs/SECURITY.md | done; checked in a real Flatpak sandbox (`tests/real.py flatpak`, which needs flatpak 1.16) |
 
 ### Captures
 
@@ -159,7 +159,7 @@ proven.
 
 **The udev backend has been run on real NVIDIA hardware** (libseat session with VT switching, KMS through smithay's
 `DrmOutputManager`, hardware cursor plane when available, connector hotplug, libinput, linux-dmabuf with feedback).
-Not covered by that run: the dmabuf capture path (`capture-dmabuf`), a real Flatpak sandbox, tablets, more than
+Not covered by that run: the dmabuf capture path (`capture-dmabuf`), tablets, more than
 one monitor, and the connector handling as rewritten since for monitor positions (an output is only set up again when
 its mode, scale or transform changes).
 
