@@ -537,7 +537,7 @@ impl Monitor {
     }
 
     /// Where the view of `tag` is going: the end of an eased move, else the view itself.
-    pub fn view_of(&self, tag: usize, _tagset: u32) -> Viewport {
+    pub fn view_of(&self, tag: usize) -> Viewport {
         match self.target {
             Some((t, v)) if t == tag => v,
             _ => self.vp[tag],
@@ -545,7 +545,7 @@ impl Monitor {
     }
 
     pub fn target_viewport(&self, tagset: u32) -> Viewport {
-        self.view_of(lowest_tag(tagset), tagset)
+        self.view_of(lowest_tag(tagset))
     }
 }
 

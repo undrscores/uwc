@@ -227,7 +227,7 @@ impl Uwc {
                 .iter()
                 .map(|m| SavedMonitor {
                     name: m.output.name().to_string(),
-                    viewports: (0..TAGCOUNT).map(|i| m.view_of(i, self.tagset).into()).collect(),
+                    viewports: (0..TAGCOUNT).map(|i| m.view_of(i).into()).collect(),
                     bookmarks: m.bookmarks.iter().map(|b| b.iter().map(|v| v.map(Into::into)).collect()).collect(),
                 })
                 .collect(),
