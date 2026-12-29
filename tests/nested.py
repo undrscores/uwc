@@ -396,6 +396,10 @@ def capture():
     check("what is around it is there", im.getpixel((600, 10)), BAR)
     settle(0.3)
     check("the screen still shows it", px(850, 200), blue)
+    cmd('rule { match namespace="bar"; hide-from-capture true }')
+    res, im = grab("--output")
+    check("a secret bar is not there at all", (res[0], BAR in [im.getpixel((x, 10)) for x in range(1280)]), (0, False))
+    check("the screen shows that too", lambda: px(600, 10), BAR)
 
 
 def animations():
@@ -532,6 +536,20 @@ def glass():
     check("all of the bar, and not beyond it", lambda: smooth(*ys), "sssss|")
     tell("region", "commit")
     check("and none again", lambda: smooth(*ys), "||||||")
+    # A rule gives a bar what windows have: blur, corners, a border, a shadow, opacity.
+    corner, below = px(1, 1), px(900, 103)
+    cmd('rule { match namespace="gl*"; blur-radius 20 }')
+    check("a rule blurs behind all of it", lambda: smooth(*ys), "sssss|")
+    cmd('rule { match namespace="glass"; corner-radius 20 }')
+    check("and rounds its corners", lambda: (px(1, 1) != corner, px(1, 1)), (True, ROOT))
+    cmd('rule { match namespace="glass"; border-width 6; border-color "#20d020" }')
+    check("a border", lambda: px(900, 103), (0x20, 0xd0, 0x20))
+    cmd('rule { match namespace="glass"; border-width 0; corner-radius 0; shadow-size 30; shadow-color "#000000" }')
+    check("a shadow", lambda: 0 < sum(below) - sum(px(900, 103)))
+    cmd('rule { match namespace="glass"; opacity 0; shadow-size 0; blur-radius 0 }')
+    check("opacity", lambda: px(900, 50), ROOT)
+    cmd("rule clear")
+    check("and it is as it was", lambda: (px(1, 1), px(900, 103), smooth(*ys)), (corner, below, "||||||"))
     p.kill()
 
     # A window that asks, with no blur-radius of its own: the same, in its own region, at any zoom.

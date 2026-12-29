@@ -120,10 +120,51 @@ fn lerp_look(from: &Look, to: &Look, t: f64) -> Look {
     }
 }
 
+/// A box on the output with decoration around it: a window, the last picture of a closed one, a bar.
+pub struct Framed<'a> {
+    o: &'a Deco,
+    look: &'a Look,
+    /// For the dimming, the backdrop, the border and the shadow.
+    ids: &'a [Id; 4],
+    pub focused: bool,
+    /// How far it has faded in or out (1 = all there).
+    pub fade: f64,
+    /// Physical px per px of the options; all the rest is physical px.
+    k: f64,
+    content: Rectangle<f64, Physical>,
+    /// With the border.
+    outer: Rectangle<f64, Physical>,
+    border: f64,
+    radius: f64,
+    /// The corners of the content follow the inner edge of the border.
+    pub inner_radius: f64,
+}
+
+impl<'a> Framed<'a> {
+    pub fn new(o: &'a Deco, look: &'a Look, ids: &'a [Id; 4], content: Rectangle<f64, Physical>, k: f64) -> Framed<'a> {
+        let border = o.border_width as f64 * k;
+        let outer = Rectangle::new(
+            (content.loc.x - border, content.loc.y - border).into(),
+            Size::from((content.size.w + 2.0 * border, content.size.h + 2.0 * border)),
+        );
+        let radius = o.corner_radius * k;
+        let inner_radius = (radius - border).max(0.0);
+        Framed { o, look, ids, focused: false, fade: 1.0, k, content, outer, border, radius, inner_radius }
+    }
+
+    /// Without its border and corners, if `on`.
+    fn undecorated(self, on: bool) -> Framed<'a> {
+        if !on {
+            return self;
+        }
+        Framed { outer: self.content, border: 0.0, radius: 0.0, inner_radius: 0.0, ..self }
+    }
+}
+
 /// How one window looks right now, resolved from the options and its focus.
-struct Look {
+pub struct Look {
     border: Paint,
-    alpha: f32,
+    pub alpha: f32,
     dim: f64,
     shadow_size: f64,
     shadow_color: [f32; 4],
@@ -343,7 +384,7 @@ impl Uwc {
 
     /// A window's look for a given focus and fade (the same for a ghost, with its own fade),
     /// crossfading from the other focus state over `focus_fade` (0..1, `focus-ms`).
-    fn look_of(&self, focused: bool, urgent: bool, fade: f64, focus_fade: f64, o: &Deco) -> Look {
+    pub fn look_of(&self, focused: bool, urgent: bool, fade: f64, focus_fade: f64, o: &Deco) -> Look {
         let look = self.look_plain(focused, urgent, fade, o);
         if focus_fade >= 1.0 {
             return look;
@@ -418,7 +459,7 @@ impl Uwc {
             let k = z * scale;
             let g = c.geo_loc();
             let size = c.size();
-            // The content box (the window geometry) and the outer (border) box, physical px.
+            // The content box (the window geometry), physical px.
             let content = Rectangle::new(
                 Point::<f64, Physical>::from((pl.origin.x * scale, pl.origin.y * scale)),
                 Size::from((size.w as f64 * k, size.h as f64 * k)),
@@ -429,15 +470,10 @@ impl Uwc {
                     .to_i32_round();
             // Fullscreen windows get no decoration.
             let decorated = !c.fullscreen;
-            let bw = if decorated { o.border_width as f64 * k } else { 0.0 };
-            let outer = Rectangle::new(
-                (content.loc.x - bw, content.loc.y - bw).into(),
-                Size::from((content.size.w + 2.0 * bw, content.size.h + 2.0 * bw)),
-            );
-            let radius = if decorated { o.corner_radius * k } else { 0.0 };
-            // Content corners follow the border's inner edge.
-            let inner_radius = (radius - bw).max(0.0);
-            let [dim_id, backdrop_id, border_id, shadow_id] = &c.deco_ids;
+            let f = Framed::new(o, &look, &c.deco_ids, content, k).undecorated(!decorated);
+            let f = Framed { fade: c.fx.alpha, focused: self.focus == Some(c.id), ..f };
+            let inner_radius = f.inner_radius;
+            let [dim_id, backdrop_id, ..] = &c.deco_ids;
 
             // Nobody who looks at a capture gets to see it, or its menus.
             let secret = self.capturing && o.hide_from_capture;
@@ -492,65 +528,11 @@ impl Uwc {
                 out.extend(self.solid_border(m, c, o, &look, scale));
                 continue;
             };
-            if o.backdrop_color[3] > 0.0 && c.fx.alpha > 0.0 && !secret {
-                out.push(UwcElement::from(ShaderElement::rounded_box(
-                    s,
-                    backdrop_id,
-                    commit,
-                    content.to_i32_round(),
-                    inner_radius,
-                    0.0,
-                    &Paint::Solid({
-                        let mut b = o.backdrop_color;
-                        b[3] *= c.fx.alpha as f32;
-                        b
-                    }),
-                )));
-            }
-            if bw > 0.0 {
-                out.push(UwcElement::from(match user.get(&o.border_shader) {
-                    Some(program) => ShaderElement::user_box(
-                        program,
-                        border_id,
-                        commit,
-                        outer.to_i32_round(),
-                        radius,
-                        bw,
-                        &look.border,
-                        self.start_time.elapsed().as_secs_f64(),
-                        self.focus == Some(c.id),
-                    ),
-                    None => {
-                        ShaderElement::rounded_box(s, border_id, commit, outer.to_i32_round(), radius, bw, &look.border)
-                    }
-                }));
-            }
-            // The blurred backdrop sits under the content, border and backdrop colour, over the shadow;
-            // `fill_blurs` makes it once the whole scene is known.
-            if let Some(b) = self.window_blur(c, o).filter(|_| c.fx.alpha > 0.0 && s.blur.is_some() && !secret) {
+            let blur = self.window_blur(c, o).filter(|_| c.fx.alpha > 0.0 && s.blur.is_some()).map(|b| {
                 let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, c.fx.alpha as f32);
-                out.push(UwcElement::from(crate::blur::BlurElement::of_window(&self.blur, s, &b, content, k, p)));
-            }
-            if look.shadow_size > 0.0 && look.shadow_color[3] > 0.0 {
-                let spread = o.shadow_spread * k;
-                let caster = Rectangle::new(
-                    (outer.loc.x - spread + o.shadow_offset_x * k, outer.loc.y - spread + o.shadow_offset_y * k).into(),
-                    Size::from(((outer.size.w + 2.0 * spread).max(1.0), (outer.size.h + 2.0 * spread).max(1.0))),
-                );
-                let size = look.shadow_size * k;
-                out.push(UwcElement::from(ShaderElement::shadow(
-                    s,
-                    shadow_id,
-                    commit,
-                    caster,
-                    radius + spread.max(0.0),
-                    size / 3.0,
-                    size,
-                    look.shadow_color,
-                    outer,
-                    radius,
-                )));
-            }
+                crate::blur::BlurElement::of_window(&self.blur, s, &b, content, k, p)
+            });
+            out.extend(self.behind(s, user, &f, blur, secret));
         }
         out
     }
@@ -589,14 +571,10 @@ impl Uwc {
                 Size::from((size.w as f64 * k, size.h as f64 * k)),
             );
             let decorated = !g.fullscreen;
-            let bw = if decorated { o.border_width as f64 * k } else { 0.0 };
-            let outer = Rectangle::new(
-                (content.loc.x - bw, content.loc.y - bw).into(),
-                Size::from((content.size.w + 2.0 * bw, content.size.h + 2.0 * bw)),
-            );
-            let radius = if decorated { o.corner_radius * k } else { 0.0 };
-            let inner_radius = (radius - bw).max(0.0);
-            let [dim_id, backdrop_id, border_id, shadow_id] = &g.deco_ids;
+            let f = Framed::new(o, &look, &g.deco_ids, content, k).undecorated(!decorated);
+            let f = Framed { fade: g.alpha, focused: g.focused, ..f };
+            let inner_radius = f.inner_radius;
+            let dim_id = &g.deco_ids[0];
 
             if let (Some(s), true) = (shaders, decorated && look.dim > 0.0) {
                 out.push(UwcElement::from(ShaderElement::rounded_box(
@@ -635,64 +613,74 @@ impl Uwc {
                 continue;
             }
             let Some(s) = shaders else { continue };
-            if o.backdrop_color[3] > 0.0 && g.alpha > 0.0 {
-                out.push(UwcElement::from(ShaderElement::rounded_box(
-                    s,
-                    backdrop_id,
-                    commit,
-                    content.to_i32_round(),
-                    inner_radius,
-                    0.0,
-                    &Paint::Solid({
-                        let mut b = o.backdrop_color;
-                        b[3] *= g.alpha as f32;
-                        b
-                    }),
-                )));
-            }
-            if bw > 0.0 {
-                out.push(UwcElement::from(match user.get(&o.border_shader) {
-                    Some(program) => ShaderElement::user_box(
-                        program,
-                        border_id,
-                        commit,
-                        outer.to_i32_round(),
-                        radius,
-                        bw,
-                        &look.border,
-                        self.start_time.elapsed().as_secs_f64(),
-                        g.focused,
-                    ),
-                    None => {
-                        ShaderElement::rounded_box(s, border_id, commit, outer.to_i32_round(), radius, bw, &look.border)
-                    }
-                }));
-            }
-            // The blurred backdrop under the ghost's last frame, over the shadow (like a window's).
-            if let Some(b) = g.blur.as_ref().filter(|_| g.alpha > 0.0 && s.blur.is_some()) {
+            let blur = g.blur.as_ref().filter(|_| g.alpha > 0.0 && s.blur.is_some()).map(|b| {
                 let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, g.alpha as f32);
-                out.push(UwcElement::from(crate::blur::BlurElement::of_window(&self.blur, s, b, content, k, p)));
-            }
-            if look.shadow_size > 0.0 && look.shadow_color[3] > 0.0 {
-                let spread = o.shadow_spread * k;
-                let caster = Rectangle::new(
-                    (outer.loc.x - spread + o.shadow_offset_x * k, outer.loc.y - spread + o.shadow_offset_y * k).into(),
-                    Size::from(((outer.size.w + 2.0 * spread).max(1.0), (outer.size.h + 2.0 * spread).max(1.0))),
-                );
-                let size = look.shadow_size * k;
-                out.push(UwcElement::from(ShaderElement::shadow(
-                    s,
-                    shadow_id,
+                crate::blur::BlurElement::of_window(&self.blur, s, b, content, k, p)
+            });
+            out.extend(self.behind(s, user, &f, blur, false));
+        }
+        out
+    }
+
+    /// What goes around and behind the content of a decorated box, topmost first: the backdrop colour, the border,
+    /// the blurred view of what is behind (`fill_blurs` makes that once the whole scene is known) and the shadow.
+    /// A `secret` box shows nothing of what is in or behind it.
+    pub fn behind(
+        &self,
+        s: &Shaders,
+        user: &HashMap<String, GlesPixelProgram>,
+        f: &Framed,
+        blur: Option<crate::blur::BlurElement>,
+        secret: bool,
+    ) -> Vec<UwcElement> {
+        let mut out: Vec<UwcElement> = Vec::new();
+        let (o, look, k, radius, outer) = (f.o, f.look, f.k, f.radius, f.outer);
+        let commit = self.deco_commit;
+        let [_, backdrop_id, border_id, shadow_id] = f.ids;
+        if o.backdrop_color[3] > 0.0 && f.fade > 0.0 && !secret {
+            let mut color = o.backdrop_color;
+            color[3] *= f.fade as f32;
+            let at = f.content.to_i32_round();
+            let paint = Paint::Solid(color);
+            out.push(ShaderElement::rounded_box(s, backdrop_id, commit, at, f.inner_radius, 0.0, &paint).into());
+        }
+        if f.border > 0.0 {
+            let at = outer.to_i32_round();
+            out.push(UwcElement::from(match user.get(&o.border_shader) {
+                Some(program) => ShaderElement::user_box(
+                    program,
+                    border_id,
                     commit,
-                    caster,
-                    radius + spread.max(0.0),
-                    size / 3.0,
-                    size,
-                    look.shadow_color,
-                    outer,
+                    at,
                     radius,
-                )));
-            }
+                    f.border,
+                    &look.border,
+                    self.start_time.elapsed().as_secs_f64(),
+                    f.focused,
+                ),
+                None => ShaderElement::rounded_box(s, border_id, commit, at, radius, f.border, &look.border),
+            }));
+        }
+        out.extend(blur.filter(|_| !secret).map(UwcElement::from));
+        if look.shadow_size > 0.0 && look.shadow_color[3] > 0.0 {
+            let spread = o.shadow_spread * k;
+            let caster = Rectangle::new(
+                (outer.loc.x - spread + o.shadow_offset_x * k, outer.loc.y - spread + o.shadow_offset_y * k).into(),
+                Size::from(((outer.size.w + 2.0 * spread).max(1.0), (outer.size.h + 2.0 * spread).max(1.0))),
+            );
+            let size = look.shadow_size * k;
+            out.push(UwcElement::from(ShaderElement::shadow(
+                s,
+                shadow_id,
+                commit,
+                caster,
+                radius + spread.max(0.0),
+                size / 3.0,
+                size,
+                look.shadow_color,
+                outer,
+                radius,
+            )));
         }
         out
     }
