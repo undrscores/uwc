@@ -152,10 +152,12 @@ pub struct Config {
     pub hardware_cursor: bool,
     /// Real session only: let a fullscreen-sized client buffer go straight to the screen.
     pub direct_scanout: bool,
+    /// The video card that draws, or "" for the first with a monitor.
+    pub render_device: String,
     /// Real session only: offer linux-drm-syncobj-v1 when the GPU supports it.
     pub explicit_sync: bool,
     /// Real session only: offer dmabuf buffers to output capture clients (wlr-screencopy, ext-image-copy-capture).
-    pub capture_dmabuf: bool,
+    pub capture_dmabuf: crate::capture::Dmabufs,
     /// A GLSL file drawing the background behind everything ("" = root-color).
     pub background_shader: String,
     /// A picture behind everything (picture.rs): the file, how it lies on the canvas, screen px per picture px at
@@ -330,8 +332,9 @@ impl Config {
             cursor_hide_ms: 0.0,
             hardware_cursor: true,
             direct_scanout: true,
+            render_device: String::new(),
             explicit_sync: true,
-            capture_dmabuf: false,
+            capture_dmabuf: crate::capture::Dmabufs::Auto,
             background_shader: String::new(),
             background_image: String::new(),
             background_image_mode: crate::picture::Mode::Tile,

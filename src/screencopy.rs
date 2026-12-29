@@ -20,7 +20,10 @@ use smithay::{
     utils::{Physical, Rectangle, Size, Transform},
 };
 
-use crate::{capture, state::Uwc};
+use crate::{
+    capture::{self, Dmabufs},
+    state::Uwc,
+};
 
 /// What a picture is of.
 #[derive(Debug, Clone, Copy)]
@@ -85,15 +88,12 @@ impl Uwc {
         // The root color is the real output's clear color, not an element: the picture needs it too.
         let clear = self.tag_look().0;
         let picture = capture::Picture { size, scale: self.output_scale_of(mon), region, turn, clear };
-        let offer = self.dmabuf_offer().cloned();
+        let offer = self.dmabuf_offer(Dmabufs::Auto).cloned();
         let res = self.with_renderer(|state, r| {
             state.captures.drawing = true;
             let elements = state.scene_elements(r, mon, cursor);
             state.captures.drawing = false;
-            match capture::check_dmabuf(buffer, shot.size(), offer.as_ref())? {
-                Some(dmabuf) => capture::render_region_to_dmabuf(r, &elements, picture, dmabuf),
-                None => capture::render_region_to_shm(r, &elements, picture, buffer),
-            }
+            capture::render_into(r, &elements, picture, buffer, offer.as_ref())
         });
         res.unwrap_or_else(|| Err("this backend cannot render (headless)".into()))
     }
@@ -197,11 +197,9 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Uwc {
         let (w, h) = (shot.size().w as u32, shot.size().h as u32);
         frame.buffer(capture::FORMAT, w, h, w * 4);
         if frame.version() >= 3 {
-            // The formats a dmabuf may have; the device is the one linux-dmabuf's feedback names.
-            if let Some(offer) = state.dmabuf_offer() {
-                for (code, _) in &offer.formats {
-                    frame.linux_dmabuf(*code as u32, w, h);
-                }
+            // The device is the one linux-dmabuf's feedback names.
+            if let Some(format) = state.dmabuf_offer(Dmabufs::Auto).and_then(|o| o.best(false)) {
+                frame.linux_dmabuf(format as u32, w, h);
             }
             frame.buffer_done();
         }
@@ -230,7 +228,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Uwc {
         }
         *used = true;
         drop(used);
-        if let Err(e) = capture::check_output_buffer(&buffer, data.shot.size(), state.dmabuf_offer()) {
+        if let Err(e) = capture::check_buffer(&buffer, data.shot.size(), state.dmabuf_offer(Dmabufs::Auto)) {
             frame.post_error(zwlr_screencopy_frame_v1::Error::InvalidBuffer, e);
             return;
         }

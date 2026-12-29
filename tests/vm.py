@@ -2,16 +2,17 @@
 """uwc as a real session, in a virtual machine: DRM, libinput, seatd, virtual terminals.
 
 The other tests run uwc nested or without a screen, so nothing in src/backend/udev.rs runs there. Here QEMU has a
-video card with two monitors, a keyboard and a mouse, and its Linux has the root file system of this machine, read-only
-(what it writes stays in its memory; it has no network). It is no NVIDIA or any other real card: the drawing is done
-in software, and there is no colour table, no variable refresh rate and no way to see the hardware cursor.
+video card with two monitors (and for some sections a second card), a keyboard and a mouse, and its Linux has the root
+file system of this machine, read-only (what it writes stays in its memory; it has no network). It is no NVIDIA or any
+other real card: the drawing is done in software, and there is no colour table, no variable refresh rate and no way to
+see the hardware cursor.
 
     cargo build --examples --bins
     python3 tests/vm.py                    # every section, two at a time
     python3 tests/vm.py outputs            # only these
     python3 tests/vm.py --keep DIR input   # keep the logs and pictures in DIR
 
-Needs: qemu-system-x86, busybox-static, seatd, kmod, zstd, python3-pil, and a kernel with its modules: the one of this
+Needs: qemu-system-x86, busybox-static, seatd, kmod, zstd, python3-pil (for `sharing` what tests/share.py says too), and a kernel with its modules: the one of this
 machine, or one unpacked somewhere (`--kernel DIR`). In a container, for example:
 
     apt-get download linux-image-6.8.0-100-generic linux-modules-6.8.0-100-generic
@@ -25,7 +26,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARE = "/uwc-vm"   # in the machine: the directory it shares with vm.py
-LIMIT = 170         # seconds for a section
+TWO_CARDS = ["cards", "swapped", "chosen"]   # sections with a second video card
+LIMIT = 240         # seconds for a section
 MODULES = ["virtio_pci", "9pnet_virtio", "9p", "overlay", "virtio_input", "evdev", "uinput", "virtio_gpu"]
 INIT = f"""#!/bin/busybox sh
 /bin/busybox mkdir -p /sbin /usr/bin /usr/sbin; /bin/busybox --install -s
@@ -107,6 +109,7 @@ echo o > /proc/sysrq-trigger; sleep 60
             "-serial", f"file:{share}/console", "-qmp", f"unix:{share}/qmp,server=on,wait=off",
             "-device", "virtio-gpu-pci,id=gpu,max_outputs=2,xres=1024,yres=768",
             "-device", "virtio-keyboard-pci", "-device", "virtio-mouse-pci",
+            *(["-device", "virtio-gpu-pci,id=gpu2,max_outputs=1,xres=640,yres=480"] if section in TWO_CARDS else []),
         ], stderr=open(share + "/qemu", "w"))
         self.qmp = None
 
@@ -218,7 +221,7 @@ def start(config):
         os.environ.pop(k, None)
     n.SP = SHARE
     n.wenv = dict(os.environ, XDG_RUNTIME_DIR=RUN, XDG_STATE_HOME=RUN, XDG_CACHE_HOME=RUN, LIBSEAT_BACKEND="seatd", RUST_LOG="info", NO_COLOR="1")
-    n.spawn(["seatd"])
+    seatd = n.spawn(["seatd"])
     n.need("seatd", lambda: os.path.exists("/run/seatd.sock"))
     configure(config, reload=False)
     log = open(SHARE + "/uwc.log", "w")
@@ -231,6 +234,7 @@ def start(config):
     n.need("uwc to listen", lambda: n.ipc.connect_ex(sock[0]) == 0)
     n.ipc_file = n.ipc.makefile()
     n.check("the config is right", state()["config_error"], None)
+    return seatd
 
 
 def configure(text, reload=True):
@@ -272,12 +276,18 @@ def paint(title, colour="ff0000"):
     return n.win(title)["id"]
 
 
-def plug(number, on):
-    """The cable of Virtual-1 or -2."""
-    with open(f"/sys/class/drm/card0-Virtual-{number}/status", "w") as f:
+def plug(number, on, card=0):
+    """The cable of Virtual-1, -2 or -3."""
+    with open(f"/sys/class/drm/card{card}-Virtual-{number}/status", "w") as f:
         f.write("on" if on else "off")
-    with open("/sys/class/drm/card0/uevent", "w") as f:   # what the kernel says when it sees that itself
+    with open(f"/sys/class/drm/card{card}/uevent", "w") as f:   # what the kernel says when it sees that itself
         f.write("change 00000000-0000-0000-0000-000000000001 HOTPLUG=1\n")
+
+
+def card_event(card, action):
+    """What the kernel says when a video card goes away (`remove`) or comes (`add`)."""
+    subprocess.run(["udevadm", "trigger", "--action=" + action, f"/sys/class/drm/card{card}"], check=True)
+    subprocess.run(["udevadm", "settle"], check=True)
 
 
 def terminal(number):
@@ -431,6 +441,51 @@ def outputs():
         n.check(f"capture {what}", r.returncode == 0 and r.stdout.strip() in ["1024x768", "800x600"])
 
 
+def captures():
+    """Pictures in the memory of the video card (`capture-dmabuf`) are those in shared memory."""
+    from PIL import Image, ImageChops
+    start(TWO % '; transform "90"' + "options { capture-dmabuf true; }")
+    A, B = paint("A"), paint("B", "00ff00")
+    n.cmd(f"move {A} 20 30"); n.cmd(f"resize {A} 300 200"); n.cmd(f"move {B} 350 100"); n.cmd(f"resize {B} 120 400")
+    n.settle()
+
+    def picture(*arguments, on):
+        path = f"{SHARE}/{on}{'-'.join(arguments)}.ppm"
+        r = subprocess.run([n.CAPTURE, *arguments, path], env=dict(n.wenv, CAPTURE_ON=on), capture_output=True, text=True, timeout=30)
+        print(r.stdout + r.stderr, end="")
+        return Image.open(path).convert("RGB") if r.returncode == 0 else None
+
+    part, both = ["--region", "10", "20", "300", "250"], ["Virtual-1", "Virtual-2"]
+    shots = [(what, on) for on in both for what in [["--output"], part, ["--ext-output"]]]
+    shots += [(["--ext-title", "A"], both[0]), (["--title", "B"], both[0])]
+    with ThreadPoolExecutor(4) as pool:
+        shm = list(pool.map(lambda s: picture(*s[0], on=s[1]), shots))
+        gpu = list(pool.map(lambda s: picture("--dmabuf", *s[0], on=s[1]), shots))
+    for shot, a, b in zip(shots, shm, gpu):
+        n.check(f"capture {shot}", a and b and a.size == b.size and len(a.getcolors(1 << 20)) > 1
+            and max(high for _, high in ImageChops.difference(a, b).getextrema()) <= 2)
+    n.check("the turned one, as it is on its wire and upright", [shm[3].size, shm[5].size], [(800, 600), (600, 800)])
+
+
+def sharing():
+    """The screen shared through xdg-desktop-portal, as in browsers and OBS."""
+    from PIL import Image
+    needs = ["dbus-run-session", "pipewire", "wireplumber", "gst-launch-1.0"]
+    if missing := [p for p in needs if not shutil.which(p)]:
+        print("SKIP sharing: no", ", ".join(missing))
+        sys.exit(0)
+    start('monitor "Virtual-1" { mode 1024 768; }\nmonitor "Virtual-2" { off; }\n')
+    A = paint("A")
+    n.cmd(f"resize {A} 300 200")
+    # (xdg-desktop-portal-wlr before 0.8 refuses unless uwc offers memory of the video card.)
+    got = n.share(A)
+    n.check("it arrives", got, n.SP + "/shared.png")
+    if os.path.exists(got):
+        with Image.open(got) as im:
+            red = {c: count for count, c in im.convert("RGB").getcolors(1 << 20)}.get(RED, 0)
+        n.check("all of it, with the window", (im.size, red > 40000), ((1024, 768), True))
+
+
 def terminals():
     """Going to another virtual terminal and back, and stopping."""
     start(TWO % "")
@@ -473,25 +528,23 @@ def terminals():
 
 def card():
     """The video card goes away and comes back."""
-    start(TWO % "")
+    start(TWO % "" + 'options { render-device "/dev/dri/card9"; }\n')
     paint("A")
     draws("a window", 0)
 
-    def event(action):
-        subprocess.run(["udevadm", "trigger", "--action=" + action, "/sys/class/drm/card0"], check=True)
-        subprocess.run(["udevadm", "settle"], check=True)
     log = lambda text: open(SHARE + "/uwc.log").read().count(text)
-    event("remove")
+    n.check("a render-device that is not there does not stop uwc", log("/dev/dri/card9 is not a video card"), 1)
+    card_event(0, "remove")
     n.check("the card is gone", lambda: log("GPU /dev/dri/card0 removed"), 1)
     paint("B", "00ff00")
-    event("add")
+    card_event(0, "add")
     draws("it is back, with a window opened meanwhile", 0, GREEN)
     draws("on both monitors", 1, GREEN)
     terminal(3)
     n.need("the other terminal", lambda: in_front() == "tty3")
-    event("remove")
+    card_event(0, "remove")
     n.check("gone while uwc is not in front", lambda: log("GPU /dev/dri/card0 removed"), 2)
-    event("add")
+    card_event(0, "add")
     n.settle()
     terminal(1)
     draws("and back when it is", 0)
@@ -503,6 +556,115 @@ def card():
         plug(2, True)
         n.need("two monitors", lambda: len(monitors()) == 2)
     n.check("plugging leaves no files open", files() <= before + 3)
+
+
+THREE = {"Virtual-1": (1024, 768), "Virtual-2": (800, 600), "Virtual-3": (640, 480)}   # when there are two cards
+
+
+def picture_of(name, head, card):
+    """What is on the wire to a monitor, and what is meant to be."""
+    from PIL import Image
+    path = f"{SHARE}/{name}.ppm"
+    subprocess.run([n.CAPTURE, "--output", path], env=dict(n.wenv, CAPTURE_ON=name), capture_output=True, timeout=30)
+    outside("screendump", filename=f"{card}{head}.ppm", device=card, head=head)
+    return Image.open(f"{SHARE}/{card}{head}.ppm").convert("RGB"), Image.open(path).convert("RGB")
+
+
+def follows(what, windows, name, head, card):
+    """The monitor shows what it should, pixel by pixel, while windows move about."""
+    from PIL import ImageChops
+
+    def same():
+        got, want = picture_of(name, head, card)
+        return got.size == want.size and max(high for _, high in ImageChops.difference(got, want).getextrema()) <= 2
+    for x, y in [(10, 10), (200, 150)]:
+        for i, w in enumerate(windows):
+            n.cmd(f"move {w} {x + 90 * i} {y + 40 * i}")
+        n.check(f"{what}, windows at {x},{y}", same)
+
+
+def cards():
+    """A second video card, with a monitor of its own."""
+    seatd = start(TWO % "")
+    windows = [paint("A"), paint("B", "00ff00")]
+    n.check("the monitors of both", monitors, THREE)
+    follows("the other card", windows, "Virtual-3", 0, "gpu2")
+    log = lambda text: open(SHARE + "/uwc.log").read().count(text)
+    n.check("by way of main memory", log("through main memory"), 1)
+
+    n.cmd("dpms off Virtual-3")
+    n.check("blank", lambda: open("/sys/class/drm/card1-Virtual-3/dpms").read().strip(), "Off")
+    n.cmd("dpms on Virtual-3")
+    third = 'monitor "Virtual-3" { %s; }\n'
+    configure(TWO % "" + third % 'scale 1.25; transform "90"')
+    n.check("turned, at a scale", lambda: monitors()["Virtual-3"], (384, 512))
+    follows("turned", windows, "Virtual-3", 0, "gpu2")
+    configure(TWO % "")
+    n.check("and as it was", monitors, THREE)
+
+    plug(3, False, card=1)
+    n.check("the card is closed when it has no monitor", lambda: log("card1 closed"), 1)
+
+    def open_in(p):
+        files = glob.glob(f"/proc/{p.pid}/fd/*")
+        return "/dev/dri/card1" in [os.readlink(f) for f in files if os.path.lexists(f)]
+    n.check("by uwc and by seatd", lambda: [p.args[0] for p in [seatd, n.uwc_proc] if open_in(p)], [])
+    n.check("and the monitor gone", lambda: list(monitors()), ["Virtual-1", "Virtual-2"])
+    plug(3, True, card=1)
+    n.check("and opened when it has one", monitors, THREE)
+    follows("back", windows, "Virtual-3", 0, "gpu2")
+
+
+def swapped():
+    """Two video cards that go away and come back, and another terminal."""
+    start(TWO % "")
+    windows = [paint("A"), paint("B", "00ff00")]
+    n.check("the monitors of both", monitors, THREE)
+    log = lambda text: open(SHARE + "/uwc.log").read().count(text)
+    terminal(3)
+    n.need("the other terminal", lambda: in_front() == "tty3")
+    n.settle()
+    terminal(1)
+    follows("after another terminal", windows, "Virtual-3", 0, "gpu2")
+    card_event(1, "remove")
+    n.check("the card is pulled out", lambda: list(monitors()), ["Virtual-1", "Virtual-2"])
+    draws("the first goes on", 0)
+    card_event(1, "add")
+    n.check("put in again", monitors, THREE)
+    card_event(0, "remove")
+    n.check("the one that draws is gone", lambda: log("primary GPU /dev/dri/card0 removed"), 1)
+    card_event(0, "add")
+    draws("and back", 0)
+    follows("and draws for the other", windows, "Virtual-3", 0, "gpu2")
+
+
+def chosen():
+    """The second video card draws (`render-device`), also for the monitors of the first."""
+    card = next(p for p in glob.glob("/dev/dri/by-path/*-card") if os.path.realpath(p) == "/dev/dri/card1")
+    start(TWO % "" + f'options {{ render-device "{card}"; }}\n')
+    windows = [paint("A"), paint("B", "00ff00")]
+    n.check("the monitors of both", monitors, THREE)
+    n.check("it draws", open(SHARE + "/uwc.log").read().count("primary GPU /dev/dri/card1"), 1)
+    # (The pointer is not in what is meant to be there. It goes to the first monitor, that of the card that draws.)
+    mouse(-5000, 0)
+    n.need("the pointer on the first", lambda: cursor()[0] < 640)
+    follows("the first of the other", windows, "Virtual-1", 0, "gpu")
+    follows("the second", windows, "Virtual-2", 1, "gpu")
+
+
+def shared():
+    """Pictures that go across in a buffer both cards use: made up with one card, as those of QEMU cannot share."""
+    os.environ["UWC_DEBUG_ACROSS"] = "1"
+    start(TWO % '; scale 1.5; transform "270"')
+    windows = [paint("A"), paint("B", "00ff00")]
+    # (The pointer is not in what is meant to be there: it goes to the other one.)
+    mouse(3000, 0)
+    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
+    follows("upright", windows, "Virtual-1", 0, "gpu")
+    mouse(-3000, 0)
+    n.need("the pointer on the first", lambda: cursor()[0] < 1024)
+    follows("turned", windows, "Virtual-2", 1, "gpu")
+    n.check("in a buffer they share", open(SHARE + "/uwc.log").read().count("the cards share a buffer"), 2)
 
 
 def input():
@@ -567,7 +729,7 @@ def input():
     n.check("and opens", said, "open")
 
 
-SECTIONS = {f.__name__: f for f in [outputs, terminals, card, input]}
+SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, input]}
 
 
 def inside(section):

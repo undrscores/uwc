@@ -8,6 +8,7 @@
 //! (VT switching, dmabuf import). Code that needs the state and the backend's renderer at the same
 //! time takes the backend out with `std::mem::take` and puts it back.
 
+mod across;
 pub mod headless;
 pub mod udev;
 pub mod winit;

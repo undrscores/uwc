@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     activation::FocusOn,
+    capture::Dmabufs,
     config::{parse_color, range, Color, Config, Gradient, ModKey},
     kdl::{Node, Val},
     marks::Which,
@@ -153,6 +154,24 @@ words!(Offer: "all" => Offer::All, "tag" => Offer::Tag);
 words!(Mode: "tile" => Mode::Tile, "once" => Mode::Once, "fill" => Mode::Fill);
 words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
 
+impl OptValue for Dmabufs {
+    fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
+        let v = first(n)?;
+        match (v.as_bool(), v.as_str()) {
+            (Some(true), _) => Ok(Dmabufs::All),
+            (Some(false), _) => Ok(Dmabufs::Off),
+            (_, Some("auto")) => Ok(Dmabufs::Auto),
+            _ => bail!("expected true, false or \"auto\""),
+        }
+    }
+    fn json(&self) -> Value {
+        match self {
+            Dmabufs::Auto => json!("auto"),
+            all => json!(*all == Dmabufs::All),
+        }
+    }
+}
+
 impl OptValue for ModKey {
     fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         Ok(match first(n)?.as_str().unwrap_or("") {
@@ -291,6 +310,7 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "cursor-hide-ms" => cursor_hide_ms (0, 3600000),
     "hardware-cursor" => hardware_cursor,
     "direct-scanout" => direct_scanout,
+    "render-device" => render_device,
     "explicit-sync" => explicit_sync,
     "capture-dmabuf" => capture_dmabuf,
     "background-shader" => background_shader,
