@@ -331,7 +331,20 @@ impl Uwc {
         new.arrange();
     }
 
-    /// For IPC: the layer surfaces on every output.
+    /// The output is going away: its layer surfaces are closed, as the protocol says.
+    pub fn close_layers(&mut self, output: &Output) {
+        let mut map = layer_map_for_output(output);
+        let layers: Vec<LayerSurface> = map.layers().cloned().collect();
+        for l in &layers {
+            l.layer_surface().send_close();
+            map.unmap_layer(l);
+        }
+        drop(map);
+        if layers.iter().any(|l| self.layer_focus.as_ref() == Some(l.wl_surface())) {
+            self.set_layer_focus(None);
+        }
+    }
+
     /// What a click at `p` would hit, for IPC: `window:ID`, `layer:NAMESPACE` or nothing.
     pub fn under_name(&self, p: Point<f64, Logical>) -> Option<String> {
         match self.under(p)? {
@@ -345,6 +358,7 @@ impl Uwc {
         }
     }
 
+    /// For IPC: the layer surfaces on every output.
     pub fn layer_info(&self) -> Vec<crate::protocol::Layer> {
         let mut out = Vec::new();
         for m in &self.monitors {
@@ -376,12 +390,13 @@ impl WlrLayerShellHandler for Uwc {
     fn new_layer_surface(
         &mut self,
         surface: WlrLayerSurface,
-        _output: Option<WlOutput>,
+        output: Option<WlOutput>,
         _layer: WlrLayer,
         namespace: String,
     ) {
-        // One output for now; a surface asking for another one gets this one.
-        let Some(o) = self.output() else {
+        // The output it asked for, else the pointer's.
+        let asked = output.as_ref().and_then(Output::from_resource);
+        let Some(o) = asked.filter(|o| self.mon_by_output(o).is_some()).or_else(|| self.output()) else {
             surface.send_close();
             return;
         };

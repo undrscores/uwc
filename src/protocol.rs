@@ -81,6 +81,8 @@ pub enum Request {
     Mode(String, i32, i32, Option<f64>),
     /// `scale OUTPUT S`: an output's scale.
     Scale(String, f64),
+    /// `position OUTPUT X Y`: where an output sits next to the others (logical px).
+    Position(String, i32, i32),
     /// Per-tag canvas bounds and windows (ids for previews, rects, icons) plus each monitor's view
     /// per tag: everything an overview strip / minimap needs, in canvas px.
     Minimap,
@@ -129,6 +131,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("dpms on|off [OUTPUT]", "blank or wake an output (all of them without a name)"),
     ("mode OUTPUT W H [HZ]", "change an output's video mode (the fastest refresh rate of that size without HZ; real session only)"),
     ("scale OUTPUT S", "change an output's scale (0.1-10)"),
+    ("position OUTPUT X Y", "place an output next to the others (its top-left corner, logical px)"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
     ("reload | quit", ""),
 ];
@@ -320,6 +323,15 @@ impl Request {
                     return Err("a scale is 0.1 to 10".into());
                 }
                 Request::Scale(name, s)
+            }
+            "position" => {
+                let name = args.first().ok_or("position OUTPUT X Y")?.to_string();
+                let (x, y) = (num(1)?, num(2)?);
+                let far = crate::monitors::FAR as f64;
+                if !(-far..=far).contains(&x) || !(-far..=far).contains(&y) {
+                    return Err(format!("a position is within {far} px of the origin"));
+                }
+                Request::Position(name, x as i32, y as i32)
             }
             "reload" => none(Request::Reload)?,
             "quit" => none(Request::Quit)?,
@@ -527,6 +539,10 @@ mod tests {
             Ok(Request::Mode("DP-1".into(), 1920, 1080, Some(144.0)))
         );
         assert_eq!(Request::parse("scale DP-1 1.5"), Ok(Request::Scale("DP-1".into(), 1.5)));
+        assert_eq!(Request::parse("position DP-1 -1920 0"), Ok(Request::Position("DP-1".into(), -1920, 0)));
+        for bad in ["position", "position DP-1", "position DP-1 5", "position DP-1 1e9 0", "position DP-1 x y"] {
+            assert!(Request::parse(bad).is_err(), "{bad}");
+        }
         assert_eq!(Request::parse("zoom 2 10 20"), Ok(Request::Zoom(2.0, Some((10.0, 20.0)))));
         assert_eq!(Request::parse("view 3"), Ok(Request::View(2)));
         assert_eq!(Request::parse("unpin 4"), Ok(Request::Pin(4, false)));
@@ -627,6 +643,7 @@ mod tests {
             "dpms",
             "mode",
             "scale",
+            "position",
             "minimap",
             "reload",
             "quit",
