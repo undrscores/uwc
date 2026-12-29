@@ -5482,6 +5482,73 @@ fn alt_tab_goes_through_the_windows_as_they_were_used() {
 }
 
 #[test]
+fn one_key_starts_a_program_and_brings_and_hides_its_window() {
+    let log = std::env::temp_dir().join(format!("uwc-test-{}-toggle-app.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let config = format!(
+        "options {{ view-ms 0; move-ms 0; open-ms 0; }}\nbinds {{ A {{ toggle-app \"no*s\" \"sh\" \"-c\" \"echo go >> {}\"; }} }}",
+        log.display()
+    );
+    let mut uwc = Uwc::start("toggle-app", Some(&config));
+    let mut c = uwc.connect();
+    let _o = c.window("other", 300, 200);
+    uwc.wait("other", |s| s["windows"].as_array().unwrap().len() == 1);
+    // Twice while it is still starting is once.
+    uwc.tap(K_A);
+    uwc.tap(K_A);
+    let start = Instant::now();
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    while read().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let w = c.window("Notes", 400, 200);
+    w.toplevel.set_app_id("notes".into());
+    c.sync();
+    uwc.wait("notes", |s| s["windows"].as_array().unwrap().iter().any(|w| w["app_id"] == "notes"));
+    let notes = |uwc: &mut Uwc| win(&uwc.state(), "Notes").clone();
+    let id = notes(&mut uwc)["id"].as_u64().unwrap();
+    let hidden = |uwc: &mut Uwc| (notes(uwc)["minimized"] == true, notes(uwc)["focused"] == true);
+    assert_eq!(hidden(&mut uwc), (false, true));
+    uwc.tap(K_A);
+    assert_eq!(hidden(&mut uwc), (true, false));
+    // Back on another tag, with the view somewhere else: it comes there, the view stays.
+    uwc.ok("view 2");
+    uwc.ok("panto 7000 -3000");
+    uwc.ok("zoom 0.5 0 0");
+    uwc.tap(K_A);
+    let n = notes(&mut uwc);
+    assert_eq!((hidden(&mut uwc), &n["tags"]), ((false, true), &2.into()));
+    let v = uwc.state()["monitors"][0]["viewport"].clone();
+    assert_eq!((num(&v["x"]), num(&v["y"])), (7000.0, -3000.0));
+    // 2000x1200 of canvas is in view.
+    assert_eq!((num(&n["x"]), num(&n["y"])), (7000.0 + 1000.0 - 200.0, -3000.0 + 600.0 - 100.0));
+    // In view but without the keyboard, it only gets that. (`focus` goes to the other one's tag.)
+    uwc.ok(&format!("move {id} 7100 -2900"));
+    let other = win(&uwc.state(), "other")["id"].as_u64().unwrap();
+    uwc.ok(&format!("focus {other}"));
+    assert_eq!(uwc.state()["monitors"][0]["tags"][0]["active"], true);
+    uwc.ok("toggleview 2");
+    uwc.ok("panto 7000 -3000");
+    assert_eq!(hidden(&mut uwc), (false, false));
+    uwc.tap(K_A);
+    let n = notes(&mut uwc);
+    assert_eq!((hidden(&mut uwc), num(&n["x"])), ((false, true), 7100.0));
+
+    // The same over IPC for any window, and to a tag.
+    uwc.ok("view 2");
+    uwc.ok(&format!("summon {other}"));
+    let o = win(&uwc.state(), "other").clone();
+    assert_eq!((&o["focused"], &o["tags"]), (&true.into(), &2.into()));
+    uwc.ok(&format!("send {other} 5"));
+    let s = uwc.state();
+    assert_eq!(win(&s, "other")["tags"], 16);
+    assert_eq!(win(&s, "Notes")["focused"], true, "the next one has the keyboard");
+    let got = read();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(got, "go\n");
+}
+
+#[test]
 fn the_binds_can_be_listed() {
     let config = r#"options { mod-key "Alt" }
 binds {

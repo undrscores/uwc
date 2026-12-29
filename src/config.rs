@@ -97,6 +97,11 @@ pub enum Action {
     JumpHints,
     /// Switch to the next keyboard layout.
     NextLayout,
+    /// Start a program, bring its window here, or hide it (summon.rs).
+    ToggleApp {
+        app_id: String,
+        command: Vec<String>,
+    },
     /// List the key binds on the screen, or stop doing so.
     ShowBinds,
     /// Tile the tag in use with a layout (and keep it tiled), tile it once, stop tiling it, or step to
@@ -1348,6 +1353,14 @@ fn parse_action(n: &Node) -> Result<Action> {
         "jump-hints" => Action::JumpHints,
         "next-layout" => Action::NextLayout,
         "show-binds" => Action::ShowBinds,
+        "toggle-app" => {
+            let mut words = strs()?.into_iter();
+            let app_id = words.next().filter(|a| !a.is_empty());
+            let app_id = app_id.ok_or_else(|| {
+                anyhow!("toggle-app needs an app-id, and the command to start it with: toggle-app \"notes\" \"foot\" \"--app-id=notes\"")
+            })?;
+            Action::ToggleApp { app_id, command: words.collect() }
+        }
         "enter-mode" => {
             Action::EnterMode(strs()?.into_iter().next().ok_or_else(|| anyhow!("enter-mode needs a mode's name"))?)
         }

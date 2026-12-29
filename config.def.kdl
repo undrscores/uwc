@@ -318,6 +318,10 @@ binds {
     Mod+Shift+Space { toggle-pin; }     // keep on screen while the view moves, unzoomed, on every tag
     Mod+Y { minimize-window; }          // hide the focused window until restored (a scratchpad)
     Mod+Shift+Y { restore-window; }     // bring back the one hidden last
+    // One key for one program: the first time it starts it, then it brings its window to where you are, or hides it when
+    // it has the keyboard. First the window's app-id (* and ? work), then the command. Give it a size and a place on the
+    // screen with a rule: rule { match app-id="scratch"; open { pinned; float; size 1000 500; position 100 40 } }
+    Mod+grave title="Drop-down terminal" { toggle-app "scratch" "foot" "--app-id=scratch"; }
     Mod+minus { zoom 0.8; }
     Mod+equal { zoom 1.25; }
     Mod+Shift+0 { zoom-reset; }

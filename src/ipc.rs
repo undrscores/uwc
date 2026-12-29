@@ -576,7 +576,15 @@ impl Uwc {
             }
             R::Focus(w) => {
                 window(self, w)?;
-                self.focus_and_reveal(w);
+                self.go_to(w);
+            }
+            R::Summon(w) => {
+                window(self, w)?;
+                self.summon(w);
+            }
+            R::Send(w, tag) => {
+                window(self, w)?;
+                self.send_window(w, tag);
             }
             R::Close(w) => {
                 window(self, w)?;
