@@ -17,7 +17,7 @@ impl Uwc {
         let Some(i) = self.client_index(id).filter(|&i| self.clients[i].mapped) else { return };
         let m = self.cur;
         let was_here = self.visible(&self.clients[i]);
-        self.clients[i].minimized = 0;
+        (self.clients[i].minimized, self.clients[i].swallowed_by) = (0, None);
         if self.clients[i].pin.is_some() {
             // It keeps its spot on the screen, now of this monitor.
             self.clients[i].pin_mon = m;

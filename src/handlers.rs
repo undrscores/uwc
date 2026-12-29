@@ -196,6 +196,7 @@ impl Uwc {
         self.clients[i].mapped = true;
         // It opened somewhere the screen does not show.
         let mut out_of_view = false;
+        let mut swallower = None;
         let first_map = !self.clients[i].ever_mapped;
         if !self.clients[i].ever_mapped {
             self.clients[i].ever_mapped = true;
@@ -206,7 +207,13 @@ impl Uwc {
             // A dialog (xdg parent, X11 transient-for) opens over its parent, on its tags, pinned
             // if it is: on an infinite canvas "somewhere in the middle" is nowhere near the window
             // it belongs to.
-            let parent = self.parent_of(i).map(|p| {
+            // A program that takes the place of its terminal does the same.
+            let terminal = self.swallower(i);
+            swallower = terminal.map(|t| self.clients[t].id);
+            if let Some(t) = terminal {
+                self.clients[i].floating |= self.clients[t].floating;
+            }
+            let parent = self.parent_of(i).or(terminal).map(|p| {
                 let p = &self.clients[p];
                 // A fullscreen parent is what the screen shows, not where it was on the canvas.
                 let rect = if p.fullscreen { self.shown_on(p.fs_mon) } else { p.rect() };
@@ -279,6 +286,9 @@ impl Uwc {
         } else {
             self.tuck_under_fullscreen(id);
         }
+        if let Some(terminal) = swallower {
+            self.swallow(terminal, id);
+        }
         if first_map {
             self.run_hook(crate::hooks::Hook::WindowOpen, self.client_index(id));
         }
@@ -319,6 +329,7 @@ impl Uwc {
 
     /// The client took its buffer back (a NULL attach): hide it until it maps again.
     fn unmap_client(&mut self, i: usize) {
+        let terminal = self.swallowed_back(i);
         self.clients[i].mapped = false;
         let id = self.clients[i].id;
         self.export_on_close(id);
@@ -326,7 +337,7 @@ impl Uwc {
         if self.focus == Some(id) {
             self.focus = None;
             let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
-            self.focus_client(top);
+            self.focus_client(terminal.or(top));
         }
         if let Some(crate::state::Drag::Move { id: d, .. } | crate::state::Drag::Resize { id: d, .. }) = self.drag {
             if d == id {
@@ -377,6 +388,7 @@ impl XdgShellHandler for Uwc {
             fs_mon: 0,
             prev_size: None,
             minimized: 0,
+            swallowed_by: None,
             open: Default::default(),
             scale: 1.0,
             fx: crate::state::Fx::REST,

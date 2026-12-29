@@ -66,6 +66,8 @@ pub struct Deco {
     pub inhibit_idle: bool,
     /// Nor is this one: screenshots, recordings and shared screens show a black box in its place.
     pub hide_from_capture: bool,
+    /// This is a terminal, and a program started from it takes its place (swallow.rs).
+    pub swallow: bool,
 }
 
 impl Default for Deco {
@@ -99,6 +101,7 @@ impl Default for Deco {
             border_shader: String::new(),
             inhibit_idle: false,
             hide_from_capture: false,
+            swallow: false,
         }
     }
 }
@@ -249,6 +252,8 @@ pub struct Open {
     pub float: bool,
     /// `focus false`: open without taking the keyboard.
     pub focus: Option<bool>,
+    /// `swallow false`: do not take the place of the terminal it was started from (swallow.rs).
+    pub swallow: Option<bool>,
     /// The window's own scale on the canvas.
     pub scale: Option<f64>,
     /// The monitor a pinned spot is on, and the one a fullscreen window covers (session restore).
@@ -268,6 +273,7 @@ impl Open {
         self.minimized |= o.minimized;
         self.float |= o.float;
         self.focus = o.focus.or(self.focus);
+        self.swallow = o.swallow.or(self.swallow);
         self.scale = o.scale.or(self.scale);
         self.pin_mon = o.pin_mon;
         self.fs_mon = o.fs_mon;
@@ -314,12 +320,13 @@ impl Open {
                 "minimized" => o.minimized = flag()?,
                 "float" => o.float = flag()?,
                 "focus" => o.focus = Some(flag()?),
+                "swallow" => o.swallow = Some(flag()?),
                 "scale" => {
                     let [s] = nums()?[..] else { bail!("scale needs one number") };
                     o.scale = Some(range(s, 0.1, 4.0)?);
                 }
                 other => {
-                    bail!("unknown open setting `{other}` (tag, size, position, pinned, fullscreen, maximized, minimized, float, focus, scale)")
+                    bail!("unknown open setting `{other}` (tag, size, position, pinned, fullscreen, maximized, minimized, float, focus, swallow, scale)")
                 }
             }
         }

@@ -193,7 +193,7 @@ impl Uwc {
                     tags: c.tags,
                     pinned: c.pin.is_some(),
                     scale: c.scale,
-                    minimized: c.minimized != 0,
+                    minimized: c.minimized != 0 && c.swallowed_by.is_none(),
                     fullscreen: c.fullscreen,
                     pin_mon: c.pin_mon,
                     fs_mon: c.fs_mon,

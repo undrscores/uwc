@@ -5669,6 +5669,87 @@ fn startup_commands_and_lid_hooks_run_with_the_environment_of_the_config() {
     assert!(uwc.cmd("switch lid").to_string().contains("on|off"));
 }
 
+/// Not a test: the program that `a_program_takes_the_place_of_its_terminal` starts, so that it is a process of its
+/// own with that test above it. Its window stays until stdin closes.
+#[test]
+#[ignore = "a helper of another test"]
+fn helper_program() {
+    let Some(dir) = std::env::var_os("UWC_TEST_HELPER") else { return };
+    let mut c = Client::new(std::path::Path::new(&dir), &std::env::var("WAYLAND_DISPLAY").unwrap());
+    let _w = c.window("Program", 300, 100);
+    let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+}
+
+#[test]
+fn a_program_takes_the_place_of_its_terminal() {
+    let config = "options { view-ms 0; move-ms 0; open-ms 0; close-ms 0; tile-gap 0 }
+        rule { match title=\"Term*\"; swallow true }";
+    let mut uwc = Uwc::start("swallow", Some(config));
+    let mut c = uwc.connect();
+    let _w: Vec<Window> = ["Other", "Term 1", "Term 2"].iter().map(|t| c.window(t, 500, 300)).collect();
+    let s = uwc.wait("three", |s| s["windows"].as_array().unwrap().len() == 3);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    let (dir, display) = (uwc.dir.clone(), uwc.display.clone());
+    let program = |uwc: &mut Uwc| {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "helper_program"])
+            .env("UWC_TEST_HELPER", &dir)
+            .env("WAYLAND_DISPLAY", &display)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        uwc.wait("the program", |s| {
+            s["windows"].as_array().unwrap().iter().any(|w| w["title"] == "Program" && w["focused"] == true)
+        });
+        child
+    };
+    let end = |uwc: &mut Uwc, mut child: Child| {
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        uwc.wait("its end", |s| s["windows"].as_array().unwrap().iter().all(|w| w["title"] != "Program"));
+    };
+    let at = |s: &Value, t: &str| (num(&win(s, t)["x"]), num(&win(s, t)["y"]));
+
+    // Both terminals are of this process: the one used last is it.
+    uwc.ok(&format!("move {} 3000 2000", id("Term 1")));
+    uwc.ok(&format!("focus {}", id("Term 1")));
+    let p = program(&mut uwc);
+    let s = uwc.state();
+    let its = win(&s, "Program")["id"].clone();
+    assert_eq!((&win(&s, "Term 1")["minimized"], &win(&s, "Term 1")["swallowed_by"]), (&true.into(), &its));
+    assert_eq!((&win(&s, "Term 2")["minimized"], &win(&s, "Other")["minimized"]), (&false.into(), &false.into()));
+    assert_eq!(at(&s, "Program"), (3000.0 + 100.0, 2000.0 + 100.0), "in the middle of it");
+    // It comes back where the program was last, with the keyboard.
+    uwc.ok(&format!("move {its} 4100 100"));
+    end(&mut uwc, p);
+    let s = uwc.state();
+    assert_eq!((&win(&s, "Term 1")["minimized"], &win(&s, "Term 1")["focused"]), (&false.into(), &true.into()));
+    assert!(win(&s, "Term 1")["swallowed_by"].is_null());
+    assert_eq!(at(&s, "Term 1"), (4000.0, 0.0));
+
+    // In a layout it takes the slot, and gives it back.
+    uwc.ok("panto 0 0");
+    uwc.ok(&format!("focus {}", id("Term 2")));
+    uwc.ok("tile columns");
+    let before = uwc.state();
+    let p = program(&mut uwc);
+    assert_eq!(at(&uwc.state(), "Program"), at(&before, "Term 2"));
+    assert_eq!(at(&uwc.state(), "Term 1"), at(&before, "Term 1"));
+    // Bringing the terminal back early ends it: both are there then.
+    uwc.ok(&format!("restore {}", id("Term 2")));
+    let s = uwc.state();
+    assert!(win(&s, "Term 2")["swallowed_by"].is_null() && win(&s, "Program")["minimized"] == false);
+    end(&mut uwc, p);
+    assert_eq!(win(&uwc.state(), "Term 2")["minimized"], false);
+
+    // Not when its own rule says so.
+    uwc.ok("rule { match title=\"Program\"; open { swallow false } }");
+    let p = program(&mut uwc);
+    assert_eq!(uwc.state()["windows"].as_array().unwrap().iter().filter(|w| w["minimized"] == true).count(), 0);
+    end(&mut uwc, p);
+}
+
 #[test]
 fn the_binds_can_be_listed() {
     let config = r#"options { mod-key "Alt" }
