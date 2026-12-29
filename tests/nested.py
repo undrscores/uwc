@@ -15,7 +15,7 @@ Each section is a function with its own Xvfb, uwc and temp dirs, so sections nei
 each other. Never sleep for something to happen: `check` with a function polls until it holds, `wait` does the
 same for a precondition. `settle` is for the opposite, giving something that must NOT happen the time to.
 
-Needs: Xvfb, xdotool, python3-pil. Run from the repo root.
+Needs: Xvfb, xdotool, python3-pil, and Xwayland for the section `x11` (skipped without). Run from the repo root.
 """
 import atexit, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
