@@ -25,10 +25,13 @@ pub enum Layout {
     /// Side by side, each as wide as you like, on past the edge of the area for as long as it takes: the view goes
     /// along it. (Each window's width is in `tiling::TileState::widths`; see `row`.)
     Row,
+    /// Every window as big as the area, on top of each other: you see the one you use.
+    Monocle,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 5] = [Layout::MasterStack, Layout::Dwindle, Layout::Spiral, Layout::Columns, Layout::Row];
+    pub const ALL: [Layout; 6] =
+        [Layout::MasterStack, Layout::Dwindle, Layout::Spiral, Layout::Columns, Layout::Row, Layout::Monocle];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -37,6 +40,7 @@ impl Layout {
             Layout::Spiral => "spiral",
             Layout::Columns => "columns",
             Layout::Row => "row",
+            Layout::Monocle => "monocle",
         }
     }
 
@@ -213,11 +217,14 @@ pub fn arrange(layout: Layout, area: Rect, count: usize, o: Opts, mins: &[Min]) 
         return row(area, &vec![ratio; count], o, mins);
     }
     let area = inner(area, o);
+    if layout == Layout::Monocle {
+        return vec![area; count];
+    }
     let mins: Vec<Min> = (0..count).map(|i| min_of(mins, i)).collect();
     let along =
         |ms: &[Min], vertical: bool| -> Vec<i32> { ms.iter().map(|m| if vertical { m.1 } else { m.0 }).collect() };
     match layout {
-        Layout::Columns | Layout::Row => stack(area, &along(&mins, false), gap, false),
+        Layout::Columns | Layout::Row | Layout::Monocle => stack(area, &along(&mins, false), gap, false),
         Layout::MasterStack => {
             let masters = o.masters.clamp(1, count);
             if masters == count {

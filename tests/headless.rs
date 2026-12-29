@@ -3698,6 +3698,32 @@ fn a_tag_has_a_name_and_a_layout_it_starts_with() {
 }
 
 #[test]
+fn in_monocle_every_window_has_the_whole_area() {
+    let cfg = "options { tile-gap 10; view-ms 0; move-ms 0 }\n\
+               binds { H { focus-direction \"left\"; }\n L { focus-direction \"right\"; } }\ninclude \"not-there.kdl\" optional=true";
+    let mut uwc = Uwc::start("monocle", Some(cfg));
+    assert_eq!(uwc.state()["config_error"], Value::Null);
+    let mut apps = Apps(vec![]);
+    uwc.ok("tile monocle");
+    for t in ["A", "B", "C"] {
+        apps.open(&mut uwc, t);
+    }
+    for t in ["A", "B", "C"] {
+        apps.wait_rect(&mut uwc, t, (10, 10, 980, 580));
+    }
+    let focused = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        s["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true).unwrap()["title"].clone()
+    };
+    let mut seen = vec![focused(&mut uwc)];
+    for key in [K_L, K_H, K_H, K_H, K_L] {
+        uwc.tap(key);
+        seen.push(focused(&mut uwc));
+    }
+    assert_eq!(seen, ["C", "C", "B", "A", "A", "B"]);
+}
+
+#[test]
 fn a_tags_tiling_layout_comes_back_after_a_restart() {
     let state = std::env::temp_dir().join(format!("uwc-test-{}-tiling-state", std::process::id()));
     {
@@ -4379,12 +4405,13 @@ fn tiling_lays_windows_out_and_keeps_them_there() {
     // Stepping through the layouts ends in off, which leaves the windows where they are.
     uwc.ok("tile ratio 0.5");
     let mut seen = vec![];
-    for _ in 0..6 {
+    for _ in 0..7 {
         uwc.ok("tile cycle");
         seen.push(uwc.state()["monitors"][0]["tags"][0]["tiling"]["layout"].clone());
     }
-    let want: Vec<Value> =
-        vec!["dwindle".into(), "spiral".into(), "columns".into(), "row".into(), Value::Null, "master-stack".into()];
+    let want: Vec<Value> = ["dwindle", "spiral", "columns", "row", "monocle", "", "master-stack"]
+        .map(|l| if l.is_empty() { Value::Null } else { l.into() })
+        .to_vec();
     assert_eq!(seen, want);
     uwc.ok("tile off");
     apps.follow();

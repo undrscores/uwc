@@ -1269,6 +1269,10 @@ fn expand_includes(doc: &mut Vec<Node>, dir: &Path, files: &mut Vec<PathBuf>, de
         let path = resolve(file, dir);
         // Watched even when it cannot be read: making it reloads the config.
         files.push(path.clone());
+        let optional = n.props.iter().any(|(k, v)| k == "optional" && v.as_bool() == Some(true));
+        if optional && !path.exists() {
+            continue;
+        }
         let nodes = std::fs::read_to_string(&path)
             .with_context(|| format!("include {}", path.display()))
             .and_then(|text| kdl::parse(&text).map_err(|e| anyhow!("{}: {e}", path.display())));
