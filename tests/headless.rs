@@ -1349,6 +1349,28 @@ fn layer_surfaces_can_ask_for_a_background_effect() {
     assert_eq!(c.app.bg_caps, Some(1), "capability blur");
     let s = uwc.state();
     assert!(s["monitors"][0]["layers"].as_array().unwrap().iter().any(|l| l["namespace"] == "bar"));
+    // One effect object per surface at a time, but another may follow.
+    fx.destroy();
+    let fx = mgr.get_background_effect(&bar.surface, &qh, ());
+    c.sync();
+    uwc.state();
+    // Using it after its surface is gone is an error, for that client only.
+    bar.surface.destroy();
+    fx.set_blur_region(None);
+    assert!(c.queue.roundtrip(&mut c.app).is_err(), "surface_destroyed");
+    let mut c = uwc.connect();
+    let mgr: ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1 =
+        c.globals.bind(&qh_of(&c), 1..=1, ()).unwrap();
+    let s = c.app.compositor.create_surface(&qh_of(&c), ());
+    let _one = mgr.get_background_effect(&s, &qh_of(&c), ());
+    c.sync();
+    let _two = mgr.get_background_effect(&s, &qh_of(&c), ());
+    assert!(c.queue.roundtrip(&mut c.app).is_err(), "background_effect_exists");
+    uwc.state();
+}
+
+fn qh_of(c: &Client) -> QueueHandle<App> {
+    c.queue.handle()
 }
 
 #[test]
