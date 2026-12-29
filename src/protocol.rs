@@ -122,6 +122,8 @@ pub enum Request {
     Vrr(String, Vrr),
     /// `hdr OUTPUT on|off`: an output in HDR mode.
     Hdr(String, bool),
+    /// `hdr-white OUTPUT CD`: how bright white is in it, in cd/m².
+    HdrWhite(String, f64),
     /// Per-tag canvas bounds and windows (ids for previews, rects, icons) plus each monitor's view
     /// per tag: everything an overview strip / minimap needs, in canvas px.
     Minimap,
@@ -199,6 +201,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("position OUTPUT X Y", "place an output next to the others (its top-left corner, logical px)"),
     ("mirror OUTPUT OTHER|off", "have an output show what another one shows, or be a monitor of its own again"),
     ("hdr OUTPUT on|off", "put an output in HDR mode, or take it out (real session only)"),
+    ("hdr-white OUTPUT LIGHT", "how bright white is on an output in HDR mode, in cd/m² (40-10000)"),
     ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
     ("shortcuts", "what programs in the background offer to do when a key is pressed (the action `global-shortcut`)"),
@@ -461,6 +464,13 @@ impl Request {
                 [name, "off"] => Request::Hdr(name.to_string(), false),
                 _ => return Err("hdr OUTPUT on|off".into()),
             },
+            "hdr-white" => match args[..] {
+                [name, light] => match light.parse() {
+                    Ok(light) if (40.0..=10000.0).contains(&light) => Request::HdrWhite(name.to_string(), light),
+                    _ => return Err("white is from 40 to 10000 cd/m²".into()),
+                },
+                _ => return Err("hdr-white OUTPUT LIGHT".into()),
+            },
             "vrr" => match (args.first(), args.get(1).and_then(|w| Vrr::parse(w)), args.len()) {
                 (Some(name), Some(vrr), 2) => Request::Vrr(name.to_string(), vrr),
                 _ => return Err("vrr OUTPUT off|on|fullscreen".into()),
@@ -580,6 +590,8 @@ pub struct Monitor {
     pub vrr_active: bool,
     /// The light it gives in HDR mode, in cd/m²: that of white and the most there is. Null when it is not in it.
     pub hdr: Option<Hdr>,
+    /// Whether `hdr OUTPUT on` can work.
+    pub hdr_capable: bool,
     /// The file of the ICC profile it is shown with.
     pub icc: Option<String>,
     /// Its frames do not wait for its refresh now: a fullscreen window is on it that `tearing` lets do so.
@@ -794,6 +806,10 @@ mod tests {
         assert_eq!(Request::parse("swipe-end 0"), Ok(Request::SwipeEnd(false)));
         assert_eq!(Request::parse("pinch-begin 2"), Ok(Request::PinchBegin(2)));
         assert_eq!(Request::parse("hdr DP-1 on"), Ok(Request::Hdr("DP-1".into(), true)));
+        assert_eq!(Request::parse("hdr-white DP-1 250"), Ok(Request::HdrWhite("DP-1".into(), 250.0)));
+        for bad in ["hdr-white DP-1", "hdr-white DP-1 NaN", "hdr-white DP-1 5", "hdr-white DP-1 250 1"] {
+            assert!(Request::parse(bad).is_err(), "{bad}");
+        }
         assert!(Request::parse("hdr DP-1").is_err() && Request::parse("hdr DP-1 maybe").is_err());
         assert_eq!(Request::parse("pinch-update 0 0 1.5"), Ok(Request::PinchUpdate(0.0, 0.0, 1.5)));
         assert_eq!(Request::parse("pinch-end true"), Ok(Request::PinchEnd(true)));

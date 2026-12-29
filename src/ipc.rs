@@ -379,6 +379,7 @@ impl Uwc {
                     vrr: self.vrr_of(&m.output.name()).word(),
                     vrr_active: m.vrr,
                     hdr: m.hdr.on.map(|l| P::Hdr { white: l.white, peak: l.peak }),
+                    hdr_capable: self.hdr_capable(&m.output.name()),
                     icc: m.icc.file().filter(|_| m.hdr.on.is_none()).map(str::to_string),
                     tearing: m.tearing,
                     direct: m.direct.now,
@@ -542,6 +543,7 @@ impl Uwc {
             R::Position(name, x, y) => self.output_set(&name, None, None, Some((x, y)), None)?,
             R::Mirror(name, of) => self.set_mirror(&name, of.as_deref())?,
             R::Hdr(name, on) => self.set_hdr(&name, on)?,
+            R::HdrWhite(name, light) => self.set_hdr_white(&name, light)?,
             R::Vrr(name, vrr) => self.output_set(&name, None, None, None, Some(vrr))?,
             R::Subscribe => {
                 if let Some(c) = self.ipc.conns.iter_mut().find(|c| c.id == id) {

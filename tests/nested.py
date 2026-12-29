@@ -1268,6 +1268,10 @@ def colors():
     want = [sdr(*[fit(page, 1)] * 3)[0], sdr(*[fit(sun, 1)] * 3)[0], ROOT[0]]
     got = [shown.getpixel(at)[0] for at in [(200, 150), (550, 150), (550, 450)]]
     check(f"a picture of it is an ordinary one, {want}", all(abs(a - b) <= 2 for a, b in zip(got, want)) or got)
+    # A brighter desktop, at once, where nothing moves too; what says how bright it is stays so.
+    cmd("hdr-white winit 400")
+    is_about("another white: the window", 1000, 450, hdr(1, 0, 0, 400))
+    is_about("and the background", 1200, 650, hdr(*[(32 / 255) ** 2.2] * 3, 400))
     cmd("hdr winit off")
     is_about("and an ordinary monitor again", 200, 150, sdr(*[fit(page, 1)] * 3))
 

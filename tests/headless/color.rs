@@ -370,6 +370,16 @@ fn a_monitor_in_hdr_mode() {
     // That one does not say it can, unless you do.
     assert!(uwc.cmd("hdr HEADLESS-2 on")["error"].as_str().unwrap().contains("hdr-peak"));
     assert!(uwc.cmd("hdr HEADLESS-9 on")["error"].is_string());
+    let can = |uwc: &mut Uwc, i: usize| uwc.state()["monitors"][i]["hdr_capable"].clone();
+    assert_eq!((can(&mut uwc, 0), can(&mut uwc, 1)), (true.into(), false.into()));
+
+    // Another white while it is on.
+    uwc.ok("hdr-white HEADLESS-1 300");
+    hdr(&mut uwc, serde_json::json!({"white": 300.0, "peak": 812.0}));
+    assert!(said(&mut c).contains(&"output changed".into()));
+    uwc.ok("hdr-white HEADLESS-1 900");
+    hdr(&mut uwc, serde_json::json!({"white": 900.0, "peak": 900.0}));
+    assert!(uwc.cmd("hdr-white HEADLESS-9 200")["error"].is_string());
     uwc.ok("hdr HEADLESS-1 off");
     hdr(&mut uwc, Value::Null);
     let config = "monitor \"HEADLESS-1\" { hdr true }\nmonitor \"HEADLESS-2\" { hdr; hdr-peak 600 }";

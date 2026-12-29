@@ -234,8 +234,11 @@ impl Uwc {
             }
             let want = asked.as_ref().ok().copied().flatten();
             let was = self.monitors[m].hdr.on;
+            // Another white is drawn otherwise, but the monitor is told the same: do not disturb it.
+            let told = |l: Option<Light>| l.map(|l| l.metadata());
             // None: not now (a frame is on its way, another session has the screen).
-            let Some(done) = (if want == was { Some(Ok(())) } else { self.backend.set_hdr(&name, want) }) else {
+            let Some(done) = (if told(want) == told(was) { Some(Ok(())) } else { self.backend.set_hdr(&name, want) })
+            else {
                 continue;
             };
             if let Err(e) = asked.as_ref().map(|_| ()).and(done.as_ref()) {
@@ -247,6 +250,10 @@ impl Uwc {
                 mode.on = want;
             }
             if mode.on != was {
+                if told(mode.on) == told(was) {
+                    self.damage();
+                    continue;
+                }
                 match mode.on {
                     Some(l) => tracing::info!("{name}: HDR, white {:.0} cd/m², at most {:.0}", l.white, l.peak),
                     None => tracing::info!("{name}: no HDR any more"),
@@ -270,6 +277,21 @@ impl Uwc {
         }
         self.damage();
         Ok(())
+    }
+
+    /// IPC `hdr-white`: until the next config reload too. Without HDR it is for when that is on.
+    pub fn set_hdr_white(&mut self, name: &str, light: f64) -> Result<(), String> {
+        if !self.monitors.iter().any(|m| m.output.name() == name) {
+            return Err(format!("no output `{name}`"));
+        }
+        self.config.monitor_mut(name).hdr_white = Some(light);
+        self.damage();
+        Ok(())
+    }
+
+    pub fn hdr_capable(&self, name: &str) -> bool {
+        let peak = self.config.monitors.iter().any(|c| c.name == name && c.hdr_peak.is_some());
+        self.backend.hdr(name).is_ok_and(|can| can.pq || peak)
     }
 
     /// The action `toggle-hdr`: on the monitor the pointer is on.
