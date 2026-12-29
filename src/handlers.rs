@@ -386,6 +386,7 @@ impl XdgShellHandler for Uwc {
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         surface.with_pending_state(|s| s.geometry = positioner.get_geometry());
+        self.menu_opened(surface.wl_surface());
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
 

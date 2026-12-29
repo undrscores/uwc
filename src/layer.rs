@@ -21,7 +21,7 @@ use smithay::{
         utils::with_renderer_surface_state,
     },
     delegate_layer_shell,
-    desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager, WindowSurfaceType},
+    desktop::{layer_map_for_output, LayerSurface, PopupKind, WindowSurfaceType},
     output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     utils::{Logical, Physical, Point, Rectangle, Scale, SERIAL_COUNTER},
@@ -296,23 +296,8 @@ impl Uwc {
                 }
                 let loc = geo.loc.to_f64().to_physical(scale).to_i32_round();
                 let fade = l.user_data().get::<Drawn>().map_or(1.0, |d| d.fade.get());
-                for (popup, offset) in PopupManager::popups_for_surface(l.wl_surface()) {
-                    let at = geo.loc + offset - popup.geometry().loc;
-                    out.extend(
-                        render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                            renderer,
-                            popup.wl_surface(),
-                            at.to_f64().to_physical(scale).to_i32_round(),
-                            Scale::from(scale),
-                            1.0,
-                            Kind::Unspecified,
-                        )
-                        .into_iter()
-                        .map(UwcElement::Layer),
-                    );
-                    let at = at.to_f64().to_physical(scale);
-                    out.extend(self.surface_blur(shaders.as_ref(), popup.wl_surface(), at, scale, &deco, 1.0));
-                }
+                let o = crate::menus::Owner { at: loc, scale, zoom: 1.0, inset: (0, 0).into(), alpha: 1.0, fade: 1.0 };
+                out.extend(self.menu_elements(renderer, shaders.as_ref(), l.wl_surface(), o, &deco));
                 // (Before its first buffer there is nothing to decorate.)
                 let drawn = l.user_data().get::<Drawn>().filter(|_| with_buffer(l.wl_surface()));
                 if let (Some(s), Some(drawn), true) = (&shaders, drawn, decorated(&deco)) {
@@ -414,7 +399,7 @@ impl Uwc {
     }
 
     /// How a layer surface is decorated: not, unless a rule says so.
-    fn deco_for_layer(&self, l: &LayerSurface) -> Deco {
+    pub fn deco_for_layer(&self, l: &LayerSurface) -> Deco {
         let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.ipc_rules).collect();
         crate::rules::resolve_layer(&self.config.deco, &rules, l.namespace(), layer_name(l.layer()), &self.config.vars)
     }

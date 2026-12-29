@@ -573,6 +573,17 @@ def glass():
     # The menu and the window each let half of the light through; the menu is there once, not twice.
     im, light = shot(), lambda im, y: sum(im.getpixel((599 - x, y))[0] for x in (24, 25, 26)) / 3
     check("and is drawn once", 0.4 < light(im, 150) / light(im, 210) < 0.6)
+    # What uwc makes of menus: see-through ones, all of them blurred, round corners.
+    rule = lambda look: cmd('rule { match title="glass"; ' + look + " }")
+    cmd("set requested-blur-radius 0")
+    rule("menu-opacity 0; menu-blur-radius 12")
+    check("menu-blur-radius and menu-opacity", lambda: (smooth(*ys), light(im := shot(), 150) / light(im, 210) > 0.8), ("|s||||", True))
+    rule("menu-opacity 1; menu-blur-radius 0; menu-corner-radius 40")
+    # The menu's corner, its top edge, and the window beside it.
+    seen = lambda: [im.getpixel(p)[0] for im in [shot()] for p in ((553, 103), (584, 103), (553, 230))]
+    check("menu-corner-radius", lambda: (c := seen()) and c[0] == c[2] and c[1] < 0.6 * c[2])
+    rule("menu-corner-radius 0")
+    cmd("set requested-blur-radius 12")
     cmd(f"zoom 0.5 {600} {250}"); settled()
     check("at zoom 0.5", lambda: smooth(170, 180, 220, 230, 245, 255, 320, 330), "|ss||ss|")
 

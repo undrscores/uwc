@@ -53,6 +53,10 @@ options {
     // Windows, menus and bars can ask for blur behind parts of themselves (over ext-background-effect; a terminal
     // with its own background blur setting, a bar's islands). This is how far that reaches; 0 = they do not get it.
     requested-blur-radius 12
+    // The menus and tooltips of windows and bars, on their own; in a rule, those of what it matches.
+    menu-opacity 1              // 0-1, on top of the window's own opacity
+    menu-blur-radius 0          // blur behind all of a menu, 0 = only where it asks for it
+    menu-corner-radius 0        // of that blur, and of menus that come without a shadow (one with a shadow has drawn its own corners)
     blur-brightness 1           // what the blur does to the light behind: brightness multiplier (0-2)
     blur-saturation 1           // saturation multiplier (0-2)
     blur-noise 0                // speckle added to the blurred backdrop, 0-1; 0 = none
