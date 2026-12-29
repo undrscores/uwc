@@ -9,7 +9,7 @@ use smithay::{
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::calloop::LoopHandle,
-    utils::Transform,
+    utils::{Physical, Size, Transform},
 };
 
 use super::Backend;
@@ -19,6 +19,22 @@ pub struct WinitData {
     pub backend: WinitGraphicsBackend<GlesRenderer>,
     output: Output,
     tracker: OutputDamageTracker,
+    /// What the tracker was made for: the output's size, scale and how it is turned.
+    tracked: (Size<i32, Physical>, f64, Transform),
+}
+
+/// GL has a window upside down, on top of how the output is turned.
+fn upside_down(turn: Transform) -> Transform {
+    match turn {
+        Transform::Normal => Transform::Flipped180,
+        Transform::_90 => Transform::Flipped90,
+        Transform::_180 => Transform::Flipped,
+        Transform::_270 => Transform::Flipped270,
+        Transform::Flipped => Transform::_180,
+        Transform::Flipped90 => Transform::_90,
+        Transform::Flipped180 => Transform::Normal,
+        Transform::Flipped270 => Transform::_270,
+    }
 }
 
 pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Result<()> {
@@ -35,7 +51,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Resul
         },
     );
     output.create_global::<Uwc>(&state.display_handle);
-    output.change_current_state(Some(mode), Some(Transform::Flipped180), None, Some((0, 0).into()));
+    output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
     output.set_preferred(mode);
     state.add_monitor(output.clone());
     backend.window().set_cursor_visible(false);
@@ -44,8 +60,9 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Resul
     let formats = backend.renderer().dmabuf_formats();
     state.buffers.dmabuf_global = Some(state.buffers.dmabuf.create_global::<Uwc>(&state.display_handle, formats));
 
-    let tracker = OutputDamageTracker::from_output(&output);
-    state.backend = Backend::Winit(Box::new(WinitData { backend, output, tracker }));
+    let tracked = (size, 1.0, Transform::Normal);
+    let tracker = OutputDamageTracker::new(size, 1.0, upside_down(Transform::Normal));
+    state.backend = Backend::Winit(Box::new(WinitData { backend, output, tracker, tracked }));
 
     handle
         .insert_source(winit, move |event, _, state| match event {
@@ -88,6 +105,12 @@ impl Uwc {
         }
         let Backend::Winit(mut w) = std::mem::take(&mut self.backend) else { unreachable!() };
         if std::mem::take(&mut self.redraw) {
+            let size = w.output.current_mode().map_or(w.tracked.0, |m| m.size);
+            let now = (size, w.output.current_scale().fractional_scale(), w.output.current_transform());
+            if w.tracked != now {
+                w.tracked = now;
+                w.tracker = OutputDamageTracker::new(now.0, now.1, upside_down(now.2));
+            }
             w.show_on_window();
             let age = w.backend.buffer_age().unwrap_or(0);
             let damage = match w.backend.bind() {
@@ -112,7 +135,8 @@ impl Uwc {
                 }
             };
             w.show_on_window();
-            if let Err(e) = w.backend.submit(damage.as_deref()) {
+            // (What was drawn is told in px of the picture, so not where that is turned.)
+            if let Err(e) = w.backend.submit(damage.as_deref().filter(|_| w.tracked.2 == Transform::Normal)) {
                 tracing::error!("submit: {e}");
             }
             super::frame_done(self, &w.output);

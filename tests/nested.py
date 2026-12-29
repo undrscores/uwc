@@ -3,7 +3,7 @@
 
 Runs uwc's winit backend inside Xvfb with Mesa's software renderer, opens windows and layer surfaces with
 examples/paint, moves the X pointer with xdotool (winit delivers it as real input) and reads what was drawn
-from screenshots. Covers what tests/headless.rs cannot: drawing, zoom, pinned windows, fullscreen stacking,
+from screenshots. Covers what tests/headless/ cannot: drawing, zoom, pinned windows, fullscreen stacking,
 and pointer hit-testing (sloppy focus shows what is under the pointer).
 
     cargo build --examples --bins
@@ -15,7 +15,7 @@ Each section is a function with its own Xvfb, uwc and temp dirs, so sections nei
 each other. Never sleep for something to happen: `check` with a function polls until it holds, `wait` does the
 same for a precondition. `settle` is for the opposite, giving something that must NOT happen the time to.
 
-Needs: Xvfb, xdotool, python3-pil. Run from the repo root.
+Needs: Xvfb, xdotool, python3-pil, and Xwayland for the section `x11` (skipped without). Run from the repo root.
 """
 import atexit, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +23,7 @@ from PIL import Image
 
 TIMEOUT = float(os.environ.get("UWC_TEST_TIMEOUT", 15))   # for one condition; only a failure ever waits this long
 SECTION_TIMEOUT = 180   # for a whole section
+SCRIPT = __file__   # real.py has sections of its own
 ROOT, BAR = (32, 32, 32), (0x24, 0x28, 0x3b)
 PAINT, XPAINT, CAPTURE = (f"./target/debug/examples/{e}" for e in ["paint", "xpaint", "capture"])
 
@@ -111,7 +112,10 @@ def start(config=""):
         sys.exit("FAIL uwc did not start")
     wenv = dict(env, WAYLAND_DISPLAY=os.path.basename(sock[0])[len("uwc-"):-len(".sock")])
     ipc = socket.socket(socket.AF_UNIX)
-    ipc.connect(sock[0])
+
+    def connected():   # the socket is there a moment before it listens
+        return ipc.connect_ex(sock[0]) == 0
+    need("uwc to listen", connected)
     ipc_file = ipc.makefile()
     need("the first frame", lambda: px(640, 400) != (0, 0, 0))
 
@@ -236,7 +240,8 @@ def basics():
     move(900, 250)
     check("over the bar: focus stays", move(600, 10), {"window": B})
     cmd(f"fullscreen {A}"); settled()
-    check("fullscreen A covers the bar", at(5, 10), "red")
+    # (paint keeps its own size, so it is in the middle of the screen.)
+    check("fullscreen A covers the bar", lambda: (color(px(5, 10)), color(px(640, 400))), ("black", "red"))
     check("fullscreen-bg behind it", at(1000, 600), "black")
     check("hover fullscreen A", move(100, 100), {"window": A})
     check("pinned B hidden under fullscreen takes no pointer", move(900, 250), {"window": A})
@@ -842,6 +847,19 @@ def x11():
     cmd(f"close {X}")
     check("it closes", lambda: find("Renamed"), None)
 
+    # Xwayland falls over: its windows are gone, programs started after that work again.
+    spawn([XPAINT, "Z", "300", "200", "d03030", "0"], env=dict(wenv, DISPLAY=display))
+    win("Z")
+    servers = lambda: [int(p) for p in subprocess.run(["pgrep", "-P", str(uwc_proc.pid), "Xwayland"], text=True,
+                                                      capture_output=True).stdout.split()]
+    first = servers()
+    os.kill(first[0], signal.SIGKILL)
+    check("the windows of an X server that died are gone", lambda: find("Z"), None)
+    need("a new X server", lambda: servers() and servers() != first)
+    check("it has the same display", lambda: cmd("state")["x11_display"], display)
+    spawn([XPAINT, "V", "300", "200", "30d030"], env=dict(wenv, DISPLAY=display))
+    check("and X11 programs work again", lambda: find("V") is not None, True)
+
 
 def ime():
     """An input method's list of candidates is drawn over the windows, under the one that is typed into."""
@@ -894,20 +912,20 @@ def cover():
     A = paint("A", 400, 300, "d03030")
     bare = cover_kind(5, 200)[0]
     cmd(f"fullscreen {A}"); settled()
-    check("fullscreen covers the bar", lambda: cover_kind(300, 200), ("red", "red", "black"))
+    check("fullscreen covers the bar", lambda: cover_kind(460, 300), ("black", "red", "black"))
     B = paint("B", 300, 200, "3050d0")
-    cmd(f"panto 5000 5000"); cmd(f"move {B} 5500 5400"); settled()
+    cmd("panto 5000 5000"); cmd(f"move {B} 5500 5400"); settled()
     check("a new window is over it, and the bar is back", lambda: cover_kind(600, 450), (bare, "blue", "black"))
     check("its place takes the pointer", move(600, 450), {"window": B})
-    check("and next to it the fullscreen one does", move(300, 200), {"window": A})
+    check("and next to it the fullscreen one does", move(460, 300), {"window": A})
     xdo("click", 1)
-    check("a click on it brings it back over everything", lambda: cover_kind(600, 450), ("red", "black", "black"))
+    check("a click on it brings it back over everything", lambda: cover_kind(600, 450), ("black", "red", "black"))
     cmd(f"focus {B}"); settled()
     check("focus from the keyboard does the opposite", lambda: cover_kind(600, 450), (bare, "blue", "black"))
     cmd('rule { match title="C"; open { focus false; position 5100 5400 } }')
     cmd(f"focus {A}")
     C = paint("C", 300, 200, "30a030"); settled()
-    check("a window that does not take the keyboard opens under it", lambda: cover_kind(200, 500), ("red", "black", "black"))
+    check("a window that does not take the keyboard opens under it", lambda: cover_kind(200, 500), ("black", "black", "black"))
     cmd(f"close {A}")
     need("A gone", lambda: all(w["id"] != A for w in cmd("state")["windows"])); settled()
     check("and is there when that is gone", lambda: px(200, 500), (0x30, 0xa0, 0x30))
@@ -1093,7 +1111,7 @@ SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, n
 
 def run_section(name):
     t = time.monotonic()
-    p = subprocess.Popen([sys.executable, __file__, "--section", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    p = subprocess.Popen([sys.executable, SCRIPT, "--section", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True)
     try:
         out, _ = p.communicate(timeout=SECTION_TIMEOUT)

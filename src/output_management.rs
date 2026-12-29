@@ -5,17 +5,19 @@
 //! does, so the same machinery runs. Only a real session has modes to change; turning the last output off
 //! is refused. Where monitors end up is monitors.rs's say: overlapping ones are pushed apart.
 
-use smithay::reexports::wayland_protocols_wlr::output_management::v1::server::{
-    zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
-    zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
-    zwlr_output_head_v1::{self, AdaptiveSyncState, ZwlrOutputHeadV1},
-    zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
-    zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
-};
 use smithay::{
     output::{Mode, Output},
-    reexports::wayland_server::{
-        protocol::wl_output, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+    reexports::{
+        wayland_protocols_wlr::output_management::v1::server::{
+            zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
+            zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
+            zwlr_output_head_v1::{self, AdaptiveSyncState, ZwlrOutputHeadV1},
+            zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
+            zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
+        },
+        wayland_server::{
+            protocol::wl_output, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+        },
     },
     utils::Transform,
 };
@@ -34,6 +36,10 @@ pub struct Outputs {
 }
 
 const MANAGER_VERSION: u32 = 4;
+
+pub fn create_global(dh: &DisplayHandle) {
+    dh.create_global::<Uwc, ZwlrOutputManagerV1, ()>(MANAGER_VERSION, ());
+}
 
 /// What one head of a pending configuration says.
 #[derive(Debug, Clone)]
@@ -118,7 +124,7 @@ impl OutputManagement {
             (&m.output, info(&m.output, Some((at.x, at.y))))
         });
         let outputs: Vec<(&Output, HeadInfo)> = on.chain(state.away.off.iter().map(|o| (o, info(o, None)))).collect();
-        self.managers.retain(|m| m.is_alive());
+        self.managers.retain(Resource::is_alive);
         self.heads.retain(|h| {
             // The same output with other modes is another display: a new head.
             let still = outputs.iter().any(|(o, _)| {
@@ -177,7 +183,7 @@ fn new_head(dh: &DisplayHandle, manager: &ZwlrOutputManagerV1, output: &Output) 
     head.physical_size(p.size.w, p.size.h);
     if version >= 2 {
         head.make(p.make.clone());
-        head.model(p.model.clone());
+        head.model(p.model);
         head.serial_number(String::new());
     }
     let mut modes = Vec::new();
@@ -248,7 +254,7 @@ impl Uwc {
             }
         };
         let head = HeadConfig { monitor: name.to_string(), enabled: true, mode, transform: None, scale, position, vrr };
-        if self.output_management_apply(vec![head], true) {
+        if self.output_management_apply(&[head], true) {
             Ok(())
         } else {
             Err("this backend cannot change modes (only a real session can)".into())
@@ -259,10 +265,10 @@ impl Uwc {
     /// live monitor config (until the next reload, like IPC `set`), then the backend and the layout follow it as
     /// after a config reload. There are modes to set in a real session only, and a nested one cannot turn its
     /// only output off.
-    pub fn output_management_apply(&mut self, heads: Vec<HeadConfig>, apply: bool) -> bool {
+    pub fn output_management_apply(&mut self, heads: &[HeadConfig], apply: bool) -> bool {
         use crate::{backend::Backend, monitors::FAR};
         // Something has to stay on: an entry, or a monitor no entry speaks of.
-        let stays = |m: &crate::state::Monitor| !heads.iter().any(|h| h.monitor == m.output.name());
+        let stays = |m: &crate::monitors::Monitor| !heads.iter().any(|h| h.monitor == m.output.name());
         if heads.is_empty() || !(heads.iter().any(|h| h.enabled) || self.monitors.iter().any(stays)) {
             return false;
         }
@@ -270,7 +276,7 @@ impl Uwc {
             matches!(self.backend, Backend::Udev(_)),
             !matches!(self.backend, Backend::Udev(_) | Backend::Headless(_)),
         );
-        for h in &heads {
+        for h in heads {
             if nested && !h.enabled {
                 return false;
             }
@@ -299,7 +305,7 @@ impl Uwc {
         if !apply {
             return true;
         }
-        for h in &heads {
+        for h in heads {
             let i = self.config.monitors.iter().position(|c| c.name == h.monitor).unwrap_or_else(|| {
                 self.config.monitors.push(crate::config::MonitorConfig {
                     name: h.monitor.clone(),
@@ -321,7 +327,7 @@ impl Uwc {
             c.vrr = h.vrr.unwrap_or(c.vrr);
         }
         if nested {
-            for h in &heads {
+            for h in heads {
                 if let Some(o) = self.monitors.iter().map(|m| m.output.clone()).find(|o| o.name() == h.monitor) {
                     self.set_output_state(&o, h.scale, h.transform);
                 }
@@ -336,7 +342,7 @@ impl Uwc {
 }
 
 impl GlobalDispatch<ZwlrOutputManagerV1, (), Uwc> for Uwc {
-    fn can_view(client: smithay::reexports::wayland_server::Client, _: &()) -> bool {
+    fn can_view(client: Client, _: &()) -> bool {
         !crate::sandbox::is_sandboxed(&client)
     }
 
@@ -445,7 +451,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData, Uwc> for Uwc {
             }
             zwlr_output_configuration_v1::Request::Test => {
                 let heads = data.heads.lock().unwrap().clone();
-                if state.output_management_apply(heads, false) {
+                if state.output_management_apply(&heads, false) {
                     config.succeeded();
                 } else {
                     config.failed();
@@ -453,7 +459,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData, Uwc> for Uwc {
             }
             zwlr_output_configuration_v1::Request::Apply => {
                 let heads = data.heads.lock().unwrap().clone();
-                if state.output_management_apply(heads, true) {
+                if state.output_management_apply(&heads, true) {
                     config.succeeded();
                 } else {
                     config.failed();

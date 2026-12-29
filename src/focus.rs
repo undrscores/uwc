@@ -11,12 +11,12 @@ use smithay::{
         Seat,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{IsAlive, Serial},
+    utils::{IsAlive, Logical, Point, Rectangle, Serial},
     wayland::seat::WaylandFocus,
     xwayland::X11Surface,
 };
 
-use crate::state::Uwc;
+use crate::{client::Shell, config::Dir, state::Uwc};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeyTarget {
@@ -82,6 +82,181 @@ impl KeyboardTarget<Uwc> for KeyTarget {
         match &self.x11 {
             Some(x) => x.modifiers(seat, data, modifiers, serial),
             None => self.surface.modifiers(seat, data, modifiers, serial),
+        }
+    }
+}
+
+/// The one of `others` that is next to `r` on that side: the nearest and straightest within 45 degrees, else the
+/// nearest that `r` would run into going that way (a tall window beside a stack of small ones).
+pub fn neighbour(
+    r: Rectangle<f64, Logical>,
+    dir: Dir,
+    others: impl Iterator<Item = (u32, Rectangle<f64, Logical>)> + Clone,
+) -> Option<u32> {
+    let d = dir.vec();
+    let centre = |r: Rectangle<f64, Logical>| (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
+    let from = centre(r);
+    let to = |o: Rectangle<f64, Logical>| {
+        let c = centre(o);
+        let to = (c.0 - from.0, c.1 - from.1);
+        (to.0 * d.0 + to.1 * d.1, (to.0 * d.1 - to.1 * d.0).abs())
+    };
+    let nearest = |it: &mut dyn Iterator<Item = (u32, f64)>| it.min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| b.0);
+    let straight = others.clone().filter_map(|(id, o)| {
+        let (along, across) = to(o);
+        (along > 0.0 && across <= along).then_some((id, along + 2.0 * across))
+    });
+    let ahead = others.filter_map(|(id, o)| {
+        let level = if d.0 != 0.0 {
+            r.loc.y < o.loc.y + o.size.h && o.loc.y < r.loc.y + r.size.h
+        } else {
+            r.loc.x < o.loc.x + o.size.w && o.loc.x < r.loc.x + r.size.w
+        };
+        let (along, across) = to(o);
+        (level && along > 0.0).then_some((id, along + 0.01 * across))
+    });
+    nearest(&mut { straight }).or_else(|| nearest(&mut { ahead }))
+}
+
+impl Uwc {
+    /// Give a client keyboard focus and raise it.
+    pub fn focus_client(&mut self, id: Option<u32>) {
+        self.set_focus(id, true);
+    }
+
+    /// Give a client keyboard focus, optionally raising it (sloppy focus does not).
+    pub fn set_focus(&mut self, id: Option<u32>, raise: bool) {
+        if id.and_then(|id| self.client_index(id)).is_some_and(|i| self.clients[i].widget) {
+            return;
+        }
+        let changed = self.focus != id;
+        let old = self.focus;
+        if changed && self.config.per_window_layout {
+            // Each window keeps the layout it was typed in.
+            let (cur, _, count) = self.kb.layout.clone();
+            if let Some(o) = old {
+                self.kb.of_windows.insert(o, cur);
+            }
+            if let Some(n) = id {
+                let want = self.kb.of_windows.get(&n).copied().unwrap_or(0).min(count.saturating_sub(1));
+                if want != cur {
+                    self.set_layout(Some(want));
+                }
+            }
+        }
+        self.focus = id;
+        // The focus look crossfades between the old and the new window over `focus-ms`.
+        if changed && self.config.focus_ms > 0.0 {
+            for c in &mut self.clients {
+                if Some(c.id) == old || Some(c.id) == id {
+                    c.fx.focus_fade = 0.0;
+                    c.fx.focus_ms = self.config.focus_ms;
+                }
+            }
+        }
+        if let Some(i) = id.and_then(|id| self.client_index(id)).filter(|_| raise) {
+            let c = self.clients.remove(i);
+            self.clients.push(c);
+        }
+        if let Some(i) = id.and_then(|id| self.client_index(id)).filter(|_| changed) {
+            self.stamps.uses += 1;
+            self.clients[i].used = self.stamps.uses;
+        }
+        if changed && id.is_some() {
+            self.run_hook(crate::hooks::Hook::Focus, id.and_then(|id| self.client_index(id)));
+        }
+        // Being focused answers the attention request (xdg-activation) that flagged it.
+        if let Some(i) = id.and_then(|id| self.client_index(id)) {
+            self.clients[i].urgent = false;
+        }
+        for c in &self.clients {
+            match &c.shell {
+                Shell::Wayland(w) => {
+                    let Some(t) = w.toplevel() else { continue };
+                    t.with_pending_state(|s| {
+                        if Some(c.id) == id {
+                            s.states.set(wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated);
+                        } else {
+                            s.states.unset(wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated);
+                        }
+                    });
+                    if c.mapped {
+                        t.send_pending_configure();
+                    }
+                }
+                Shell::X11(s) => {
+                    let _ = s.set_activated(Some(c.id) == id);
+                }
+            }
+        }
+        // A layer surface holding the keyboard (a launcher) keeps it; the window focus is remembered.
+        self.update_keyboard_focus();
+        self.deco_commit.increment();
+        self.damage();
+    }
+
+    /// The window for the keyboard once `i` is not there any more: the terminal it took the place of, else its
+    /// neighbour in a row, else the topmost one.
+    pub fn focus_after(&mut self, i: usize) -> Option<u32> {
+        let id = self.clients[i].id;
+        let near = self.swallowed_back(i).or_else(|| self.row_neighbour(id));
+        near.or_else(|| self.topmost(Some(id)))
+    }
+
+    pub fn focus_and_reveal(&mut self, id: u32) {
+        self.focus_client(Some(id));
+        self.reveal(id);
+        if self.config.warp_cursor {
+            self.warp_cursor_into(id);
+        }
+    }
+
+    /// Put the pointer in the middle of a window, where that will be once the view has come to rest.
+    pub fn warp_cursor_into(&mut self, id: u32) {
+        let Some(c) = self.client_index(id).map(|i| &self.clients[i]) else { return };
+        let m = self.mon_of(c);
+        let half = (c.size().w as f64 / 2.0, c.size().h as f64 / 2.0);
+        let at: Point<f64, Logical> = match c.pin {
+            _ if c.fullscreen => half.into(),
+            Some(p) => (p.x + half.0 * c.scale, p.y + half.1 * c.scale).into(),
+            None => {
+                let to = (c.canvas.x + half.0 * c.scale, c.canvas.y + half.1 * c.scale);
+                self.target_viewport_of(m).canvas_to_screen(to).into()
+            }
+        };
+        self.cursor = crate::monitors::confine(&self.monitor_rects(), Some(m), at + self.origin_of(m));
+        self.cur = self.mon_at(self.cursor);
+        self.refresh_pointer();
+        self.damage();
+    }
+
+    pub fn focus_visible_cycle(&mut self, forward: bool) {
+        let ids: Vec<u32> = self.clients.iter().filter(|c| self.visible(c) && !c.widget).map(|c| c.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        // `clients` is in stacking order, top last; "next" walks down the stack.
+        let pos = self.focus.and_then(|f| ids.iter().position(|&i| i == f));
+        let n = ids.len();
+        let next = match (pos, forward) {
+            (Some(p), true) => ids[(p + n - 1) % n],
+            (Some(p), false) => ids[(p + 1) % n],
+            (None, _) => ids[n - 1],
+        };
+        self.focus_and_reveal(next);
+    }
+
+    pub fn focus_direction(&mut self, dir: Dir) {
+        let Some(cur) = self.focus.and_then(|id| self.client_index(id)) else {
+            return self.focus_visible_cycle(true);
+        };
+        if let Some(id) = self.monocle_step(self.clients[cur].id, dir) {
+            return self.focus_and_reveal(id);
+        }
+        let others =
+            self.clients.iter().enumerate().filter(|(i, c)| *i != cur && self.visible(c) && !c.widget && !c.fullscreen);
+        if let Some(id) = neighbour(self.clients[cur].rect(), dir, others.map(|(_, c)| (c.id, c.rect()))) {
+            self.focus_and_reveal(id);
         }
     }
 }

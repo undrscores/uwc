@@ -115,6 +115,6 @@ pub fn frame_done(state: &mut Uwc, output: &Output) {
         feedback,
         None,
         seq,
-        smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
     );
 }

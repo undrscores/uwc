@@ -177,12 +177,14 @@ impl Uwc {
                 },
             }));
         }
-        let syms: Vec<Keysym> = key.raw_syms().iter().map(|&s| crate::config::lower(s)).collect();
+        // What is on the key, and then what it is with the modifiers held: XF86Switch_VT_3 is on F3 only with
+        // Ctrl+Alt, KP_1 only with Num Lock.
+        let mut syms: Vec<Keysym> = key.raw_syms().iter().map(|&s| crate::config::lower(s)).collect();
+        syms.push(crate::config::lower(sym));
         let find = |binds: &[KeyBind]| {
-            binds
-                .iter()
-                .find(|b| !b.on_release && bind_runs(b, locked, inhibited) && b.mods == mods && syms.contains(&b.sym))
-                .map(|b| Take::Run(b.clone()))
+            let fits = |b: &&KeyBind| !b.on_release && bind_runs(b, locked, inhibited) && b.mods == mods;
+            let on = |s: &Keysym| binds.iter().filter(fits).find(|b| b.sym == *s);
+            syms.iter().find_map(on).map(|b| Take::Run(b.clone()))
         };
         // The switcher has every key too. Its own binds step; with only one, Shift turns it around.
         if self.switcher.is_some() && !locked {

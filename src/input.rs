@@ -19,12 +19,13 @@ use smithay::{
 };
 
 use crate::{
+    config::Gesture,
     config::{Action, ModKey, BTN_LEFT},
     drag::{Drag, DRAG_THRESHOLD},
     hooks::Switch,
     keys::mods_of,
     layer::Under,
-    state::{Gesture, Uwc},
+    state::Uwc,
     tablet::{Act, Part},
 };
 
@@ -54,12 +55,11 @@ impl Uwc {
                 self.pointer_moved_by(event.delta_x(), event.delta_y(), Event::time_msec(&event));
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let g = self.global_rect();
-                let p = event.position_transformed(g.size.to_i32_round()) + g.loc;
+                let p = self.absolute(&event.device().name(), false, |size| event.position_transformed(size));
                 self.pointer_moved_to(p, Event::time_msec(&event));
             }
             InputEvent::PointerButton { event } => {
-                self.pointer_button(event.button_code(), event.state(), Event::time_msec(&event))
+                self.pointer_button(event.button_code(), event.state(), Event::time_msec(&event));
             }
             InputEvent::PointerAxis { event } => {
                 let time = Event::time_msec(&event);
@@ -116,9 +116,9 @@ impl Uwc {
                     Act::Button(event.button(), event.button_state() == ButtonState::Pressed),
                 );
             }
-            InputEvent::TouchDown { event } => self.touch_input_down::<B>(event),
-            InputEvent::TouchMotion { event } => self.touch_input_motion::<B>(event),
-            InputEvent::TouchUp { event } => self.touch_input_up::<B>(event),
+            InputEvent::TouchDown { event } => self.touch_input_down::<B>(&event),
+            InputEvent::TouchMotion { event } => self.touch_input_motion::<B>(&event),
+            InputEvent::TouchUp { event } => self.touch_input_up::<B>(&event),
             InputEvent::TouchCancel { .. } => self.touch_cancel(),
             // Touchpad gestures. What a gesture does is bound in `gestures { }` (by default a
             // 3-finger swipe pans the view, a 4-finger swipe focuses a neighbour, a 2-finger pinch
@@ -126,16 +126,16 @@ impl Uwc {
             // 3/4-finger swipes as pinches on some trackpads (the Magic Trackpad does), so a pinch
             // whose finger count has swipe binds is treated as that swipe (Config::pinch_plan).
             InputEvent::GestureSwipeBegin { event } => {
-                self.gesture_swipe_begin(event.fingers(), Event::time_msec(&event))
+                self.gesture_swipe_begin(event.fingers(), Event::time_msec(&event));
             }
             InputEvent::GestureSwipeUpdate { event } => {
-                self.gesture_swipe_update(event.delta_x(), event.delta_y(), Event::time_msec(&event))
+                self.gesture_swipe_update(event.delta_x(), event.delta_y(), Event::time_msec(&event));
             }
             InputEvent::GestureSwipeEnd { event } => {
-                self.gesture_swipe_end(event.cancelled(), Event::time_msec(&event))
+                self.gesture_swipe_end(event.cancelled(), Event::time_msec(&event));
             }
             InputEvent::GesturePinchBegin { event } => {
-                self.gesture_pinch_begin(event.fingers(), Event::time_msec(&event))
+                self.gesture_pinch_begin(event.fingers(), Event::time_msec(&event));
             }
             InputEvent::GesturePinchUpdate { event } => self.gesture_pinch_update(
                 event.delta_x(),
@@ -145,7 +145,7 @@ impl Uwc {
                 Event::time_msec(&event),
             ),
             InputEvent::GesturePinchEnd { event } => {
-                self.gesture_pinch_end(event.cancelled(), Event::time_msec(&event))
+                self.gesture_pinch_end(event.cancelled(), Event::time_msec(&event));
             }
             InputEvent::GestureHoldBegin { event } => {
                 let (time, fingers) = (Event::time_msec(&event), event.fingers());
@@ -561,6 +561,23 @@ impl Uwc {
         }
     }
 
+    /// The window or view that is dragged stays where it is now. False if there is none.
+    pub fn end_drag(&mut self) -> bool {
+        let Some(drag) = self.drag.what.take() else { return false };
+        // A tile that was carried goes where it was dropped.
+        match drag {
+            Drag::Move { id, .. } => self.tile_drop(id),
+            Drag::Resize { id, .. } => self.end_resize(id),
+            Drag::Pan | Drag::TileResize { .. } => {}
+        }
+        // The alignment lines go with the drag.
+        if !std::mem::take(&mut self.drag.guides.list).is_empty() {
+            self.deco_commit.increment();
+            self.damage();
+        }
+        true
+    }
+
     /// A button was pressed or released: a mouse's, or the `pen` part that acts as `button`.
     pub fn press_from(&mut self, pen: Option<Part>, button: u32, state: ButtonState, time: u32) {
         self.not_a_tap();
@@ -657,18 +674,7 @@ impl Uwc {
                 }
                 _ => {}
             }
-        } else if let Some(drag) = self.drag.what.take() {
-            // A tile that was carried goes where it was dropped.
-            match drag {
-                Drag::Move { id, .. } => self.tile_drop(id),
-                Drag::Resize { id, .. } => self.end_resize(id),
-                Drag::Pan | Drag::TileResize { .. } => {}
-            }
-            // The alignment lines go with the drag.
-            if !std::mem::take(&mut self.drag.guides.list).is_empty() {
-                self.deco_commit.increment();
-                self.damage();
-            }
+        } else if self.end_drag() {
             // The press that started a bind drag never reached a client, so neither does its release.
             // A client-requested drag did get its press, so it gets the release as well.
             self.refresh_pointer();

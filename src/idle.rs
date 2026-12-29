@@ -5,7 +5,7 @@
 use smithay::{
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     wayland::{
-        idle_inhibit::IdleInhibitHandler,
+        idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
     },
 };
@@ -14,27 +14,21 @@ use crate::state::Uwc;
 
 pub struct Idle {
     /// ext-idle-notify-v1 (idle daemons); its timers are reset by real input.
-    notifier: smithay::wayland::idle_notify::IdleNotifierState<Uwc>,
+    notifier: IdleNotifierState<Uwc>,
     /// The surfaces with a live zwp-idle-inhibitor-v1 object (one each); one that is in view pauses the idle
     /// notifications.
     inhibitors: Vec<WlSurface>,
     /// The idle notifications are paused now.
     pub inhibited: bool,
-    #[allow(dead_code)] // held so the global stays alive
-    global: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
 }
 
 impl Idle {
     pub fn new(
         dh: &smithay::reexports::wayland_server::DisplayHandle,
-        handle: smithay::reexports::calloop::LoopHandle<'static, Uwc>,
+        handle: calloop::LoopHandle<'static, Uwc>,
     ) -> Idle {
-        Idle {
-            notifier: smithay::wayland::idle_notify::IdleNotifierState::new(dh, handle),
-            inhibitors: Vec::new(),
-            inhibited: false,
-            global: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Uwc>(dh),
-        }
+        IdleInhibitManagerState::new::<Uwc>(dh);
+        Idle { notifier: IdleNotifierState::new(dh, handle), inhibitors: Vec::new(), inhibited: false }
     }
 }
 
@@ -48,7 +42,7 @@ impl Uwc {
     /// Pause the idle notifications while something in view asks for that: a client's inhibitor, or a window with
     /// `inhibit-idle` (rules). Once per event-loop turn, because the view, the tags and the rules all decide it.
     pub fn idle_update(&mut self) {
-        self.idle.inhibitors.retain(|s| s.is_alive());
+        self.idle.inhibitors.retain(Resource::is_alive);
         let on = self.idle.inhibitors.iter().any(|s| self.surface_seen(s))
             || (self.may_inhibit_idle() && self.clients.iter().any(|c| self.seen(c) && self.deco_for(c).inhibit_idle));
         if on != self.idle.inhibited {
