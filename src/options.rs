@@ -209,6 +209,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "inactive-opacity" => inactive_opacity (0, 1),
     "inactive-dim" => inactive_dim (0, 1),
     "blur-radius" => blur_radius (0, 128),
+    "requested-blur-radius" => requested_blur_radius (0, 128),
     "blur-brightness" => blur_brightness (0, 2),
     "blur-saturation" => blur_saturation (0, 2),
     "blur-noise" => blur_noise (0, 1),

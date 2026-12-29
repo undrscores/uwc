@@ -5,6 +5,7 @@
 //!     cargo run --example paint -- --bar 32 30a0d0     # a layer-shell bar along the top edge
 //!     cargo run --example paint -- --glass 100        # a half-transparent black bar; it asks for blur behind
 //!                                                     # the regions it reads from stdin (see `glass`)
+//!     cargo run --example paint -- --glass 300 window # the same as a square window ("glass")
 //!     cargo run --example paint -- --stripes "title" 300 200   # 1 px stripes, re-rendered at the
 //!                                                     # fractional scale it is told (a HiDPI client)
 //!     cargo run --example paint -- --popup                 # a window with a grabbed popup (a menu);
@@ -57,7 +58,7 @@ fn main() {
         );
     }
     if a.get(1).map(String::as_str) == Some("--glass") {
-        return glass(a.get(2).and_then(|s| s.parse().ok()).unwrap_or(100));
+        return glass(a.get(2).and_then(|s| s.parse().ok()).unwrap_or(100), a.get(3).is_some());
     }
     if a.get(1).map(String::as_str) == Some("--popup") {
         return popup();
@@ -360,9 +361,11 @@ fn bar(height: u32, color: &str) {
 
 /// A half-transparent black bar along the top edge that does what it is told on stdin, a line at a time, with
 /// "ok" printed when the compositor has seen it: `region +0,0,800,40 -10,10,20,20` (rects to add and subtract)
-/// or `region` (none) for ext-background-effect's set_blur_region, and `commit`.
-fn glass(height: i32) {
+/// or `region` (none) for ext-background-effect's set_blur_region, and `commit`; as a window also `menu`: a popup of
+/// 100x100 at its top left with blur behind all of it.
+fn glass(height: i32, window: bool) {
     use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
+    use wayland_protocols::xdg::shell::client::xdg_positioner;
     use zwlr_layer_surface_v1::Anchor;
     let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
     let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
@@ -374,18 +377,27 @@ fn glass(height: i32) {
     let mut app = App { quit: false, layer_size: None, new_scale: None };
     let surface = compositor.create_surface(&qh, ());
     let effect = effects.get_background_effect(&surface, &qh, ());
-    let layer = shell.get_layer_surface(&surface, None, zwlr_layer_shell_v1::Layer::Top, "glass".into(), &qh, ());
-    layer.set_size(0, height as u32);
-    layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+    let xdg = window.then(|| wm.get_xdg_surface(&surface, &qh, ()));
+    if let Some(xdg) = &xdg {
+        xdg.get_toplevel(&qh, ()).set_title("glass".into());
+    } else {
+        let layer = shell.get_layer_surface(&surface, None, zwlr_layer_shell_v1::Layer::Top, "glass".into(), &qh, ());
+        layer.set_size(0, height as u32);
+        layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    }
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
-    let (w, h) = app.layer_size.take().map(|(w, h)| (w as i32, h as i32)).unwrap_or((800, height));
-    let mut f = tempfile_in_runtime();
-    f.write_all(&[0, 0, 0, 128].repeat((w * h) as usize)).unwrap();
-    let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
-    let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
-    surface.attach(Some(&buf), 0, 0);
-    surface.commit();
+    let (w, h) = app.layer_size.take().map(|(w, h)| (w as i32, h as i32)).unwrap_or((height, height));
+    let half_black = |surface: &wl_surface::WlSurface, w: i32, h: i32| {
+        let mut f = tempfile_in_runtime();
+        f.write_all(&[0, 0, 0, 128].repeat((w * h) as usize)).unwrap();
+        let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
+        let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+        surface.attach(Some(&buf), 0, 0);
+        surface.commit();
+    };
+    half_black(&surface, w, h);
     queue.roundtrip(&mut app).unwrap();
     for line in std::io::stdin().lines() {
         let line = line.unwrap();
@@ -406,6 +418,21 @@ fn glass(height: i32) {
                 region.destroy();
             }
             Some("commit") => surface.commit(),
+            Some("menu") => {
+                let pos = wm.create_positioner(&qh, ());
+                pos.set_size(100, 100);
+                pos.set_anchor_rect(0, 0, 1, 1);
+                pos.set_anchor(xdg_positioner::Anchor::TopLeft);
+                pos.set_gravity(xdg_positioner::Gravity::BottomRight);
+                let menu = compositor.create_surface(&qh, ());
+                wm.get_xdg_surface(&menu, &qh, ()).get_popup(xdg.as_ref(), &pos, &qh, ());
+                let all = compositor.create_region(&qh, ());
+                all.add(0, 0, 100, 100);
+                effects.get_background_effect(&menu, &qh, ()).set_blur_region(Some(&all));
+                menu.commit();
+                queue.roundtrip(&mut app).unwrap();
+                half_black(&menu, 100, 100);
+            }
             other => panic!("unknown: {other:?}"),
         }
         queue.roundtrip(&mut app).unwrap();

@@ -434,6 +434,8 @@ impl Uwc {
                     out.extend(
                         els.into_iter().map(|e| UwcElement::from(RescaleRenderElement::from_element(e, origin, z))),
                     );
+                    let at = origin.to_f64() + (at - origin).to_f64().upscale(z);
+                    out.extend(self.surface_blur(shaders, popup.wl_surface(), at, k, o, c.fx.alpha as f32));
                 }
             }
 
@@ -497,14 +499,9 @@ impl Uwc {
             }
             // The blurred backdrop sits under the content, border and backdrop colour, over the shadow;
             // `fill_blurs` makes it once the whole scene is known.
-            if o.blur_radius > 0.0 && c.fx.alpha > 0.0 && s.blur.is_some() {
-                out.push(UwcElement::from(crate::blur::BlurElement::new(
-                    &self.blur,
-                    s,
-                    c.id,
-                    content.to_i32_round(),
-                    crate::blur::BlurParams::from_deco(o, o.blur_radius * k, inner_radius, c.fx.alpha as f32),
-                )));
+            if let Some(b) = self.window_blur(c, o).filter(|_| c.fx.alpha > 0.0 && s.blur.is_some()) {
+                let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, c.fx.alpha as f32);
+                out.push(UwcElement::from(crate::blur::BlurElement::of_window(&self.blur, s, &b, content, k, p)));
             }
             if look.shadow_size > 0.0 && look.shadow_color[3] > 0.0 {
                 let spread = o.shadow_spread * k;
@@ -636,14 +633,9 @@ impl Uwc {
                 }));
             }
             // The blurred backdrop under the ghost's last frame, over the shadow (like a window's).
-            if o.blur_radius > 0.0 && g.alpha > 0.0 && s.blur.is_some() {
-                out.push(UwcElement::from(crate::blur::BlurElement::new(
-                    &self.blur,
-                    s,
-                    g.key,
-                    content.to_i32_round(),
-                    crate::blur::BlurParams::from_deco(o, o.blur_radius * k, inner_radius, g.alpha as f32),
-                )));
+            if let Some(b) = g.blur.as_ref().filter(|_| g.alpha > 0.0 && s.blur.is_some()) {
+                let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, g.alpha as f32);
+                out.push(UwcElement::from(crate::blur::BlurElement::of_window(&self.blur, s, b, content, k, p)));
             }
             if look.shadow_size > 0.0 && look.shadow_color[3] > 0.0 {
                 let spread = o.shadow_spread * k;

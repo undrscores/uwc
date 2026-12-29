@@ -110,8 +110,8 @@ pub struct Ghost {
     pub fade_ms: f64,
     /// Ids for the dim, backdrop, border and shadow shader elements.
     pub deco_ids: [Id; 4],
-    /// The closed window's id, kept as the key for its blur textures (blur.rs).
-    pub key: u32,
+    /// What was blurred behind it.
+    pub blur: Option<crate::blur::WindowBlur>,
 }
 
 impl Ghost {
@@ -2193,7 +2193,7 @@ mod tests {
             scale_fx,
             fade_ms: 160.0,
             deco_ids: std::array::from_fn(|_| Id::new()),
-            key: 0,
+            blur: None,
         }
     }
 

@@ -43,10 +43,11 @@ options {
     // terminal at opacity 0.8). The number is how far the blur reaches, in px of canvas (it scales with
     // zoom); 0 = none. Best set per window with a rule (match app-id="foot"; opacity 0.85; blur-radius 12).
     // The window's corner-radius clips it. Windows stacked on each other blur through each other, and a
-    // closing window's ghost is blurred too while it fades. Layer surfaces (bars) can ask for the same
-    // blur over ext-background-effect, with the global blur-radius. The result is cached while nothing
-    // behind changes.
+    // closing window's ghost is blurred too while it fades. The result is cached while nothing behind changes.
     blur-radius 0
+    // Windows, menus and bars can ask for blur behind parts of themselves (over ext-background-effect; a terminal
+    // with its own background blur setting, a bar's islands). This is how far that reaches; 0 = they do not get it.
+    requested-blur-radius 12
     blur-brightness 1           // what the blur does to the light behind: brightness multiplier (0-2)
     blur-saturation 1           // saturation multiplier (0-2)
     blur-noise 0                // speckle added to the blurred backdrop, 0-1; 0 = none
