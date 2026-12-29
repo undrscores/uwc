@@ -397,6 +397,7 @@ impl Uwc {
                     fullscreen: c.fullscreen,
                     windowed_fullscreen: c.windowed,
                     maximized: c.maximized.is_some(),
+                    above: c.above,
                     urgent: c.urgent,
                     // The client's own size (what `resize` sets); the footprint is that times `scale`.
                     rect: P::Rect {
@@ -669,6 +670,10 @@ impl Uwc {
                     return Err("a fullscreen window cannot be pinned".into());
                 }
                 self.set_pinned(w, on);
+            }
+            R::Above(w, on) => {
+                window(self, w)?;
+                self.set_above(w, on);
             }
             R::Minimize(w, on) => {
                 window(self, w)?;

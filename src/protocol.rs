@@ -81,6 +81,7 @@ pub enum Request {
     Move(u32, f64, f64),
     Resize(u32, i32, i32),
     Pin(u32, bool),
+    Above(u32, bool),
     Minimize(u32, bool),
     Fullscreen(u32, bool),
     WindowedFullscreen(u32),
@@ -161,6 +162,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("focus ID | close ID", "go to a window (its tag, its place on the canvas) and focus it / ask it to close"),
     ("move ID X Y | resize ID W H", "canvas px"),
     ("pin ID | unpin ID", "keep a window on screen while the view moves"),
+    ("above ID | unabove ID", "keep a window over the others, whichever is used"),
     ("minimize ID | restore ID", "hide a window / bring it back where you are"),
     ("fullscreen ID | unfullscreen ID", ""),
     ("windowed-fullscreen ID", "the program thinks it is fullscreen, its window stays as it is (unfullscreen ends it)"),
@@ -332,6 +334,7 @@ impl Request {
                 Request::Resize(id(0)?, w as i32, h as i32)
             }
             "pin" | "unpin" => Request::Pin(id(0)?, cmd == "pin"),
+            "above" | "unabove" => Request::Above(id(0)?, cmd == "above"),
             "minimize" | "restore" => Request::Minimize(id(0)?, cmd == "minimize"),
             "urgent" | "not-urgent" => Request::Urgent(id(0)?, cmd == "urgent"),
             "maximize" | "unmaximize" => Request::Maximize(id(0)?, cmd == "maximize"),
@@ -541,6 +544,8 @@ pub struct Window {
     /// It thinks it is, but its window is as it was.
     pub windowed_fullscreen: bool,
     pub maximized: bool,
+    /// Kept over the other windows.
+    pub above: bool,
     pub urgent: bool,
     /// Canvas px (where a pinned window's screen spot is over the canvas now).
     #[serde(flatten)]
@@ -762,6 +767,7 @@ mod tests {
             "move",
             "resize",
             "pin",
+            "above",
             "unpin",
             "minimize",
             "restore",

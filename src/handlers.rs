@@ -213,7 +213,7 @@ impl Uwc {
         if !self.clients[i].ever_mapped {
             self.clients[i].ever_mapped = true;
             let open = self.clients[i].open.clone();
-            self.clients[i].floating = open.float;
+            (self.clients[i].floating, self.clients[i].above) = (open.float, open.above);
             let size = self.clients[i].size();
             let vp = self.viewport();
             // A dialog (xdg parent, X11 transient-for) opens over its parent, on its tags, pinned

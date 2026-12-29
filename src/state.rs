@@ -173,6 +173,8 @@ pub struct Client {
     pub fullscreen: bool,
     /// It thinks it is fullscreen, in its window (windowed.rs).
     pub windowed: bool,
+    /// Kept above the other windows.
+    pub above: bool,
     /// Which monitor a fullscreen window covers (its own screen).
     pub fs_mon: usize,
     /// The size to go back to when leaving fullscreen.
@@ -276,6 +278,7 @@ impl Client {
             pin_mon: 0,
             fullscreen: false,
             windowed: false,
+            above: false,
             fs_mon: 0,
             prev_size: None,
             minimized: 0,
@@ -1022,19 +1025,36 @@ impl Uwc {
     /// The visible windows of one pass on monitor `m`, topmost first.
     pub fn in_pass(&self, m: usize, pass: Pass) -> impl Iterator<Item = &Client> {
         let cover = self.cover_of(m);
-        self.clients
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(move |(i, c)| {
-                let its = match cover {
-                    _ if c.fullscreen => Pass::Fullscreen,
-                    Some(f) if *i > f => Pass::Over,
-                    _ => Pass::Canvas,
-                };
-                its == pass && self.visible_on(m, c)
-            })
-            .map(|(_, c)| c)
+        let its = move |i: usize, c: &Client| match cover {
+            _ if c.fullscreen => Pass::Fullscreen,
+            Some(f) if i > f => Pass::Over,
+            _ => Pass::Canvas,
+        };
+        // The ones kept above come first.
+        let kept = self.clients.iter().any(|c| c.above);
+        let rounds: &[bool] = if kept { &[true, false] } else { &[false] };
+        rounds.iter().flat_map(move |&above| {
+            let here = move |(i, c): &(usize, &Client)| {
+                its(*i, c) == pass && self.visible_on(m, c) && (!kept || self.is_above(*i) == above)
+            };
+            self.clients.iter().enumerate().rev().filter(here).map(|(_, c)| c)
+        })
+    }
+
+    /// Kept above the other windows, or a dialog of one that is.
+    fn is_above(&self, i: usize) -> bool {
+        // (Parents that go round in a circle are a client's joke; no real chain is this long.)
+        let mut chain = std::iter::successors(Some(i), |&i| self.parent_of(i)).take(8);
+        chain.any(|i| self.clients[i].above)
+    }
+
+    pub fn set_above(&mut self, id: u32, on: bool) {
+        let Some(i) = self.client_index(id) else { return };
+        if self.clients[i].above != on {
+            self.clients[i].above = on;
+            self.refresh_pointer();
+            self.damage();
+        }
     }
 
     /// A window that does not get the keyboard does not come before the fullscreen one either.
@@ -2221,6 +2241,12 @@ impl Uwc {
                     self.set_pinned(id, on);
                 }
             }
+            Action::ToggleAbove => {
+                if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
+                    let (id, on) = (self.clients[i].id, !self.clients[i].above);
+                    self.set_above(id, on);
+                }
+            }
             Action::MinimizeWindow => {
                 if let Some(id) = self.focus {
                     self.set_minimized(id, true);
@@ -2265,6 +2291,7 @@ impl Uwc {
             pinned: c.pin.is_some(),
             fullscreen: c.fullscreen,
             maximized: c.maximized.is_some(),
+            above: c.above,
             urgent: c.urgent,
         }
     }
