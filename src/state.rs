@@ -574,6 +574,8 @@ pub struct Uwc {
     pub cursor_presence: crate::cursor::Presence,
     /// The window switcher, while it is up.
     pub switcher: Option<crate::switcher::Switcher>,
+    /// The app-id `toggle-app` last started a program for.
+    pub app_started: Option<(String, std::time::Instant)>,
     /// How often a window got the keyboard.
     pub uses: u64,
     pub drag: Option<Drag>,
@@ -769,6 +771,7 @@ impl Uwc {
             cursor_presence: Default::default(),
             switcher: None,
             uses: 0,
+            app_started: None,
             seat_state,
             seat,
             display_handle: dh.clone(),
@@ -1530,7 +1533,7 @@ impl Uwc {
     }
 
     /// Put the pointer in the middle of a window, where that will be once the view has come to rest.
-    fn warp_cursor_into(&mut self, id: u32) {
+    pub fn warp_cursor_into(&mut self, id: u32) {
         let Some(c) = self.client_index(id).map(|i| &self.clients[i]) else { return };
         let m = self.mon_of(c);
         let half = (c.size().w as f64 / 2.0, c.size().h as f64 / 2.0);
@@ -1789,15 +1792,8 @@ impl Uwc {
     }
 
     pub fn send_to_tag(&mut self, tag: usize) {
-        if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
-            self.clients[i].tags = 1 << tag;
-            let keep = self.visible(&self.clients[i]);
-            if !keep {
-                let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
-                self.focus_client(top);
-            }
-            self.retile_all();
-            self.damage();
+        if let Some(id) = self.focus {
+            self.send_window(id, tag);
         }
     }
 
@@ -2071,6 +2067,7 @@ impl Uwc {
                 self.damage();
             }
             Action::JumpHints => self.hints_toggle(),
+            Action::ToggleApp { app_id, command } => self.toggle_app(app_id, command),
             Action::NextLayout => self.set_layout(None),
             Action::Tile(l) => self.tile_set(Some(*l)),
             Action::TileOnce(l) => self.tile_once(*l),

@@ -56,6 +56,7 @@ mod session;
 mod sessionlock;
 mod snap;
 mod state;
+mod summon;
 mod switcher;
 mod sync;
 mod tablet;
