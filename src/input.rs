@@ -565,6 +565,10 @@ impl Uwc {
             }
             return;
         }
+        if self.pick_press(button, state, self.cursor) {
+            self.consumed_press = true;
+            return;
+        }
         // A grab (a popup menu, a drag-and-drop) takes the button: a press outside a grabbed popup
         // dismisses it, and is not also a focus change, a drag or a pan on top of that.
         // The exception is the release that ends a drag: a client-requested move or resize runs under the

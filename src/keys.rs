@@ -96,6 +96,10 @@ impl Uwc {
                 state.keys.taken.retain(|c| *c != code);
                 return if taken { FilterResult::Intercept(Take::Swallow) } else { FilterResult::Forward };
             }
+            if key.modified_sym() == Keysym::Escape && state.pick_cancel("nothing was picked") {
+                state.keys.taken.push(code);
+                return FilterResult::Intercept(Take::Swallow);
+            }
             let take = state.key_taken(mods_of(mods), code, &key);
             // Any key puts the list of binds away, and still does what it does. Escape only does that.
             let sym = key.modified_sym();

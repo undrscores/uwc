@@ -135,6 +135,9 @@ impl Uwc {
             }
             return;
         }
+        if self.pick_press(0x110, smithay::backend::input::ButtonState::Pressed, pos) {
+            return;
+        }
         let hit = self.under(pos);
         let (location, focus) = match &hit {
             Some(Under::Window { surface, origin, location, .. }) => (*location, Some((surface.clone(), *origin))),

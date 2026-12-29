@@ -667,6 +667,8 @@ pub struct Uwc {
     pub drag_last: Point<f64, Logical>,
     /// A mouse bind took the press, so the matching release is swallowed too.
     pub consumed_press: bool,
+    /// Whoever waits for `pick-window`: an IPC connection (pick.rs).
+    pub picking: Option<u32>,
     /// The running drag was asked for by a client (xdg move/resize request): its press already reached
     /// the client, so the release must too, or the client's implicit grab never ends.
     pub drag_from_client: bool,
@@ -876,6 +878,7 @@ impl Uwc {
             selection_owner: [SelectionOwner::None; 2],
             drag_last: (0.0, 0.0).into(),
             consumed_press: false,
+            picking: None,
             drag_from_client: false,
             buttons_down: Vec::new(),
             deco_commit: Default::default(),
