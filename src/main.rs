@@ -16,6 +16,7 @@ mod doctor;
 mod export;
 mod ext_capture;
 mod extras;
+mod focus;
 mod handlers;
 mod held;
 mod hints;
@@ -232,6 +233,10 @@ fn run() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
+    // Without Xwayland a nested uwc leaves the X server it runs in to its programs.
+    if let Some(d) = &state.x11_display {
+        std::env::set_var("DISPLAY", d);
+    }
     std::env::set_var("UWC_SOCKET", &state.ipc.path);
     std::env::set_var("XDG_CURRENT_DESKTOP", "uwc");
     std::env::set_var("XDG_SESSION_TYPE", "wayland");

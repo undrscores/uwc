@@ -14,7 +14,7 @@ cargo run -- -s foot                 # nested (winit) when WAYLAND_DISPLAY/DISPL
 cargo run -- --headless 1280x720     # no display, for tests
 cargo run -- -t                      # validate the config and exit
 cargo test                           # unit tests + end-to-end tests against a headless uwc
-python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, PIL); section names run only those
+python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, PIL; Xwayland for its x11 section); section names run only those
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
@@ -65,6 +65,7 @@ src/tablet.rs      drawing tablets: when a pen talks to a client (tablet-v2) and
 src/touch.rs       touchscreen input and its pan/pinch gesture maths
 src/virtual_pointer.rs  wlr-virtual-pointer
 src/ext_capture.rs ext-foreign-toplevel-list and ext-image-copy-capture (portal screen sharing)
+src/focus.rs       what the keyboard is on: a surface, and its X11 window (which needs X input focus too)
 src/xwayland.rs    Xwayland: X11 windows as clients, clipboard/primary bridging
 src/backend/       udev (real session), winit (nested), headless (tests)
 tests/headless.rs  end-to-end: spawn uwc --headless, connect real wayland clients, drive over IPC

@@ -9,7 +9,7 @@
 //! a wayland client takes one the X server is told, so pasting works across the divide.
 
 use smithay::{
-    reexports::calloop::LoopHandle,
+    reexports::{calloop::LoopHandle, wayland_server::protocol::wl_surface::WlSurface},
     utils::{Logical, Point, Rectangle, Size},
     wayland::{
         selection::{data_device, primary_selection, SelectionTarget},
@@ -114,6 +114,8 @@ impl Uwc {
             std::process::Stdio::null(),
             |_| (),
         )?;
+        // Its sockets are open already: a program that connects before the server is up waits for it.
+        self.x11_display = Some(format!(":{}", xwayland.display_number()));
         let handle: LoopHandle<'static, Uwc> = self.loop_handle.clone();
         let token = self
             .loop_handle
@@ -138,6 +140,13 @@ impl Uwc {
 impl XWaylandShellHandler for Uwc {
     fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
         &mut self.xwayland_shell
+    }
+
+    // The window was focused when it mapped, but only now is there a surface to send keys to.
+    fn surface_associated(&mut self, _: XwmId, _: WlSurface, _: X11Surface) {
+        self.update_keyboard_focus();
+        self.refresh_pointer();
+        self.damage();
     }
 }
 
@@ -202,6 +211,7 @@ impl XwmHandler for Uwc {
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
     fn mapped_override_redirect_window(&mut self, _: XwmId, s: X11Surface) {
+        self.or_windows.retain(|w| w.window_id() != s.window_id());
         self.or_windows.push(s);
         self.damage();
     }
@@ -214,6 +224,9 @@ impl XwmHandler for Uwc {
         if let Some(i) = self.x11_client(&s) {
             self.remove_client(i);
         }
+        // Toolkits keep a menu's window and map it again.
+        self.or_windows.retain(|w| w.window_id() != s.window_id());
+        self.refresh_pointer();
         self.damage();
     }
 

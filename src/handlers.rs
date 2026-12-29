@@ -398,7 +398,7 @@ impl XdgShellHandler for Uwc {
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = smithay::desktop::find_popup_root_surface(&kind) else { return };
         let seat = self.seat.clone();
-        match self.popups.grab_popup(root, kind, &seat, serial) {
+        match self.popups.grab_popup(crate::focus::KeyTarget::new(root, None), kind, &seat, serial) {
             Ok(grab) => {
                 if let Some(kb) = seat.get_keyboard() {
                     kb.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
@@ -518,7 +518,7 @@ impl XdgDecorationHandler for Uwc {
 }
 
 impl SeatHandler for Uwc {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = crate::focus::KeyTarget;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -526,7 +526,8 @@ impl SeatHandler for Uwc {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&crate::focus::KeyTarget>) {
+        let focused = focused.map(|t| &t.surface);
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client);

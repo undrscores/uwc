@@ -539,6 +539,8 @@ pub enum Event {
         /// User shader files that did not compile (or load), by the path in the config.
         shader_errors: std::collections::BTreeMap<String, String>,
         backend: &'static str,
+        /// `DISPLAY` of uwc's Xwayland, null without one.
+        x11_display: Option<String>,
         keyboard_focus: Option<KeyboardFocus>,
         keyboard_layout: KeyboardLayout,
         /// Hint mode (`jump-hints`) is up: every key goes to it.
