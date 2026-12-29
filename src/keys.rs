@@ -16,6 +16,7 @@ use smithay::{
 use crate::{
     config::{Action, KeyBind, Mods},
     hints::HintKey,
+    shortcuts::By,
     state::Uwc,
     switcher::SwitchKey,
 };
@@ -83,6 +84,9 @@ impl Uwc {
     pub fn key(&mut self, code: Keycode, state: KeyState, time: u32) {
         let pressed = state == KeyState::Pressed;
         let mut released = None;
+        if !pressed {
+            self.shortcut_release(By::Key(code));
+        }
         if pressed {
             self.not_a_tap();
         } else if let Some(i) = self.keys.releases.iter().position(|(c, _)| *c == code) {
@@ -137,6 +141,10 @@ impl Uwc {
                 match bind.action {
                     // Up for as long as the modifiers of the bind are held.
                     Action::SwitchWindows(by) => self.switch_windows(by, Some(bind.mods)),
+                    // For as long as the key is.
+                    Action::GlobalShortcut { .. } | Action::SendKey { .. } => {
+                        self.shortcut_press(By::Key(code), &bind.action);
+                    }
                     _ => self.run_action(&bind.action),
                 }
             }
@@ -268,6 +276,7 @@ impl Uwc {
     pub fn keys_reset(&mut self) {
         self.key_repeat_stop();
         self.keys.releases.clear();
+        self.shortcuts_reset();
         self.set_key_mode(None);
         self.switch_key(SwitchKey::Cancel);
     }

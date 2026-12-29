@@ -123,6 +123,8 @@ pub enum Request {
     Minimap,
     /// Every key and mouse bind.
     Binds,
+    /// `shortcuts`: what programs offer to do for a bind with `global-shortcut`.
+    Shortcuts,
     Timing,
     Reload,
     Quit,
@@ -193,6 +195,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mirror OUTPUT OTHER|off", "have an output show what another one shows, or be a monitor of its own again"),
     ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
+    ("shortcuts", "what programs in the background offer to do when a key is pressed (the action `global-shortcut`)"),
     ("binds", "every key and mouse bind: its mode, keys, action and title"),
     ("timing", "how long uwc took over frames and turns of its event loop since this was last asked"),
     ("reload | quit", ""),
@@ -398,6 +401,7 @@ impl Request {
             "back" | "forward" => none(Request::History { back: cmd == "back" })?,
             "minimap" => none(Request::Minimap)?,
             "binds" => none(Request::Binds)?,
+            "shortcuts" => none(Request::Shortcuts)?,
             "timing" => none(Request::Timing)?,
             "dpms" => {
                 let on = match args.first().copied() {
@@ -535,6 +539,18 @@ pub struct Mode {
     pub refresh: f64,
     pub current: bool,
     pub preferred: bool,
+}
+
+/// Something a program offers to do when a key is pressed (shortcuts.rs).
+#[derive(Serialize)]
+pub struct Shortcut {
+    pub app_id: String,
+    pub id: String,
+    pub description: String,
+    /// The key the program has in mind.
+    pub trigger: String,
+    /// Whether a bind sets it off.
+    pub bound: bool,
 }
 
 #[derive(Serialize)]
@@ -693,6 +709,9 @@ pub enum Event {
     },
     Inputs {
         inputs: Vec<Input>,
+    },
+    Shortcuts {
+        shortcuts: Vec<Shortcut>,
     },
     Binds {
         binds: Vec<crate::bindlist::BindLine>,

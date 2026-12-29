@@ -806,3 +806,22 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for App {
         }
     }
 }
+
+noop!(shortcuts::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1);
+
+impl Dispatch<shortcuts::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1, String> for App {
+    fn event(
+        app: &mut Self,
+        _: &shortcuts::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1,
+        e: shortcuts::hyprland_global_shortcut_v1::Event,
+        id: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use shortcuts::hyprland_global_shortcut_v1::Event as E;
+        app.shortcuts.push(match e {
+            E::Pressed { .. } => format!("+{id}"),
+            E::Released { .. } => format!("-{id}"),
+        });
+    }
+}

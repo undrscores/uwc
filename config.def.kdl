@@ -370,13 +370,21 @@ options {
 // A key goes by what is on it, or else by what it gives with the modifiers held: `Mod+Shift+1` and `Mod+Shift+exclam`
 // are one key (if both have a bind, the first runs), and `KP_1` is there with Num Lock on.
 // `allow-when-locked=true` before the braces: the bind also works on a locked screen (only spawn, spawn-sh,
-// next-layout and power-off-monitors). `repeat=true` or `repeat=false`: whether it runs again and again while the key is held, at
-// the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows, scale-window and
-// tile-ratio repeat by themselves.
+// next-layout, power-off-monitors and global-shortcut). `repeat=true` or `repeat=false`: whether it runs again and again
+// while the key is held, at the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows,
+// scale-window and tile-ratio repeat by themselves.
 // A modifier alone is a tap: `Mod { spawn "fuzzel"; }` runs when Super is let go and nothing else was pressed,
 // clicked or scrolled meanwhile. `on-release=true` does it for any key, whatever happened since; for push to talk:
 //     F13 { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0"; }
 //     F13 on-release=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 1"; }
+//
+// Programs that do not have the keyboard, for as long as the key (or mouse button) is held:
+//     F10 { global-shortcut "*discord*" "*"; }  // what a program offers itself: its app-id and the shortcut, both may
+//                                               // have * and ?. `uwc msg shortcuts` lists what is there now.
+//     Mod+MouseForward { send-key "Ctrl+F9" "com.obsproject.Studio"; }  // any other: the key goes to its window
+// A program offers shortcuts over hyprland-global-shortcuts (Quickshell) or, like browsers and Electron, through the
+// portal, which needs the package xdg-desktop-portal-hyprland (INSTALL.md). send-key needs a window; an X11 program
+// gets the key together with the X11 window that has the focus, if one has.
 binds {
     Mod+T title="Terminal" { spawn "foot"; }
     Mod+Return title="Terminal" { spawn "foot"; }

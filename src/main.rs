@@ -69,6 +69,7 @@ mod scale;
 mod screencopy;
 mod session;
 mod sessionlock;
+mod shortcuts;
 mod snap;
 mod stack;
 mod state;

@@ -64,6 +64,7 @@ Input
 src/input.rs            pointer/drag handling and touchpad gestures (`gestures { }` in the config), backend-independent
 src/held.rs             what a pressed button, pen or finger holds, and where the pointer is for it
 src/keys.rs             key binds, their repeat while held, key modes
+src/shortcuts.rs        keys for programs in the background: hyprland-global-shortcuts-v1, `send-key`
 src/kblayout.rs         the keyboard layout in use, Caps Lock and Num Lock, the config's keyboard settings
 src/wheel.rs            scrolling that uwc keeps: wheel binds, zooming with Mod held
 src/drag.rs             what is being dragged, and the view that goes along at the edge of the screen (edge-pan-size)

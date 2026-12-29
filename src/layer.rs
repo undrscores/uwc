@@ -199,6 +199,8 @@ impl Uwc {
         };
         let kb = self.keyboard();
         if kb.current_focus() != target {
+            let next = target.as_ref().and_then(KeyTarget::client);
+            self.shortcuts_before_focus(next.as_ref());
             kb.set_focus(self, target, SERIAL_COUNTER.next_serial());
         }
         self.ipc.dirty = true;

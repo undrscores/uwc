@@ -37,7 +37,7 @@ IPC, improved where uwm was awkward.
   (Mod+drag move, resize and pan, wheel and side-button binds), touchpad gestures (configurable in `gestures { }`:
   3-finger swipe pans with momentum, 4-finger swipe focuses a neighbour, 2-finger pinch zooms; the rest go to the app),
   touchscreens, drawing tablets (pressure and tilt), XKB layouts and libinput settings per device; pointer constraints
-  for games; input methods (fcitx5 and friends).
+  for games; input methods (fcitx5 and friends); global shortcuts (push-to-talk in a call while you play).
 - **Multiple monitors** on one shared canvas, with a view per monitor, output management (wdisplays, kanshi), mirroring
   (a projector that shows the laptop's screen), variable refresh rate, tearing for games that ask for it, and night
   lights (gammastep, wlsunset).

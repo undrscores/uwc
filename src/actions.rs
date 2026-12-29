@@ -31,6 +31,7 @@ impl Uwc {
                     self.set_powered(m, false);
                 }
             }
+            Action::GlobalShortcut { .. } | Action::SendKey { .. } => self.shortcut_tap(action),
             Action::MirrorMonitors => self.toggle_mirrors(),
             Action::ViewHistory { back } => {
                 self.view_history(*back);

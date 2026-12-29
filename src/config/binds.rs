@@ -105,6 +105,18 @@ pub fn parse_combo(combo: &str, mod_key: ModKey) -> Result<(Mods, &str)> {
     Ok((mods, key))
 }
 
+/// A key with its modifiers, for a program: not `Mod`, which means nothing to it.
+pub(super) fn parse_key(combo: &str) -> Result<(Mods, Keysym)> {
+    if combo.starts_with("Mod+") {
+        bail!("`{combo}`: name the modifier itself (Ctrl, Shift, Alt or Super)");
+    }
+    let (mods, key) = parse_combo(combo, ModKey::Super)?;
+    match xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE) {
+        s if s.raw() == 0 => bail!("unknown key `{key}`"),
+        s => Ok((mods, lower(s))),
+    }
+}
+
 enum Bind {
     Key(KeyBind),
     Mouse(MouseBind),
@@ -206,9 +218,10 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
     }
     // Whoever stands before a locked screen may not be you: nothing that touches your windows.
     let harmless =
-        matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_) | Action::NextLayout | Action::PowerOffMonitors);
+        matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_) | Action::NextLayout | Action::PowerOffMonitors)
+            || matches!(bind.action, Action::GlobalShortcut { .. });
     if bind.when_locked && !harmless {
-        bail!("allow-when-locked is for spawn, spawn-sh, next-layout and power-off-monitors");
+        bail!("allow-when-locked is for spawn, spawn-sh, next-layout, power-off-monitors and global-shortcut");
     }
     Ok(Bind::Key(bind))
 }

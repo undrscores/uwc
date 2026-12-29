@@ -13,6 +13,8 @@
 //!     close                         take the menu away
 //!     where                         say in the title where the window is on the screen, as far as X knows
 //!     title TITLE | urgent          change the title; ask for attention
+//!     hotkey CODE                   grab that key everywhere, as a call does for push-to-talk: the title says
+//!                                   whether it is `down` or `up`
 
 use std::io::BufRead;
 
@@ -21,7 +23,7 @@ use x11rb::{
     protocol::{
         xproto::{
             AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, CreateGCAux, CreateWindowAux,
-            EventMask, PropMode, Rectangle, Window, WindowClass,
+            EventMask, GrabMode, ModMask, PropMode, Rectangle, Window, WindowClass,
         },
         Event,
     },
@@ -110,6 +112,11 @@ fn main() {
                         let (x, y) = app.place();
                         app.title(&format!("at {x},{y}"));
                     }
+                    ["hotkey", code] => {
+                        let (code, mode) = (code.parse::<u8>().unwrap(), GrabMode::ASYNC);
+                        app.conn.grab_key(false, app.root, ModMask::ANY, code, mode, mode).unwrap();
+                        app.conn.flush().unwrap();
+                    }
                     // WM_HINTS with just the bit for urgency.
                     ["urgent"] => {
                         let (hints, data) = (AtomEnum::WM_HINTS, [256, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -154,6 +161,8 @@ fn main() {
                     app.conn.ungrab_pointer(CURRENT_TIME).unwrap();
                     app.ask("_NET_WM_MOVERESIZE", [e.root_x as u32, e.root_y as u32, direction, e.detail as u32, 1]);
                 }
+                (Event::KeyPress(e), _) if e.event == app.root => app.title("down"),
+                (Event::KeyRelease(_), _) => app.title("up"),
                 (Event::KeyPress(_), _) => {
                     let green = ChangeWindowAttributesAux::new().background_pixel(0x20d020);
                     app.conn.change_window_attributes(app.win, &green).unwrap();
