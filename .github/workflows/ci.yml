@@ -19,7 +19,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libinput-dev libudev-dev \
             libgbm-dev libseat-dev libegl-dev libgles-dev libdrm-dev \
-            xvfb xwayland xdotool imagemagick python3-pil libgl1-mesa-dri libegl1-mesa-dev
+            xvfb xwayland xdotool imagemagick python3-pil libgl1-mesa-dri libegl1-mesa-dev \
+            foot waybar swaylock swayidle swaybg grim slurp wl-clipboard fuzzel mako-notifier libnotify-bin mpv \
+            gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm xclip ffmpeg dbus-x11 \
+            fonts-dejavu-core
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -34,3 +37,5 @@ jobs:
         run: cargo test
       - name: Nested rendering and input tests (Xvfb, software GL)
         run: python3 tests/nested.py
+      - name: Real programs (Xvfb, software GL)
+        run: python3 tests/real.py

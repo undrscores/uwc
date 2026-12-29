@@ -22,6 +22,9 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
   Sections are independent (own Xvfb and uwc) and run in parallel; `nested.py blur drag` runs only those. Never
   sleep for something to happen (slow CI runners broke that): `check` with a function polls; `settle` is only for
   checking that something did not happen.
+- `tests/real.py` does the same with real programs (it runs on nested.py's helpers; sections whose programs are missing
+  are skipped, the apt line is at its top). Our own test clients only do what we think programs do: Chromium could not
+  even start while every other test passed. Run it after touching focus, the lock screen, layers or the vendored smithay.
 - Windows have a placement (`Uwc::place`): canvas windows follow the viewport and zoom; pinned and fullscreen
   windows are fixed to the screen at zoom 1. Drawing, hit-testing (`window_under`), the pointer location given to
   the seat and drags all go through it; never compute a window's screen position from the viewport directly.
