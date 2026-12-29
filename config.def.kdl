@@ -121,6 +121,7 @@ options {
     edge-pan-size 12            // dragging a window (Mod+drag) with the pointer this many px from a screen edge pans the view that way, the window with it; 0 = off. Not uwm's option
     edge-pan-speed 900          // ... at up to this many screen px per second, at the edge itself
     view-ms 180                 // eased view moves (pan and zoom keys, scroll zoom, center/fit, reveal, bookmarks, home) take about this long; 0 = jump. Dragging is always instant
+    view-history-ms 600         // view-back returns to views that were still for this long before they moved. Not uwm's option
     move-step 50                // canvas px for move-window / resize-window
     zoom-scroll 1.1             // zoom factor per scroll notch with Mod held
     // Sharp zoom: windows are asked to render at output scale x zoom (fractional scale), so zooming in
@@ -332,6 +333,11 @@ binds {
     Mod+Alt+Shift+9 { bookmark-save 9; }
 
     Mod+Tab { view-previous; }
+    // Back to the view (and tags) before the last move, and forward again; also with the buttons at the side of a mouse.
+    Mod+bracketleft { view-back; }
+    Mod+bracketright { view-forward; }
+    Mod+MouseBack { view-back; }
+    Mod+MouseForward { view-forward; }
     Mod+0 { view-all; }
     Mod+1 { view-tag 1; }
     Mod+Ctrl+1 { toggle-view-tag 1; }

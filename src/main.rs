@@ -20,6 +20,7 @@ mod focus;
 mod handlers;
 mod held;
 mod hints;
+mod history;
 mod hooks;
 mod hotzones;
 mod icon;
@@ -310,6 +311,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.screencopy_flush();
                 state.ext_toplevels_refresh();
                 state.ext_capture_flush();
+                state.history_note();
                 state.ipc_flush();
                 let _ = state.display_handle.flush_clients();
             })

@@ -630,6 +630,11 @@ impl Uwc {
             R::Session { save: true } => self.session_save(true).map_err(|e| format!("{e:#}"))?,
             R::Session { save: false } => self.session_forget(),
             R::Overview => self.toggle_overview(),
+            R::History { back } => {
+                if !self.view_history(back) {
+                    return Err(format!("no view to go {} to", if back { "back" } else { "forward" }));
+                }
+            }
             R::Home => self.with_viewport_eased(|v, _| *v = Default::default()),
             R::Reload => self.reload_config()?,
             R::Quit => self.loop_signal.stop(),

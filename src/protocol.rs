@@ -90,6 +90,10 @@ pub enum Request {
     },
     Overview,
     Home,
+    /// To the view before (or after) this one.
+    History {
+        back: bool,
+    },
     /// `dpms on|off [OUTPUT]`: blank or wake an output (all of them without a name).
     Dpms(Option<String>, bool),
     /// `mode OUTPUT W H [HZ]`: a video mode (the fastest of that size without HZ).
@@ -150,6 +154,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("window-scale ID S", "a window's own scale on the canvas (0.1-4), around its centre"),
     ("bookmark save N | bookmark goto N", "remember / return to a view of the tag in use (1-9)"),
     ("session save | session forget", "write the remembered canvas now / forget it"),
+    ("back | forward", "the view (and tags) before the last move / after it"),
     ("overview | home", "fit all windows / back to the origin at zoom 1"),
     ("dpms on|off [OUTPUT]", "blank or wake an output (all of them without a name)"),
     ("mode OUTPUT W H [HZ]", "change an output's video mode (the fastest refresh rate of that size without HZ; real session only)"),
@@ -331,6 +336,7 @@ impl Request {
             },
             "overview" => none(Request::Overview)?,
             "home" => none(Request::Home)?,
+            "back" | "forward" => none(Request::History { back: cmd == "back" })?,
             "minimap" => none(Request::Minimap)?,
             "dpms" => {
                 let on = match args.first().copied() {
@@ -707,6 +713,8 @@ mod tests {
             "session",
             "overview",
             "home",
+            "back",
+            "forward",
             "dpms",
             "mode",
             "scale",
