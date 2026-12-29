@@ -40,6 +40,10 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
 - Canvas px are what clients are told and IPC reports (`Client.canvas`). Screen px = `Viewport::canvas_to_screen`.
   The seat's pointer location is in the space of what is under it (canvas px for canvas windows, screen px for
   pinned/fullscreen windows and layer surfaces); `Uwc.cursor` is screen px.
+- While something is pressed, its surface keeps the events (`held.rs`): work out where the pointer is for it with
+  `held_at`, not from what `under` finds now, which may be in the other space.
+- Input no test backend produces is simulated over IPC (`swipe-*`, `pinch-*`, `pen`, `touch`), through the same
+  functions the libinput events end in.
 - Panning only changes the viewport; it never reconfigures clients and never changes keyboard focus. Keyboard/IPC focus
   changes reveal (`reveal`/`focus_and_reveal`); mouse clicks and sloppy focus do not.
 - Anything that needs a new frame calls `damage()` (sets `redraw`, marks IPC dirty). IPC subscribers get one snapshot

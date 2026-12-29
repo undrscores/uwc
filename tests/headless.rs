@@ -13,7 +13,10 @@ use serde_json::Value;
 use wayland_client::{
     globals::GlobalList,
     globals::{registry_queue_init, GlobalListContents},
-    protocol::{wl_buffer, wl_callback, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+        wl_surface, wl_touch,
+    },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
 use wayland_protocols::ext::background_effect::v1::client::{
@@ -292,6 +295,10 @@ struct App {
     bg_caps: Option<u32>,
     /// Layer surfaces the compositor closed.
     layers_closed: u32,
+    /// What wl_pointer and the tablet tools said, as words: "enter 10,20", "motion 11,20", "pressure 0.5", ...
+    pointer: Vec<String>,
+    pen: Vec<String>,
+    tools: Vec<tablet_tool::ZwpTabletToolV2>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -375,6 +382,9 @@ impl Client {
             linux_dmabuf: Vec::new(),
             bg_caps: None,
             layers_closed: 0,
+            pointer: Vec::new(),
+            pen: Vec::new(),
+            tools: Vec::new(),
         };
         queue.roundtrip(&mut app).unwrap();
         Client { conn, queue, app, globals, _dir: runtime_dir.to_path_buf() }
@@ -875,7 +885,99 @@ noop!(
 noop!(wl_output::WlOutput);
 noop!(wayland_client::protocol::wl_seat::WlSeat);
 noop!(wayland_client::protocol::wl_region::WlRegion);
-noop!(wayland_client::protocol::wl_pointer::WlPointer);
+impl Dispatch<wl_touch::WlTouch, ()> for App {
+    fn event(app: &mut Self, _: &wl_touch::WlTouch, e: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        app.pen.push(match e {
+            wl_touch::Event::Down { id, x, y, .. } => format!("touch {id} {x},{y}"),
+            wl_touch::Event::Motion { id, x, y, .. } => format!("move {id} {x},{y}"),
+            wl_touch::Event::Up { id, .. } => format!("lift {id}"),
+            _ => return,
+        });
+    }
+}
+
+use wayland_protocols::wp::tablet::zv2::client::{
+    zwp_tablet_manager_v2 as tablet_manager, zwp_tablet_seat_v2 as tablet_seat, zwp_tablet_tool_v2 as tablet_tool,
+    zwp_tablet_v2 as tablet,
+};
+impl Dispatch<tablet_seat::ZwpTabletSeatV2, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &tablet_seat::ZwpTabletSeatV2,
+        e: tablet_seat::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        app.pen.push(match e {
+            tablet_seat::Event::TabletAdded { .. } => "tablet".into(),
+            tablet_seat::Event::ToolAdded { id } => {
+                app.tools.push(id);
+                "tool".into()
+            }
+            _ => return,
+        });
+    }
+    wayland_client::event_created_child!(App, tablet_seat::ZwpTabletSeatV2, [
+        tablet_seat::EVT_TABLET_ADDED_OPCODE => (tablet::ZwpTabletV2, ()),
+        tablet_seat::EVT_TOOL_ADDED_OPCODE => (tablet_tool::ZwpTabletToolV2, ()),
+    ]);
+}
+impl Dispatch<tablet_tool::ZwpTabletToolV2, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &tablet_tool::ZwpTabletToolV2,
+        e: tablet_tool::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use tablet_tool::{ButtonState::Pressed, Event as E};
+        use wayland_client::WEnum::Value as V;
+        app.pen.push(match e {
+            E::Type { tool_type: V(t) } => format!("type {t:?}"),
+            E::HardwareSerial { hardware_serial_lo, .. } => format!("serial {hardware_serial_lo}"),
+            E::Done => "done".into(),
+            E::ProximityIn { .. } => "in".into(),
+            E::ProximityOut => "out".into(),
+            E::Down { .. } => "down".into(),
+            E::Up => "up".into(),
+            E::Motion { x, y } => format!("motion {x},{y}"),
+            E::Pressure { pressure } => format!("pressure {pressure}"),
+            E::Distance { distance } => format!("distance {distance}"),
+            E::Tilt { tilt_x, tilt_y } => format!("tilt {tilt_x},{tilt_y}"),
+            E::Rotation { degrees } => format!("rotation {degrees}"),
+            E::Slider { position } => format!("slider {position}"),
+            E::Wheel { degrees, clicks } => format!("wheel {degrees},{clicks}"),
+            E::Button { button, state, .. } => {
+                format!("{} {button}", if state == V(Pressed) { "press" } else { "release" })
+            }
+            E::Frame { .. } => "frame".into(),
+            _ => return,
+        });
+    }
+}
+noop!(tablet_manager::ZwpTabletManagerV2, tablet::ZwpTabletV2);
+impl Dispatch<wl_pointer::WlPointer, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_pointer::WlPointer,
+        e: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wl_pointer::Event as E;
+        let on = |s| matches!(s, wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed));
+        app.pointer.push(match e {
+            E::Enter { surface_x, surface_y, .. } => format!("enter {surface_x},{surface_y}"),
+            E::Leave { .. } => "leave".into(),
+            E::Motion { surface_x, surface_y, .. } => format!("motion {surface_x},{surface_y}"),
+            E::Button { button, state, .. } => format!("{} {button:#x}", if on(state) { "press" } else { "release" }),
+            _ => return,
+        });
+    }
+}
 noop!(export_manager::HyprlandToplevelExportManagerV1);
 noop!(sc_manager::ZwlrScreencopyManagerV1);
 noop!(xdg_activation_v1::XdgActivationV1);
@@ -1715,11 +1817,11 @@ fn dragging_a_window_moves_it_and_the_screen_edge_carries_the_view() {
     p.motion_absolute(3, 999, 140, 1000, 600);
     p.frame();
     c.sync();
-    let (before, _) = w(&mut uwc);
-    uwc.wait("the view to pan", |s| num(&s["monitors"][0]["viewport"]["x"]) > vx0 + 100.0);
-    let s = uwc.state();
-    let (after, _) = w(&mut uwc);
-    assert!(after > before + 100.0, "the window moved with the view: {before} -> {after}");
+    let at = |s: &Value| (num(&win(s, "D")["x"]), vp(s).0);
+    let (w0, v0) = at(&uwc.state());
+    let s = uwc.wait("the view to pan", |s| vp(s).0 > v0 + 100.0);
+    let (after, v1) = at(&s);
+    assert!((after - w0 - (v1 - v0)).abs() <= 2.0, "the window moved with the view: {w0} -> {after}, {v0} -> {v1}");
     // ... in step: it is still under the pointer (at the same screen position).
     let on_screen = after - num(&s["monitors"][0]["viewport"]["x"]);
     assert!((0.0..1000.0).contains(&on_screen), "{on_screen}");
@@ -4345,6 +4447,340 @@ mod outputs {
     });
 }
 use outputs::{Arranger, Want};
+
+#[test]
+fn a_press_carried_out_of_its_window_keeps_its_place() {
+    // Selecting text to beyond the window's edge: the client goes on getting where the pointer is, in its own
+    // px, wherever the view is, whatever the zoom and whatever is under the pointer.
+    let mut uwc = Uwc::start("press-out", Some("options { open-ms 0\n move-ms 0\n view-ms 0\n sloppy-focus false }"));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 200, 150);
+    let mut other = uwc.connect();
+    let _o = other.window("B", 100, 100);
+    let s = uwc.wait("both", |s| s["windows"].as_array().unwrap().len() == 2);
+    let (a, b) = (win(&s, "A")["id"].as_u64().unwrap(), win(&s, "B")["id"].as_u64().unwrap());
+    uwc.ok(&format!("move {a} 5000 3000"));
+    uwc.ok(&format!("move {b} 5400 3000"));
+    uwc.ok("panto 4900 2900");
+    uwc.ok("zoom 0.5 0 0");
+    let seat: wl_seat::WlSeat = c.globals.bind(&c.queue.handle(), 1..=7, ()).unwrap();
+    seat.get_pointer(&c.queue.handle(), ());
+    c.sync();
+    let mut p = Pointer::new(&uwc);
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut to = |uwc: &mut Uwc, x: f64, y: f64| {
+        let at = cursor(&uwc.state());
+        p.by(uwc, x - at.0, y - at.1);
+    };
+    // A is drawn at 50,50 100x75 and B at 250,50 50x50.
+    to(&mut uwc, 100.0, 80.0);
+    let mut press = Pointer::new(&uwc);
+    press.p.button(1, 0x110, Pressed);
+    press.p.frame();
+    press.c.sync();
+    c.sync();
+    assert_eq!(c.app.pointer, ["enter 100,60", "press 0x110"]);
+    c.app.pointer.clear();
+    to(&mut uwc, 200.0, 80.0); // bare canvas
+    to(&mut uwc, 260.0, 60.0); // over B
+    to(&mut uwc, 0.0, 0.0);
+    c.sync();
+    assert_eq!(c.app.pointer, ["motion 300,60", "motion 420,20", "motion -100,-100"]);
+    c.app.pointer.clear();
+    press.p.button(1, 0x110, Released);
+    press.p.frame();
+    press.c.sync();
+    c.sync();
+    assert_eq!(c.app.pointer[0], "release 0x110");
+}
+
+impl Client {
+    /// Log what the mouse pointer does (`app.pointer`).
+    fn mouse(&mut self) {
+        let qh = self.queue.handle();
+        let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
+        seat.get_pointer(&qh, ());
+        self.sync();
+    }
+
+    /// Log what pens do (`app.pen`): a client that knows tablets.
+    fn tablets(&mut self) {
+        let qh = self.queue.handle();
+        let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
+        let m: tablet_manager::ZwpTabletManagerV2 = self.globals.bind(&qh, 1..=1, ()).unwrap();
+        m.get_tablet_seat(&seat, &qh, ());
+        self.sync();
+    }
+
+    fn pen_log(&mut self) -> Vec<String> {
+        self.sync();
+        std::mem::take(&mut self.app.pen)
+    }
+
+    fn mouse_log(&mut self) -> Vec<String> {
+        self.sync();
+        std::mem::take(&mut self.app.pointer)
+    }
+}
+
+/// P (which knows pens) at 100,100 and M (which does not) at 500,100, both 200x150.
+fn pen_uwc(name: &str, more: &str) -> (Uwc, Client, Client) {
+    let config = format!("options {{ open-ms 0\n move-ms 0\n view-ms 0\n sloppy-focus false }}\n{more}");
+    let mut uwc = Uwc::start(name, Some(&config));
+    let (mut p, mut m) = (uwc.connect(), uwc.connect());
+    p.window("P", 200, 150);
+    m.window("M", 200, 150);
+    let s = uwc.wait("both", |s| s["windows"].as_array().unwrap().len() == 2);
+    for (t, x) in [("P", 100), ("M", 500)] {
+        uwc.ok(&format!("move {} {x} 100", win(&s, t)["id"]));
+    }
+    p.mouse();
+    p.tablets();
+    m.mouse();
+    (uwc, p, m)
+}
+
+#[test]
+fn a_pen_talks_to_clients_that_know_pens() {
+    let (mut uwc, mut p, mut m) = pen_uwc("pen", "");
+    // Coming near over P: it hears of the tablet and tool, and all of how the pen is held. The mouse is not there.
+    uwc.ok("pen in at=110,120 distance=0.5 tilt=10,-20 pressure=0");
+    assert_eq!(
+        p.pen_log(),
+        [
+            "tablet",
+            "tool",
+            "type Pen",
+            "serial 1",
+            "done",
+            "in",
+            "motion 10,20",
+            "frame",
+            "motion 10,20",
+            "pressure 0",
+            "distance 32768",
+            "tilt 10,-20",
+            "frame"
+        ]
+    );
+    uwc.ok("pen move at=111,120 pressure=0.25 rotation=90 slider=-0.5 wheel=15,1");
+    assert_eq!(p.pen_log(), ["motion 11,20", "pressure 16384", "slider -32768", "rotation 90", "wheel 15,1", "frame"]);
+    // Touching down focuses the window as a click does, and is not a click.
+    assert_eq!(uwc.state()["keyboard_focus"]["window"], win(&uwc.state(), "M")["id"]);
+    uwc.ok("pen down pressure=0.5");
+    assert_eq!(p.pen_log(), ["motion 11,20", "pressure 32768", "frame", "down", "frame"]);
+    assert_eq!(uwc.state()["keyboard_focus"]["window"], win(&uwc.state(), "P")["id"]);
+    // A stroke out of the window stays in it: over bare canvas, over M, and with the view moving under the pen.
+    uwc.ok("pen move at=400,300 pressure=0.75");
+    uwc.ok("pen move at=550,150");
+    uwc.ok("pan 100 0");
+    assert_eq!(
+        p.pen_log(),
+        ["motion 300,200", "pressure 49151", "frame", "motion 450,50", "frame", "motion 550,50", "frame"]
+    );
+    uwc.ok("pan -100 0");
+    // The pen's button is told as it is.
+    uwc.ok("pen press 331");
+    uwc.ok("pen release 331");
+    // Lifting over M: M has the pen (as a mouse) from then on.
+    assert_eq!(m.mouse_log(), [""; 0]);
+    uwc.ok("pen up pressure=0");
+    let log = p.pen_log().join(" ");
+    assert!(log.contains("press 331 frame") && log.contains("release 331 frame"), "{log}");
+    assert!(log.ends_with("up frame out frame"), "{log}");
+    assert_eq!(m.mouse_log(), ["enter 50,50"]);
+    assert_eq!(p.mouse_log(), [""; 0], "the mouse was never in P");
+
+    // Over a client that only knows the mouse it is one, with the buttons a mouse has.
+    uwc.ok("pen move at=510,110 pressure=0.3");
+    uwc.ok("pen down");
+    uwc.ok("pen up");
+    uwc.ok("pen press 331");
+    uwc.ok("pen release 331");
+    assert_eq!(
+        m.mouse_log(),
+        [
+            "motion 10,10",
+            "motion 10,10",
+            "press 0x110",
+            "motion 10,10",
+            "release 0x110",
+            "motion 10,10",
+            "press 0x111",
+            "motion 10,10",
+            "release 0x111"
+        ]
+    );
+    // Back over P it is told again how the pen is held.
+    uwc.ok("pen move at=150,150");
+    let log = p.pen_log();
+    assert_eq!(log[..3], ["in", "motion 50,50", "frame"]);
+    assert!(log.contains(&"tilt 10,-20".into()) && log.contains(&"pressure 19661".into()), "{log:?}");
+    assert_eq!(m.mouse_log(), ["leave"]);
+    // Another tool (the pen's other end) takes over; taking it away leaves the mouse there.
+    uwc.ok("pen in eraser at=150,150");
+    let log = p.pen_log().join(" ");
+    assert!(log.starts_with("out frame tool type Eraser serial 2 done in"), "{log}");
+    uwc.ok("pen out eraser");
+    assert_eq!(p.pen_log(), ["out", "frame"]);
+    assert_eq!(p.mouse_log(), ["enter 50,50", "leave", "enter 50,50"]);
+}
+
+#[test]
+fn a_pen_is_a_mouse_for_uwc_itself() {
+    let (mut uwc, mut p, mut m) = pen_uwc("pen-uwc", "binds { MouseRight { drag-move; } }");
+    let vp = |uwc: &mut Uwc| num(&uwc.state()["monitors"][0]["viewport"]["x"]);
+    // Dragging bare canvas pans, also when it comes over a client that knows pens.
+    uwc.ok("pen move at=400,400");
+    uwc.ok("pen down");
+    uwc.ok("pen move at=150,150");
+    assert_eq!(vp(&mut uwc), 250.0);
+    uwc.ok("pen up");
+    uwc.ok("pan -250 -250");
+    assert!(!p.pen_log().contains(&"down".into()));
+    // A bind takes the press: the pen's button (the right one) moves the window, and the client sees none of it.
+    uwc.ok("pen move at=150,150");
+    uwc.ok("pen press 331");
+    uwc.ok("pen move at=170,200");
+    uwc.ok("pen release 331");
+    assert_eq!(rect4(&uwc.state(), "P"), (120, 150, 200, 150));
+    let log = p.pen_log();
+    assert!(!log.iter().any(|e| e.contains("331")), "{log:?}");
+    // The window closes in the middle of a stroke: the rest of it is nobody's.
+    let mut q = uwc.connect();
+    q.tablets();
+    let w = q.window("Q", 200, 150);
+    let id = win(&uwc.state(), "Q")["id"].clone();
+    uwc.ok(&format!("move {id} 520 120"));
+    uwc.ok("pen move at=600,200");
+    uwc.ok("pen down");
+    assert!(q.pen_log().contains(&"down".into()));
+    m.mouse_log();
+    drop(w);
+    drop(q);
+    uwc.wait("Q gone", |s| s["windows"].as_array().unwrap().len() == 2);
+    uwc.ok("pen move at=610,200");
+    uwc.ok("pen up");
+    let log = m.mouse_log();
+    assert!(!log.iter().any(|e| e.starts_with("press") || e.starts_with("release")), "{log:?}");
+    uwc.ok("pen down");
+    uwc.ok("pen up");
+    let log = m.mouse_log();
+    assert_eq!(log.iter().filter(|e| e.contains("0x110")).count(), 2, "the next one is M's: {log:?}");
+}
+
+#[test]
+fn the_mouse_works_while_a_pen_lies_on_its_tablet() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let (mut uwc, mut p, _m) = pen_uwc("pen-left", "");
+    uwc.ok("pen in at=150,150");
+    assert!(p.pen_log().contains(&"in".into()));
+    let mut mouse = Pointer::new(&uwc);
+    // A click without moving first: the client gets the mouse, and the pen is gone from it.
+    mouse.p.button(0, 0x110, Pressed);
+    mouse.p.button(0, 0x110, Released);
+    mouse.p.frame();
+    mouse.c.sync();
+    assert_eq!(p.mouse_log(), ["enter 50,50", "press 0x110", "release 0x110"]);
+    assert_eq!(p.pen_log(), ["out", "frame"]);
+    mouse.by(&mut uwc, 5.0, 0.0);
+    assert_eq!(p.mouse_log(), ["motion 55,50"]);
+    // The pen moves: it is the pen's again. While it is down the mouse does not take it away.
+    uwc.ok("pen move at=160,150");
+    uwc.ok("pen down");
+    mouse.by(&mut uwc, 5.0, 0.0);
+    uwc.ok("pen up");
+    assert_eq!(p.mouse_log(), ["leave"]);
+    let log = p.pen_log().join(" ");
+    assert!(
+        log.starts_with("in motion 60,50")
+            && log.ends_with("down frame motion 65,50 frame motion 65,50 frame up frame motion 65,50 frame"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_pen_drives_menus_title_bars_and_its_own_cursor() {
+    let (mut uwc, mut p, mut m) = pen_uwc("pen-menu", "");
+    let mut q = uwc.connect();
+    let w = q.window("Q", 300, 200);
+    q.tablets();
+    let id = win(&uwc.state(), "Q")["id"].clone();
+    uwc.ok(&format!("move {id} 100 300"));
+    let seat = q.bind_seat();
+    // A client-side title bar: the client asks to be moved while the pen is down on it.
+    uwc.ok("pen move at=150,350");
+    uwc.ok("pen down");
+    q.sync();
+    w.toplevel._move(&seat, 1);
+    q.sync();
+    uwc.ok("pen move at=250,370");
+    uwc.ok("pen up");
+    assert_eq!(rect4(&uwc.state(), "Q"), (200, 320, 300, 200));
+    assert_eq!(q.pen_log().iter().filter(|e| *e == "down" || *e == "up").count(), 2, "press and release both arrive");
+    uwc.ok("pen move at=600,500");
+    assert_eq!(rect4(&uwc.state(), "Q"), (200, 320, 300, 200), "and the drag is over");
+    // Its own cursor, or none, and only while the pen is there.
+    let hidden = |uwc: &mut Uwc| uwc.state()["cursor"]["hidden"] == true;
+    uwc.ok("pen move at=300,400");
+    q.sync();
+    q.app.tools.last().unwrap().set_cursor(0, None, 0, 0);
+    q.sync();
+    assert!(hidden(&mut uwc));
+    uwc.ok("pen move at=600,500");
+    assert!(!hidden(&mut uwc));
+    q.app.tools.last().unwrap().set_cursor(0, None, 0, 0);
+    q.sync();
+    assert!(!hidden(&mut uwc), "it has no say elsewhere");
+    // A menu: the pen can use it, and touching down anywhere else only closes it.
+    let _menu = q.popup(&w, &seat, true);
+    p.pen_log();
+    m.mouse_log();
+    uwc.ok("pen move at=300,400");
+    uwc.ok("pen down");
+    uwc.ok("pen up");
+    q.sync();
+    assert!(!q.app.popup_done);
+    assert!(q.pen_log().contains(&"down".into()));
+    uwc.ok("pen move at=150,150");
+    uwc.ok("pen down");
+    uwc.ok("pen up");
+    q.sync();
+    assert!(q.app.popup_done);
+    assert!(!p.pen_log().contains(&"down".into()));
+    uwc.ok("pen move at=151,150");
+    uwc.ok("pen down");
+    assert!(p.pen_log().contains(&"down".into()), "the next one is P's");
+}
+
+#[test]
+fn a_touch_carried_out_of_its_window_keeps_its_place() {
+    let (mut uwc, mut p, _m) = pen_uwc("touch-out", "");
+    let qh = p.queue.handle();
+    let seat: wl_seat::WlSeat = p.globals.bind(&qh, 1..=7, ()).unwrap();
+    seat.get_touch(&qh, ());
+    p.sync();
+    uwc.ok("panto 50 50");
+    uwc.ok("zoom 0.5 0 0");
+    // P is drawn at 25,25 100x75, M at 225,25.
+    uwc.ok("touch down 0 35 45");
+    uwc.ok("touch move 0 150 45");
+    uwc.ok("touch down 1 240 30"); // on M, but the first finger's window has them all
+    uwc.ok("touch move 0 10 10");
+    uwc.ok("touch up 0");
+    uwc.ok("touch move 1 250 30");
+    uwc.ok("touch up 1");
+    assert_eq!(
+        p.pen_log(),
+        ["touch 0 20,40", "move 0 250,40", "touch 1 430,10", "move 0 -30,-30", "lift 0", "move 1 450,10", "lift 1"]
+    );
+    // The next one starts afresh.
+    uwc.ok("touch down 0 125 95");
+    uwc.ok("touch up 0");
+    uwc.ok("touch down 0 45 45");
+    uwc.ok("touch up 0");
+    assert_eq!(p.pen_log(), ["touch 0 40,40", "lift 0"]);
+}
 
 /// Each monitor's name, place and size.
 fn places(s: &Value) -> Vec<(String, i64, i64, i64, i64)> {

@@ -56,6 +56,8 @@ src/cursor.rs      the pointer image (xcursor theme, animated cursors, client su
 src/output_management.rs  zwlr-output-management-v1: heads and apply
 src/output_power.rs       zwlr-output-power-management-v1: DPMS blanking
 src/extras.rs      small protocols: cursor-shape, data-control, virtual keyboard, shortcuts inhibit, xdg-foreign, ...
+src/held.rs        what a pressed button, pen or finger holds, and where the pointer is for it
+src/tablet.rs      drawing tablets: when a pen talks to a client (tablet-v2) and when it is a mouse
 src/touch.rs       touchscreen input and its pan/pinch gesture maths
 src/virtual_pointer.rs  wlr-virtual-pointer
 src/ext_capture.rs ext-foreign-toplevel-list and ext-image-copy-capture (portal screen sharing)
