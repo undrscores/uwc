@@ -75,7 +75,8 @@ overflow-checks = false
 # windows that they have no frame, so that Java's stay empty. The vendored copy is smithay 0.7.1 plus:
 # - a guard in wlr_layer/handlers.rs (upstream master has the same one),
 # - `==` for `!=` in `remove_destruction_hook` in shm/mod.rs,
-# - `_NET_FRAME_EXTENTS` in xwayland/xwm/mod.rs (`no_frame`).
+# - `_NET_FRAME_EXTENTS` in xwayland/xwm/mod.rs (`no_frame`),
+# - page flips that do not wait for the monitor in backend/drm/surface (tearing.rs, and what says `uwc:`).
 # Drop the copy once a release has all of them.
 [patch.crates-io]
 smithay = { path = "vendor/smithay" }

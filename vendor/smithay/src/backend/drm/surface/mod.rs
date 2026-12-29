@@ -12,6 +12,7 @@ pub(super) mod atomic;
 #[cfg(feature = "backend_gbm")]
 pub(super) mod gbm;
 pub(super) mod legacy;
+mod tearing;
 use super::{
     device::PlaneClaimStorage, error::Error, plane_type, DrmDeviceFd, PlaneClaim, PlaneInfo, PlaneType,
     Planes,
@@ -338,6 +339,33 @@ impl DrmSurface {
                 handle: self.crtc.into(),
                 name: "VRR_ENABLED",
             }),
+        }
+    }
+
+    /// uwc: whether the driver has page flips that do not wait for the vertical blanking.
+    pub fn tearing_supported(&self) -> bool {
+        use drm::{Device, DriverCapability};
+        let (fd, capability) = match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => (&surf.fd, DriverCapability::AtomicASyncPageFlip),
+            DrmSurfaceInternal::Legacy(surf) => (&surf.fd, DriverCapability::ASyncPageFlip),
+        };
+        fd.get_driver_capability(capability).is_ok_and(|has| has == 1)
+    }
+
+    /// uwc: from the next frame on, do not wait for the vertical blanking, where the driver can do that.
+    pub fn use_tearing(&self, tearing: bool) {
+        self.tearing().use_it(tearing);
+    }
+
+    /// uwc: whether the last page flip did not wait for the vertical blanking.
+    pub fn torn(&self) -> bool {
+        self.tearing().torn.load(Ordering::Relaxed)
+    }
+
+    fn tearing(&self) -> &tearing::Tearing {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => &surf.tearing,
+            DrmSurfaceInternal::Legacy(surf) => &surf.tearing,
         }
     }
 

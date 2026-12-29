@@ -19,6 +19,7 @@ use crate::{
     placement::Placement,
     rules::{parse_gradient, Deco},
     switcher::Offer,
+    tearing::Tearing,
 };
 
 pub type Vars = HashMap<String, String>;
@@ -151,6 +152,7 @@ macro_rules! words {
 words!(Which: "all" => Which::All, "urgent" => Which::Urgent, "off" => Which::Off);
 words!(FocusOn: "input" => FocusOn::Input, "always" => FocusOn::Always, "never" => FocusOn::Never);
 words!(Offer: "all" => Offer::All, "tag" => Offer::Tag);
+words!(Tearing: "off" => Tearing::Off, "asked" => Tearing::Asked, "on" => Tearing::On);
 words!(Mode: "tile" => Mode::Tile, "once" => Mode::Once, "fill" => Mode::Fill);
 words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
 
@@ -242,6 +244,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "border-shader" => border_shader,
     "inhibit-idle" => inhibit_idle,
     "hide-from-capture" => hide_from_capture,
+    "tearing" => tearing,
     "swallow" => swallow,
     "windowed-fullscreen" => windowed_fullscreen,
 );

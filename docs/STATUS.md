@@ -37,6 +37,7 @@ proven.
 | zwlr-output-management-v1 (wdisplays, wlr-randr, Quickshell's OutputManager): heads with modes, enabled, transform, scale and position; outputs that are off are listed too, so they can be turned on again; an apply does what a config reload does, and only sets up the outputs that change; only a real session can change modes | done |
 | zwlr-output-power-management-v1 (swayidle's DPMS): `on`/`off` per output; one that is off gets no signal (its light goes out; nested it is blank) and draws nothing. Input turns the monitors on when all are off (`wake-on-input`); action `power-off-monitors` (Mod+Shift+P) | done; the signal part only seen in a virtual machine |
 | Variable refresh rate (vrr.rs): `monitor { vrr "off"/"on"/"fullscreen" }`, IPC `vrr OUTPUT ...`, and output-management's adaptive sync; `vrr` and `vrr_active` per monitor in the state | done; the hardware part unproven |
+| Tearing (wp-tearing-control-v1, tearing.rs): with `tearing "asked"` (a rule for games) the frames of a fullscreen window that asks for it go to the monitor at once instead of at its next refresh, `"on"` also without asking; `tearing` per monitor in the state. Only while nothing but the picture changes (a moving pointer or window over the game waits for the refresh), and it stops trying when the driver keeps refusing | when it applies is tested, and in a virtual machine that a driver that refuses does no harm; **a frame that tears has not been seen yet**: that needs a real card and Linux 6.8 |
 | zwlr-gamma-control-v1 (gamma.rs): night lights (gammastep, wlsunset) set an output's color ramps; restored when they go, after a VT switch and when the output is set up again; `white_point` per monitor in the state. Not nested (no such hardware), hidden from sandboxed clients | done; the hardware part unproven |
 
 ### Windows
@@ -159,7 +160,7 @@ its mode, scale or transform changes).
 **In a virtual machine** (`tests/vm.py`) the same backend runs on a virtual card with two monitors: plugging them in and
 out (also while another terminal is in front), modes, scale, turning, blanking, a card that goes away and comes back, a
 second card with a monitor of its own, Ctrl+Alt+F3, and libinput with a trackpad that looks like Apple's to Linux, a
-touchscreen, a pen, a second keyboard with its lights and a lid. Not there: gamma, variable refresh rate, the hardware
+touchscreen, a pen, a second keyboard with its lights and a lid. Not there: gamma, variable refresh rate, tearing, the hardware
 cursor (it cannot be seen), NVIDIA, and two cards that can share a buffer (one card stands in for both).
 
 Multiple outputs are scanned out per connector, each with its own view of the shared canvas.

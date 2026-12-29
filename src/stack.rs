@@ -84,6 +84,11 @@ impl Uwc {
         self.cover_of(m).is_some_and(|f| !self.clients[f + 1..].iter().any(|c| self.visible_on(m, c)))
     }
 
+    /// The fullscreen window that covers monitor `m`.
+    pub fn fullscreen_on(&self, m: usize) -> Option<&Client> {
+        self.cover_of(m).map(|i| &self.clients[i])
+    }
+
     /// A fullscreen window hides window `c` on monitor `m`.
     pub fn is_under_fullscreen(&self, m: usize, c: &Client) -> bool {
         let Some(cover) = self.cover_of(m) else { return false };

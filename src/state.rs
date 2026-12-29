@@ -190,6 +190,7 @@ impl Uwc {
         Uwc::gamma_new(&dh);
         Uwc::output_power_new(&dh);
         Uwc::pointer_warp_new(&dh);
+        Uwc::tearing_new(&dh);
         Uwc::toplevel_drag_new(&dh);
         let globals = crate::globals::Globals::new(&dh, seat_state);
         let extras = crate::extras::Extras::new(&dh, &globals.primary_selection);

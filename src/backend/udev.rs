@@ -124,6 +124,7 @@ struct Out {
     pending: bool,
     /// The monitor was turned off (`dpms`); the next frame turns it on.
     dark: bool,
+    can_tear: bool,
     /// How its pictures come from the GPU that draws, when this is another one.
     across: Option<Across>,
 }
@@ -195,6 +196,12 @@ impl UdevData {
             }
             c.vrr_enabled() == on
         }))
+    }
+
+    /// Whether the driver lets frames go to an output without waiting for its refresh.
+    pub fn can_tear(&self, output: &str) -> bool {
+        let outs = self.gpu.iter().chain(&self.others).flat_map(|g| &g.outs);
+        outs.into_iter().any(|o| o.can_tear && o.output.name() == output)
     }
 
     pub fn config_changed(&mut self, config: &Config) {
@@ -824,7 +831,11 @@ impl Uwc {
                 }
             }
             let (pending, dark, across) = (false, false, None);
-            gpu.outs.push(Out { crtc, connector: info.handle(), output, global, drm_output, pending, dark, across });
+            // `UWC_DEBUG_TEARING=1`: try it with a driver that says it cannot, and see how uwc takes the refusal.
+            let can_tear = drm_output.with_compositor(|c| c.surface().tearing_supported())
+                || std::env::var_os("UWC_DEBUG_TEARING").is_some();
+            let connector = info.handle();
+            gpu.outs.push(Out { crtc, connector, output, global, drm_output, pending, dark, can_tear, across });
         }
         Ok(())
     }
@@ -848,6 +859,7 @@ impl Uwc {
         };
         out.pending = false;
         let output = out.output.clone();
+        let torn = out.drm_output.with_compositor(|c| c.surface().torn());
         // Clients that asked when their content was shown are told what the kernel measured: the flip's
         // own timestamp (CLOCK_MONOTONIC unless the driver only has the realtime clock, then now) and its
         // sequence number.
@@ -863,7 +875,8 @@ impl Uwc {
                 None => (None, self.captures.frames_drawn),
             };
             use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
-            self.frame_presented(&output, feedback, time, seq, Kind::Vsync | Kind::HwClock | Kind::HwCompletion);
+            let vsync = if torn { Kind::empty() } else { Kind::Vsync };
+            self.frame_presented(&output, feedback, time, seq, vsync | Kind::HwClock | Kind::HwCompletion);
         }
         // The next frame, if one is wanted, is rendered at the end of this event-loop turn.
     }
@@ -936,6 +949,9 @@ impl Uwc {
         }
         let elements = self.frame_elements(renderer, m);
         let clear = self.tag_look().0;
+        // (What moves by itself would be drawn as often as the monitor takes it.)
+        let tearing = self.monitors.get(m).is_some_and(|m| m.tearing) && !self.animating;
+        out.drm_output.with_compositor(|c| c.surface().use_tearing(tearing));
         let started = Instant::now();
         let drawn = match across {
             None => {

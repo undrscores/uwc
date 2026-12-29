@@ -68,6 +68,13 @@ options {
     // rule, for a password manager or private chats: rule { match app-id="org.keepassxc.KeePassXC"; hide-from-capture true }
     // Window previews in bars are captures too. The window's title is not hidden.
     hide-from-capture false
+    // Tearing: the frames of a fullscreen window go to the monitor the moment they are done, not at its next refresh.
+    // That is the least delay between mouse and screen, but the picture can show parts of two frames. "asked" is for
+    // windows that ask for it, as most games do with their vsync off; "on" also for those that do not. Meant for a rule:
+    //   rule { match app-id="steam_app_*"; tearing "asked" }
+    // Real session only, and only with a driver that can (Linux 6.8 or newer); `uwc msg state` says for each monitor
+    // whether it is `tearing` now.
+    tearing "off"               // "off", "asked" or "on"
     // Swallowing: a program started from a terminal takes the terminal's place until it closes. For a rule on your
     // terminal: rule { match app-id="foot"; swallow true }. A program that should open next to it as before:
     // rule { match app-id="mpv"; open { swallow false } }. The terminal is minimized meanwhile: Mod+Shift+Y brings it

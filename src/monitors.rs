@@ -43,6 +43,8 @@ pub struct Monitor {
     /// Whether it has a variable refresh rate now, and what the output was last told to do (vrr.rs).
     pub vrr: bool,
     pub vrr_wanted: bool,
+    /// Its frames do not wait for its refresh (tearing.rs).
+    pub tearing: bool,
     /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
     pub powered: bool,
     /// The zoom seen last turn, and a counter so only the last zoom change of a burst settles.
@@ -329,6 +331,7 @@ impl Uwc {
                     powered: true,
                     vrr: false,
                     vrr_wanted: false,
+                    tearing: false,
                 },
             };
             m.output = output;

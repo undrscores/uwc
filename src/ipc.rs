@@ -378,6 +378,7 @@ impl Uwc {
                     powered: m.powered,
                     vrr: self.vrr_of(&m.output.name()).word(),
                     vrr_active: m.vrr,
+                    tearing: m.tearing,
                     white_point: self.white_point(&m.output.name()),
                     modes: {
                         let (cur, pref) = (m.output.current_mode(), m.output.preferred_mode());
