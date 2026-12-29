@@ -15,6 +15,7 @@ use smithay::{
             AsRenderElements, Kind,
         },
         gles::GlesRenderer,
+        utils::with_renderer_surface_state,
     },
     delegate_layer_shell,
     desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager, WindowSurfaceType},
@@ -293,20 +294,22 @@ impl Uwc {
                 // blur of what is behind it, under itself, like a blurred window (blur.rs). The
                 // region is surface-local; the layer geometry places the surface on the screen.
                 // No region (the initial state, or a null/empty region) means nothing is blurred.
-                if let (Some(s), Some(be)) = (shaders.as_ref(), self.bg_effect_of(l.wl_surface())) {
-                    if let (true, Some(r)) = (s.blur.is_some() && self.config.deco.blur_radius > 0.0, be.region) {
-                        let blur_geo = Rectangle::new(
-                            (geo.loc + r.loc).to_f64().to_physical(scale).to_i32_round(),
-                            r.size.to_f64().to_physical(scale).to_i32_round(),
-                        );
-                        out.push(UwcElement::from(crate::blur::BlurElement::new(
-                            &self.blur,
-                            s,
-                            be.key,
-                            blur_geo,
-                            BlurParams::from_deco(&self.config.deco, self.config.deco.blur_radius * scale, 0.0, 1.0),
-                        )));
-                    }
+                let Some(s) = shaders.as_ref().filter(|s| s.blur.is_some() && self.config.deco.blur_radius > 0.0)
+                else {
+                    continue;
+                };
+                let size = with_renderer_surface_state(l.wl_surface(), |s| s.surface_size()).flatten();
+                if let Some((key, rects)) = size.and_then(|size| self.bg_effect_of(l.wl_surface(), size)) {
+                    // Edges are rounded, not sizes: rects that touch still do at any scale.
+                    let px = |p: Point<i32, Logical>| (geo.loc + p).to_f64().to_physical(scale).to_i32_round::<i32>();
+                    let rects = rects.iter().map(|r| Rectangle::from_extremities(px(r.loc), px(r.loc + r.size)));
+                    out.push(UwcElement::from(crate::blur::BlurElement::of_region(
+                        &self.blur,
+                        s,
+                        key,
+                        rects.collect(),
+                        BlurParams::from_deco(&self.config.deco, self.config.deco.blur_radius * scale, 0.0, 1.0),
+                    )));
                 }
             }
         }
