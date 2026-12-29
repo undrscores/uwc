@@ -9,8 +9,8 @@ It is the Rust rewrite of [uwm](https://github.com/undrscores/uwm) (C, wlroots),
 IPC, improved where uwm was awkward.
 
 > **Early software.** Tested with headless and nested runs and on real NVIDIA hardware by its author, not yet widely.
-> Dmabuf screen capture (`capture-dmabuf`, off by default), drawing tablets and several monitors are untried on real
-> hardware (the last two work in a virtual machine); keep another way to log in.
+> Screen capture into GPU memory (`capture-dmabuf`), drawing tablets, several monitors and several video cards work in a
+> virtual machine but are untried on real hardware; keep another way to log in.
 > See [docs/STATUS.md](docs/STATUS.md).
 
 ## Features

@@ -114,10 +114,15 @@ fn screencopy_offers_the_output_and_fails_cleanly_without_a_renderer() {
 }
 
 #[test]
-fn output_captures_offer_dmabufs_only_when_asked_for() {
+fn captures_offer_dmabufs_as_told() {
     // Argb8888 and Xrgb8888 as fourcc codes; the fake GPU also has Rgb565, which is never offered.
     let (argb, xrgb) = (0x3432_5241_u32, 0x3432_5258_u32);
-    for (config, offered) in [(Some("options { capture-dmabuf true }"), true), (None, false)] {
+    // (What screencopy offers; whether the others do. xdg-desktop-portal-wlr before 0.8 needs the first.)
+    for (config, screencopy, offered) in [
+        (Some("options { capture-dmabuf true }"), true, true),
+        (None, true, false),
+        (Some("options { capture-dmabuf false }"), false, false),
+    ] {
         let uwc = Uwc::start_env("dmabuf-offer", config, &[("UWC_DEBUG_DMABUF", "1")]);
         let mut c = uwc.connect();
         let qh = c.queue.handle();
@@ -133,38 +138,30 @@ fn output_captures_offer_dmabufs_only_when_asked_for() {
         c.sync();
         let handle = c.app.ext_tl.iter().find(|t| t.2 == "shared").expect("window announced").0.clone();
 
-        // The output: the device and each format with its modifiers, before `done`.
+        // The device and each format with its modifiers, before `done`: for an output and for a window.
         let osrc = out_sources.create_source(&output, &qh, ());
-        let _osession = copy.create_session(&osrc, ext_copy_manager::Options::empty(), &qh, ());
-        c.sync();
-        let want: Vec<String> = if offered {
-            vec![
-                "size 1000x600".into(),
-                "shm".into(),
-                "dmabuf device 0x102030405060708".into(),
-                format!("dmabuf {argb:#x} [0, ffffffffffffff]"),
-                format!("dmabuf {xrgb:#x} [0]"),
-                "done".into(),
-            ]
-        } else {
-            vec!["size 1000x600".into(), "shm".into(), "done".into()]
-        };
-        assert_eq!(c.app.cap_events, want, "offered: {offered}");
+        let wsrc = sources.create_source(&handle, &qh, ());
+        for (source, size) in [(osrc, "size 1000x600"), (wsrc, "size 320x200")] {
+            c.app.cap_events.clear();
+            let _session = copy.create_session(&source, ext_copy_manager::Options::empty(), &qh, ());
+            c.sync();
+            let mut want = vec![size.to_string(), "shm".into()];
+            if offered {
+                want.push("dmabuf device 0x102030405060708".into());
+                want.push(format!("dmabuf {argb:#x} [0, ffffffffffffff]"));
+                want.push(format!("dmabuf {xrgb:#x} [0]"));
+            }
+            want.push("done".into());
+            assert_eq!(c.app.cap_events, want, "{config:?}");
+        }
 
-        // A window capture stays shm either way.
-        c.app.cap_events.clear();
-        let src = sources.create_source(&handle, &qh, ());
-        let _session = copy.create_session(&src, ext_copy_manager::Options::empty(), &qh, ());
-        c.sync();
-        assert_eq!(c.app.cap_events, ["size 320x200", "shm", "done"]);
-
-        // wlr-screencopy: a linux_dmabuf per format, before buffer_done.
+        // wlr-screencopy: one linux_dmabuf (clients keep the last), before buffer_done.
         let sc: sc_manager::ZwlrScreencopyManagerV1 = c.globals.bind(&qh, 1..=3, ()).unwrap();
         let wl_out: wl_output::WlOutput = c.globals.bind(&qh, 1..=4, ()).unwrap();
         let _f = sc.capture_output(0, &wl_out, &qh, ());
         c.sync();
         let formats: Vec<u32> = c.app.linux_dmabuf.iter().map(|f| f.0).collect();
-        assert_eq!(formats, if offered { vec![argb, xrgb] } else { vec![] });
+        assert_eq!(formats, if screencopy { vec![xrgb] } else { vec![] });
         assert!(c.app.linux_dmabuf.iter().all(|f| (f.1, f.2) == (1000, 600)));
         assert!(c.app.export_done);
         let _ = list;

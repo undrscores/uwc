@@ -1,8 +1,10 @@
 //! A real session: libseat for device access and VT switching, udev for GPUs and hotplug, DRM/KMS +
 //! GBM + GLES for output, libinput for input.
 //!
-//! Scope for now: the primary GPU only, with every connected connector on it that the config does not turn
-//! `off` as a monitor. Hotplug and config changes rescan the connectors.
+//! Every connected connector that the config does not turn `off` is a monitor. One video card draws them all: the one
+//! of `render-device`, or else the first with a monitor. Those on other cards get their picture from it (`across`); such
+//! a card is only opened while it has a monitor, as an open one uses power. Hotplug and config changes rescan the
+//! connectors.
 //!
 //! Frame pacing: a frame is rendered when something asked for one (`Uwc.redraw`) and the previous
 //! one has been scanned out (its vblank arrived). Frame callbacks go out right after a frame is queued;
@@ -10,6 +12,7 @@
 //! damage cannot spin.
 
 use std::{
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -25,7 +28,7 @@ use smithay::{
             compositor::{DrmCompositor, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, VrrSupport,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType, VrrSupport,
         },
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
@@ -56,6 +59,7 @@ use smithay::{
     },
 };
 
+use super::across::{Across, Picture};
 use super::Backend;
 use crate::{
     config::{AccelProfile, ClickMethod, Config, MonitorConfig, Pointers, ScrollMethod, SendEvents},
@@ -75,9 +79,12 @@ const FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Xrgb8888];
 
 pub struct UdevData {
     session: LibSeatSession,
-    /// The GPU uwc renders with and drives outputs from.
+    /// The GPU uwc renders with.
     primary: DrmNode,
     gpu: Option<Gpu>,
+    /// All video cards of the seat, and those that are open besides `gpu`.
+    cards: Vec<(DrmNode, PathBuf)>,
+    others: Vec<Gpu>,
     libinput: Libinput,
     /// The input devices: a config reload applies its settings to them, and keyboards have lights.
     devices: Vec<InputDevice>,
@@ -96,9 +103,14 @@ struct Gpu {
     node: DrmNode,
     path: PathBuf,
     manager: OutputManager,
+    gbm: GbmDevice<DrmDeviceFd>,
     renderer: GlesRenderer,
+    /// `UWC_DEBUG_ACROSS=1`: its own pictures go by way of a second renderer, like those for another card.
+    second: Option<GlesRenderer>,
     notifier: RegistrationToken,
     outs: Vec<Out>,
+    /// Its monitors that are turned off in the config.
+    off: Vec<Output>,
 }
 
 /// One scan-out output in use.
@@ -112,6 +124,8 @@ struct Out {
     pending: bool,
     /// The monitor was turned off (`dpms`); the next frame turns it on.
     dark: bool,
+    /// How its pictures come from the GPU that draws, when this is another one.
+    across: Option<Across>,
 }
 
 impl UdevData {
@@ -125,16 +139,24 @@ impl UdevData {
         self.gpu.as_mut().map(|g| &mut g.renderer)
     }
 
+    /// The monitor of this name, and the video card it is on.
+    fn out(&self, name: &str) -> Option<(&Gpu, &Out)> {
+        let mut outs = self.gpu.iter().chain(&self.others).flat_map(|g| g.outs.iter().map(move |o| (g, o)));
+        outs.find(|(_, o)| o.output.name() == name)
+    }
+
+    fn cards_mut(&mut self) -> impl Iterator<Item = &mut Gpu> {
+        self.gpu.iter_mut().chain(&mut self.others)
+    }
+
     pub fn gamma_size(&self, output: &str) -> Option<usize> {
-        let gpu = self.gpu.as_ref()?;
-        let out = gpu.outs.iter().find(|o| o.output.name() == output)?;
+        let (gpu, out) = self.out(output)?;
         gpu.manager.device().get_crtc(out.crtc).ok().map(|c| c.gamma_length() as usize)
     }
 
     pub fn set_gamma(&mut self, output: &str, ramps: Option<&[u16]>) -> bool {
         let Some(size) = self.gamma_size(output).filter(|s| *s > 1) else { return false };
-        let Some(gpu) = self.gpu.as_ref() else { return false };
-        let Some(out) = gpu.outs.iter().find(|o| o.output.name() == output) else { return false };
+        let Some((gpu, out)) = self.out(output) else { return false };
         // Another session has the screen: `udev_resume` sets it.
         if !self.session.is_active() {
             return true;
@@ -153,7 +175,7 @@ impl UdevData {
     }
 
     pub fn set_vrr(&mut self, output: &str, on: bool) -> Option<bool> {
-        let out = self.gpu.as_ref()?.outs.iter().find(|o| o.output.name() == output)?;
+        let (_, out) = self.out(output)?;
         if out.pending || out.dark || !self.session.is_active() {
             return None;
         }
@@ -224,12 +246,14 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> Result<()> {
     })?;
     let seat = session.seat();
 
-    let path = primary_gpu(&seat)
-        .ok()
-        .flatten()
-        .or_else(|| all_gpus(&seat).ok().and_then(|g| g.into_iter().next()))
-        .context("no GPU found")?;
-    let primary = DrmNode::from_path(&path).with_context(|| format!("{}", path.display()))?;
+    let mut cards = all_gpus(&seat).unwrap_or_default();
+    if let Ok(Some(first)) = primary_gpu(&seat) {
+        cards.retain(|c| *c != first);
+        cards.insert(0, first);
+    }
+    let chosen = chosen_card(&state.config.render_device, &cards);
+    let path = chosen.or(cards.iter().find(|c| has_monitor(c))).or(cards.first()).context("no GPU found")?;
+    let primary = DrmNode::from_path(path).with_context(|| format!("{}", path.display()))?;
     tracing::info!("primary GPU {}", path.display());
 
     let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
@@ -249,6 +273,8 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> Result<()> {
         session,
         primary,
         gpu: None,
+        cards: Vec::new(),
+        others: Vec::new(),
         libinput,
         devices: Vec::new(),
         pointers: state.config.pointers.clone(),
@@ -280,6 +306,30 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> Result<()> {
     // The loop sleeps until something happens; draw the first frame without waiting for that.
     handle.insert_idle(Uwc::udev_render);
     Ok(())
+}
+
+/// The card of `render-device`, given as any path to it. One that is not there (they are numbered in the order they are
+/// found, which can change) must not keep uwc from starting.
+fn chosen_card<'a>(device: &str, cards: &'a [PathBuf]) -> Option<&'a PathBuf> {
+    if device.is_empty() {
+        return None;
+    }
+    let primary = |path: &Path| DrmNode::from_path(path).ok()?.node_with_type(NodeType::Primary)?.ok();
+    let wanted = primary(Path::new(device));
+    let card = cards.iter().find(|c| wanted.is_some() && primary(c) == wanted);
+    if card.is_none() {
+        tracing::error!("render-device: {device} is not a video card of this seat; another one draws");
+    }
+    card
+}
+
+/// Whether something is plugged into a video card. Asks without opening it, which would wake it up.
+fn has_monitor(card: &Path) -> bool {
+    let name = card.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let Ok(all) = std::fs::read_dir(Path::new("/sys/class/drm")) else { return true };
+    all.flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{name}-")))
+        .any(|e| std::fs::read_to_string(e.path().join("status")).is_ok_and(|status| status.trim() == "connected"))
 }
 
 /// The mode for a connector: the configured size (nearest refresh), else the preferred mode.
@@ -455,11 +505,14 @@ impl Uwc {
     fn udev_device_added(&mut self, dev: Dev, path: &Path) {
         let Some(u) = self.udev() else { return };
         let Ok(node) = DrmNode::from_dev_id(dev) else { return };
+        if !u.cards.iter().any(|(n, _)| *n == node) {
+            u.cards.push((node, path.into()));
+        }
         if node != u.primary || u.gpu.is_some() {
-            // Secondary GPUs are not driven yet.
+            self.udev_scan_connectors();
             return;
         }
-        match self.open_gpu(node, dev, path) {
+        match self.open_primary(node, path) {
             Ok(()) => self.udev_scan_connectors(),
             Err(e) => {
                 tracing::error!("GPU {}: {e:#}", path.display());
@@ -470,43 +523,64 @@ impl Uwc {
         }
     }
 
-    fn open_gpu(&mut self, node: DrmNode, dev: Dev, path: &Path) -> Result<()> {
-        let drv = driver(dev).ok().flatten().map(|d| d.to_string_lossy().into_owned());
+    /// Open a video card: what every one needs, to draw as well as to show pictures of another.
+    fn open_gpu(&mut self, u: &mut UdevData, node: DrmNode, path: &Path) -> Result<Gpu> {
+        let drv = gpu_driver(node);
         let modeset = std::fs::read_to_string("/sys/module/nvidia_drm/parameters/modeset").ok();
         if let Some(problem) = nvidia_problem(drv.as_deref(), modeset.as_deref()) {
             anyhow::bail!(problem);
         }
-        let nvidia = is_nvidia(drv.as_deref());
-        tracing::info!("GPU driver: {}", drv.as_deref().unwrap_or("unknown"));
-        let Backend::Udev(u) = &mut self.backend else { return Ok(()) };
-        let (hardware_cursor, explicit_sync) = (u.hardware_cursor, u.explicit_sync);
+        tracing::info!("GPU driver of {}: {}", path.display(), drv.as_deref().unwrap_or("unknown"));
         let fd = u
             .session
             .open(path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)
             .map_err(|e| anyhow!("open: {e}"))?;
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true).context("DRM device")?;
-        let gbm = GbmDevice::new(fd.clone()).context("GBM device")?;
+        let gbm = GbmDevice::new(fd).context("GBM device")?;
         // Safety: the EGL display and context live as long as the renderer, which owns them.
         let egl = unsafe { EGLDisplay::new(gbm.clone()) }.context("EGL display")?;
         let context = EGLContext::new(&egl).context("EGL context")?;
         // Safety: the context is new and was never current on another thread.
         let renderer = unsafe { GlesRenderer::new(context) }.context("GLES renderer")?;
+        let second = match std::env::var_os("UWC_DEBUG_ACROSS") {
+            // Safety: as above.
+            Some(_) => Some(unsafe { GlesRenderer::new(EGLContext::new(&egl)?) }?),
+            None => None,
+        };
 
         let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
         let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
         let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(node));
-        // Without a GBM device for it, the manager does not use the cursor plane.
-        let cursor_gbm = hardware_cursor.then_some(gbm);
+        // Without a GBM device for it, the manager does not use the cursor plane. (On another card than the one that
+        // draws, the pointer is part of the picture.)
+        let cursor_gbm = (u.hardware_cursor && node == u.primary).then(|| gbm.clone());
         let manager = OutputManager::new(drm, allocator, exporter, cursor_gbm, FORMATS, render_formats);
 
         let notifier = self
             .loop_handle
-            .insert_source(drm_notifier, |event, metadata, state| match event {
-                DrmEvent::VBlank(crtc) => state.udev_vblank(crtc, metadata.take()),
+            .insert_source(drm_notifier, move |event, metadata, state| match event {
+                DrmEvent::VBlank(crtc) => state.udev_vblank(node, crtc, metadata.take()),
                 DrmEvent::Error(e) => tracing::error!("DRM: {e}"),
             })
             .map_err(|e| anyhow!("{e}"))?;
+        let (path, outs, off) = (path.into(), Vec::new(), Vec::new());
+        Ok(Gpu { node, path, manager, gbm, renderer, second, notifier, outs, off })
+    }
+
+    /// Open the video card that draws, and tell clients about it.
+    fn open_primary(&mut self, node: DrmNode, path: &Path) -> Result<()> {
+        // Check before taking: a failed match must not leave the backend taken.
+        if !matches!(self.backend, Backend::Udev(_)) {
+            return Ok(());
+        }
+        let Backend::Udev(mut u) = std::mem::take(&mut self.backend) else { unreachable!() };
+        let opened = self.open_gpu(&mut u, node, path);
+        let explicit_sync = u.explicit_sync;
+        self.backend = Backend::Udev(u);
+        let gpu = opened?;
+        let (renderer, nvidia) = (&gpu.renderer, is_nvidia(gpu_driver(node).as_deref()));
+        let fd = gpu.manager.device().device_fd().clone();
 
         // GL clients need linux-dmabuf; the feedback tells them which device to allocate on.
         let feedback =
@@ -537,32 +611,59 @@ impl Uwc {
             }
         }
 
-        let Backend::Udev(u) = &mut self.backend else { unreachable!() };
-        u.gpu = Some(Gpu { node, path: path.into(), manager, renderer, notifier, outs: Vec::new() });
+        if let Some(u) = self.udev() {
+            u.gpu = Some(gpu);
+        }
         Ok(())
     }
 
     fn udev_device_changed(&mut self, dev: Dev) {
         let Some(u) = self.udev() else { return };
-        if u.gpu.as_ref().is_some_and(|g| g.node.dev_id() == dev) {
+        if u.cards.iter().any(|(n, _)| n.dev_id() == dev) {
             self.udev_scan_connectors();
         }
     }
 
     fn udev_device_removed(&mut self, dev: Dev) {
         let Some(u) = self.udev() else { return };
-        if !u.gpu.as_ref().is_some_and(|g| g.node.dev_id() == dev) {
-            return;
-        }
-        let gpu = u.gpu.take().unwrap();
-        tracing::warn!("primary GPU {} removed", gpu.path.display());
-        self.loop_handle.remove(gpu.notifier);
-        for out in gpu.outs {
-            self.retire_global(out.global);
+        u.cards.retain(|(n, _)| n.dev_id() != dev);
+        if u.gpu.as_ref().is_some_and(|g| g.node.dev_id() == dev) {
+            let gpu = u.gpu.take().unwrap();
+            // What the others have of it is of no use any more.
+            u.others.iter_mut().flat_map(|g| &mut g.outs).for_each(|o| o.across = None);
+            let session = u.session.clone();
+            tracing::warn!("primary GPU {} removed", gpu.path.display());
+            self.close_gpu(session, gpu);
+        } else if let Some(i) = u.others.iter().position(|g| g.node.dev_id() == dev) {
+            let gpu = u.others.remove(i);
+            let session = u.session.clone();
+            tracing::info!("GPU {} removed", gpu.path.display());
+            self.close_gpu(session, gpu);
+            self.udev_scan_connectors();
         }
     }
 
-    /// Make sure the output in use is still connected, else pick the first usable connected one.
+    fn close_gpu(&mut self, mut session: LibSeatSession, gpu: Gpu) {
+        self.loop_handle.remove(gpu.notifier);
+        for out in &gpu.outs {
+            self.retire_global(out.global.clone());
+        }
+        // Whoever opened it for us (seatd or logind) has it open too, and a card that is open does not sleep.
+        let fd = gpu.manager.device().device_fd().device_fd();
+        let path = gpu.path.clone();
+        drop(gpu);
+        let last: Result<OwnedFd, _> = fd.try_into();
+        match last {
+            Ok(fd) => {
+                if let Err(e) = session.close(fd) {
+                    tracing::debug!("closing {}: {e}", path.display());
+                }
+            }
+            Err(_) => tracing::debug!("{} is still in use", path.display()),
+        }
+    }
+
+    /// Have the monitors that are connected, and no others.
     pub fn udev_scan_connectors(&mut self) {
         // Check before taking: a failed match must not leave the backend taken. While another session has the screens
         // nothing can be set up; `udev_resume` looks again.
@@ -570,12 +671,7 @@ impl Uwc {
             return;
         }
         let Backend::Udev(mut u) = std::mem::take(&mut self.backend) else { unreachable!() };
-        let reinit = std::mem::take(&mut u.reinit);
-        if let Some(gpu) = u.gpu.as_mut() {
-            if let Err(e) = self.scan_gpu(gpu, &u.monitors, reinit) {
-                tracing::error!("outputs: {e:#}");
-            }
-        }
+        self.scan_cards(&mut u);
         self.backend = Backend::Udev(u);
         // Another session, or the one before uwc, may have left its own colors.
         let names: Vec<String> = self.monitors.iter().map(|m| m.output.name()).collect();
@@ -583,6 +679,45 @@ impl Uwc {
             self.gamma_restore(&name);
         }
         self.damage();
+    }
+
+    fn scan_cards(&mut self, u: &mut UdevData) {
+        if u.gpu.is_none() {
+            return;
+        }
+        let reinit = std::mem::take(&mut u.reinit);
+        let (used, idle): (Vec<Gpu>, Vec<Gpu>) = u.others.drain(..).partition(|g| has_monitor(&g.path));
+        u.others = used;
+        for gpu in idle {
+            tracing::info!("GPU {} closed: it has no monitor", gpu.path.display());
+            self.close_gpu(u.session.clone(), gpu);
+        }
+        for (node, path) in u.cards.clone() {
+            let open = node == u.primary || u.others.iter().any(|g| g.node == node);
+            if !open && has_monitor(&path) {
+                match self.open_gpu(u, node, &path) {
+                    Ok(gpu) => u.others.push(gpu),
+                    Err(e) => tracing::error!("GPU {}, its monitors stay dark: {e:#}", path.display()),
+                }
+            }
+        }
+        let monitors = std::mem::take(&mut u.monitors);
+        for gpu in u.cards_mut() {
+            if let Err(e) = self.scan_gpu(gpu, &monitors, reinit) {
+                tracing::error!("outputs of {}: {e:#}", gpu.path.display());
+            }
+        }
+        u.monitors = monitors;
+        self.away.off = u.cards_mut().flat_map(|g| g.off.clone()).collect();
+        let gone: Vec<String> =
+            self.monitors.iter().map(|m| m.output.name()).filter(|name| u.out(name).is_none()).collect();
+        for name in gone {
+            self.remove_monitor(&name);
+        }
+        if self.monitors.is_empty() {
+            tracing::warn!("no usable output connected");
+        }
+        crate::output_management::refresh(self);
     }
 
     fn scan_gpu(&mut self, gpu: &mut Gpu, monitors: &[MonitorConfig], reinit: bool) -> Result<()> {
@@ -618,7 +753,7 @@ impl Uwc {
             self.retire_global(out.global);
             drop(out.drm_output);
         }
-        self.away.off = connected
+        gpu.off = connected
             .iter()
             .filter(|i| monitors.iter().any(|m| m.name == connector_name(i) && m.off))
             .map(new_output)
@@ -688,29 +823,22 @@ impl Uwc {
                     );
                 }
             }
-            let dark = false;
-            gpu.outs.push(Out { crtc, connector: info.handle(), output, global, drm_output, pending: false, dark });
+            let (pending, dark, across) = (false, false, None);
+            gpu.outs.push(Out { crtc, connector: info.handle(), output, global, drm_output, pending, dark, across });
         }
-        let gone: Vec<String> = self
-            .monitors
-            .iter()
-            .map(|m| m.output.name())
-            .filter(|n| !gpu.outs.iter().any(|o| o.output.name() == *n))
-            .collect();
-        for name in gone {
-            self.remove_monitor(&name);
-        }
-        if gpu.outs.is_empty() {
-            tracing::warn!("no usable output connected");
-        }
-        crate::output_management::refresh(self);
         Ok(())
     }
 
-    fn udev_vblank(&mut self, crtc: crtc::Handle, metadata: Option<smithay::backend::drm::DrmEventMetadata>) {
+    fn udev_vblank(
+        &mut self,
+        node: DrmNode,
+        crtc: crtc::Handle,
+        metadata: Option<smithay::backend::drm::DrmEventMetadata>,
+    ) {
         use smithay::backend::drm::DrmEventTime as DrmTime;
         let Some(u) = self.udev() else { return };
-        let Some(out) = u.gpu.as_mut().and_then(|g| g.outs.iter_mut().find(|o| o.crtc == crtc)) else { return };
+        let gpu = u.cards_mut().find(|g| g.node == node);
+        let Some(out) = gpu.and_then(|g| g.outs.iter_mut().find(|o| o.crtc == crtc)) else { return };
         let feedback = match out.drm_output.frame_submitted() {
             Ok(f) => f,
             Err(e) => {
@@ -757,61 +885,20 @@ impl Uwc {
             // Composite everything; only the cursor may still use its plane.
             FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
         };
-        if let (true, Some(gpu)) = (active, u.gpu.as_mut()) {
-            let mut pending_left = false;
-            for out in gpu.outs.iter_mut() {
-                if out.pending {
-                    pending_left = true;
-                    continue;
-                }
-                let m = self.mon_by_output(&out.output).unwrap_or(0);
-                // Off: the monitor gets no signal, so its light goes out too.
-                if self.monitors.get(m).is_some_and(|m| !m.powered) {
-                    if !out.dark {
-                        match out.drm_output.with_compositor(DrmCompositor::clear) {
-                            Ok(()) => out.dark = true,
-                            Err(e) => tracing::warn!("turning {} off: {e}", out.output.name()),
-                        }
-                    }
-                    continue;
-                }
-                if std::mem::take(&mut out.dark) {
-                    out.drm_output.reset_buffers();
-                }
-                let elements = self.frame_elements(&mut gpu.renderer, m);
-                let queued =
-                    match out.drm_output.render_frame(&mut gpu.renderer, &elements, self.tag_look().0, frame_flags) {
-                        Ok(r) if !r.is_empty => match out.drm_output.queue_frame(self.take_feedback(&out.output)) {
-                            Ok(()) => {
-                                out.pending = true;
-                                self.captures.frames_drawn += 1;
-                                true
-                            }
-                            Err(e) => {
-                                tracing::warn!("queue frame: {e}");
-                                false
-                            }
-                        },
-                        Ok(_) => false,
-                        Err(e) => {
-                            tracing::warn!("render: {e}");
-                            false
-                        }
-                    };
-                let output = out.output.clone();
-                if queued {
-                    self.send_frame_callbacks(&output);
-                } else {
-                    // Nothing changed on screen: answer frame callbacks one refresh later.
-                    let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1000);
-                    let d = Duration::from_micros(1_000_000_000 / refresh as u64);
-                    let _ = self.loop_handle.insert_source(Timer::from_duration(d), move |_, _, state| {
-                        super::frame_done(state, &output);
-                        TimeoutAction::Drop
-                    });
+        let UdevData { gpu, others, .. } = &mut *u;
+        if let (true, Some(gpu)) = (active, gpu.as_mut()) {
+            let mut waiting = false;
+            for out in &mut gpu.outs {
+                let second = gpu.second.as_mut().map(|r| (&gpu.gbm, r));
+                waiting |= self.draw_out(out, frame_flags, &mut gpu.renderer, second);
+            }
+            for other in others {
+                for out in &mut other.outs {
+                    waiting |=
+                        self.draw_out(out, frame_flags, &mut gpu.renderer, Some((&gpu.gbm, &mut other.renderer)));
                 }
             }
-            self.redraw = pending_left;
+            self.redraw = waiting;
             if std::mem::take(&mut self.animating) {
                 // Drawn again once this frame is on screen.
                 self.redraw = true;
@@ -821,12 +908,80 @@ impl Uwc {
         self.backend = Backend::Udev(u);
     }
 
+    /// Draw what changed on one monitor with `renderer`; true when that has to wait for the last frame. `across`: the
+    /// buffers of the GPU that draws, and the GPU the monitor is on, when that is another one.
+    fn draw_out(
+        &mut self,
+        out: &mut Out,
+        flags: FrameFlags,
+        renderer: &mut GlesRenderer,
+        across: Option<(&GbmDevice<DrmDeviceFd>, &mut GlesRenderer)>,
+    ) -> bool {
+        if out.pending {
+            return true;
+        }
+        let m = self.mon_by_output(&out.output).unwrap_or(0);
+        // Off: the monitor gets no signal, so its light goes out too.
+        if self.monitors.get(m).is_some_and(|m| !m.powered) {
+            if !out.dark {
+                match out.drm_output.with_compositor(DrmCompositor::clear) {
+                    Ok(()) => out.dark = true,
+                    Err(e) => tracing::warn!("turning {} off: {e}", out.output.name()),
+                }
+            }
+            return false;
+        }
+        if std::mem::take(&mut out.dark) {
+            out.drm_output.reset_buffers();
+        }
+        let elements = self.frame_elements(renderer, m);
+        let clear = self.tag_look().0;
+        let drawn = match across {
+            None => {
+                let frame = out.drm_output.render_frame(renderer, &elements, clear, flags);
+                frame.map(|f| !f.is_empty).map_err(|e| e.to_string())
+            }
+            Some((gbm, shows)) => draw_across(out, renderer, gbm, shows, &elements, clear),
+        };
+        let queued = match drawn {
+            Ok(true) => match out.drm_output.queue_frame(self.take_feedback(&out.output)) {
+                Ok(()) => {
+                    out.pending = true;
+                    self.captures.frames_drawn += 1;
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!("queue frame: {e}");
+                    false
+                }
+            },
+            Ok(false) => false,
+            Err(e) => {
+                tracing::warn!("render: {e}");
+                false
+            }
+        };
+        let output = out.output.clone();
+        if queued {
+            self.send_frame_callbacks(&output);
+        } else {
+            // Nothing changed on screen: answer frame callbacks one refresh later.
+            let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1000);
+            let d = Duration::from_micros(1_000_000_000 / refresh as u64);
+            let _ = self.loop_handle.insert_source(Timer::from_duration(d), move |_, _, state| {
+                super::frame_done(state, &output);
+                TimeoutAction::Drop
+            });
+        }
+        false
+    }
+
     /// Switched away from our VT: stop touching devices.
     fn udev_pause(&mut self) {
         let Some(u) = self.udev() else { return };
         tracing::info!("session paused");
         u.libinput.suspend();
-        if let Some(gpu) = u.gpu.as_mut() {
+        for gpu in u.cards_mut() {
             gpu.manager.pause();
             for out in gpu.outs.iter_mut() {
                 out.pending = false;
@@ -841,7 +996,7 @@ impl Uwc {
         if u.libinput.resume().is_err() {
             tracing::error!("libinput resume failed");
         }
-        if let Some(gpu) = u.gpu.as_mut() {
+        for gpu in u.cards_mut() {
             if let Err(e) = gpu.manager.activate(false) {
                 tracing::error!("DRM activate: {e}");
             }
@@ -859,6 +1014,32 @@ impl Uwc {
         self.udev_scan_connectors();
         self.damage();
     }
+}
+
+/// Draw what changed with `renderer`, and have `shows`, the GPU the monitor is on, put it there; whether it did.
+fn draw_across(
+    out: &mut Out,
+    renderer: &mut GlesRenderer,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    shows: &mut GlesRenderer,
+    elements: &[UwcElement],
+    clear: [f32; 4],
+) -> Result<bool, String> {
+    let mode = out.output.current_mode().ok_or("it has no mode")?;
+    let size = out.output.current_transform().transform_size(mode.size);
+    let picture = Picture { size, scale: out.output.current_scale().fractional_scale(), clear };
+    if !out.across.as_ref().is_some_and(|a| a.fits(picture)) {
+        tracing::info!("output {} is on another GPU than the one that draws", out.output.name());
+        out.across = Some(Across::new(renderer, gbm, shows, picture)?);
+    }
+    let shown = [out.across.as_mut().unwrap().draw(renderer, shows, elements, picture)?];
+    // No planes: there is one picture, and it is not in the memory of this card.
+    let frame = out.drm_output.render_frame(shows, &shown, clear, FrameFlags::empty());
+    frame.map(|f| !f.is_empty).map_err(|e| e.to_string())
+}
+
+fn gpu_driver(node: DrmNode) -> Option<String> {
+    driver(node.dev_id()).ok().flatten().map(|d| d.to_string_lossy().into_owned())
 }
 
 fn is_nvidia(driver: Option<&str>) -> bool {

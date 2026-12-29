@@ -33,6 +33,7 @@ proven.
 | Tags: view / toggle / send-to, per-tag viewport, previous | done |
 | Tags of your own: `tag N { name "web"; layout "row"; root-color "#..."; background-shader "file.glsl" }` gives a tag a name (bars get it through ext-workspace, scripts in `tags[].name`), the layout it starts with when its first window opens, its own colour behind the canvas and its own background shader (watched for changes like the others) | done |
 | Multiple monitors (monitors.rs): each where its `position` (config, IPC `position OUTPUT X Y`, wdisplays and friends) puts it, else in a row to the right; overlapping ones are pushed apart, the pointer steps over gaps and stays on the screens, hot zones and edge pan only act where no other monitor lies beyond; a monitor that comes back (hotplug, off and on, a new mode) has its views again; bars go on the monitor they ask for; one shared canvas and tagset, a viewport and bookmarks per monitor per tag; the pointer's monitor is where view actions, new windows and pins land; a window is drawn on every monitor whose view shows it, fullscreen covers the monitor it is on | done; hotplug, modes, scale and turning also with two monitors in a virtual machine: **several real ones are untried** |
+| Several video cards: one draws everything (`render-device`, or else the first with a monitor), and monitors on the others get their picture from it, in a buffer that both cards use or else by way of main memory; a card without a monitor is not opened, so that it can sleep; cards can come and go | done, compared pixel by pixel in a virtual machine; **untried on real cards** |
 | zwlr-output-management-v1 (wdisplays, wlr-randr, Quickshell's OutputManager): heads with modes, enabled, transform, scale and position; outputs that are off are listed too, so they can be turned on again; an apply does what a config reload does, and only sets up the outputs that change; only a real session can change modes | done |
 | zwlr-output-power-management-v1 (swayidle's DPMS): `on`/`off` per output; one that is off gets no signal (its light goes out; nested it is blank) and draws nothing. Input turns the monitors on when all are off (`wake-on-input`); action `power-off-monitors` (Mod+Shift+P) | done; the signal part only seen in a virtual machine |
 | Variable refresh rate (vrr.rs): `monitor { vrr "off"/"on"/"fullscreen" }`, IPC `vrr OUTPUT ...`, and output-management's adaptive sync; `vrr` and `vrr_active` per monitor in the state | done; the hardware part unproven |
@@ -132,8 +133,8 @@ proven.
 |---|---|
 | Output capture: wlr-screencopy (grim, screen recorders, Quickshell's monitor `ScreencopyView`): the whole output or a region, pointer optional, `copy_with_damage` answered on the next drawn frame | done |
 | Window previews: hyprland-toplevel-export-v1 (what Quickshell's `ScreencopyView` uses for a `ToplevelManager` toplevel; also by uwc window id): the window alone at the output scale, no decoration or zoom, into an shm buffer; damage-waiting copies are answered on the window's next commit, so live previews follow the app's frame rate | done |
-| Screen capture for portals: ext-foreign-toplevel-list, ext-image-capture-source, ext-image-copy-capture (outputs and windows, shm, `paint_cursors`); with wlr-screencopy this is what xdg-desktop-portal-wlr, OBS and browsers' screen sharing use. `uwc-portals.conf` (installed by `make install`) picks the wlr portal for ScreenCast and Screenshot | done; dmabuf for outputs behind `capture-dmabuf` (above) |
-| Output capture into dmabufs (`capture-dmabuf`, off by default; udev only): wlr-screencopy (`linux_dmabuf`) and ext-image-copy-capture (`dmabuf_device`, `dmabuf_format`) offer the render node and the 8-bit RGB formats with the modifiers the renderer draws to; a client's dmabuf (checked for size, format and modifier) is rendered into directly and waited for. Window captures stay shm | written against smithay's API, builds, and the announcements are tested with a fake GPU; **the rendering into a dmabuf has never run** (no GPU here), which is why it is off |
+| Screen capture for portals: ext-foreign-toplevel-list, ext-image-capture-source, ext-image-copy-capture (outputs and windows, `paint_cursors`); with wlr-screencopy this is what xdg-desktop-portal-wlr, OBS and browsers' screen sharing use. `uwc-portals.conf` (installed by `make install`) picks the wlr portal for ScreenCast and Screenshot | done; tested with xdg-desktop-portal, xdg-desktop-portal-wlr 0.7 and 0.8 and PipeWire, from `Start` to the picture; dmabufs with `capture-dmabuf` (below) |
+| Captures into dmabufs (`capture-dmabuf`: `"auto"`, true or false; udev only): wlr-screencopy (`linux_dmabuf`), ext-image-copy-capture (`dmabuf_device`, `dmabuf_format`) and hyprland-toplevel-export, for outputs, regions and windows; a client's dmabuf (checked for size and format) is rendered into directly and waited for. By default only screencopy offers them: xdg-desktop-portal-wlr before 0.8 refuses to share a screen otherwise | in a virtual machine the pictures are the same as in shared memory, also of a turned monitor; **not on a real GPU yet**, which is why it is not on for all |
 | Secret windows (`hide-from-capture`, for a rule): a black box in screenshots, recordings, shared screens and window previews (screencopy, both image-capture families); menus and the closing fade are left out. Titles still show in window lists | done |
 
 ### Underneath
@@ -155,12 +156,12 @@ one monitor, and the connector handling as rewritten since for monitor positions
 its mode, scale or transform changes).
 
 **In a virtual machine** (`tests/vm.py`) the same backend runs on a virtual card with two monitors: plugging them in and
-out (also while another terminal is in front), modes, scale, turning, blanking, a card that goes away and comes back,
-Ctrl+Alt+F3, and libinput with a trackpad that looks like Apple's to Linux, a touchscreen, a pen, a second keyboard with
-its lights and a lid. Not there: gamma, variable refresh rate, the hardware cursor (it cannot be seen), NVIDIA.
+out (also while another terminal is in front), modes, scale, turning, blanking, a card that goes away and comes back, a
+second card with a monitor of its own, Ctrl+Alt+F3, and libinput with a trackpad that looks like Apple's to Linux, a
+touchscreen, a pen, a second keyboard with its lights and a lid. Not there: gamma, variable refresh rate, the hardware
+cursor (it cannot be seen), NVIDIA, and two cards that can share a buffer (one card stands in for both).
 
-Limits: one GPU. Multiple outputs are scanned out per connector, each with its
-own view of the shared canvas.
+Multiple outputs are scanned out per connector, each with its own view of the shared canvas.
 
 **Real programs** (`tests/real.py`, nested in Xvfb): foot, waybar, swaylock, fuzzel, mako, grim, slurp, wf-recorder,
 wl-clipboard, xterm and xclip through Xwayland, mpv, swayidle, wlr-randr (also turning the monitor), kanshi, swaybg,
@@ -173,8 +174,7 @@ resizing, zooming and closing. Not tried: Blender on Wayland (pointer warp), way
 
 Not yet (roughly in the order to do them):
 
-1. **Try the dmabuf capture path** (`capture-dmabuf true`) with OBS, wf-recorder and a portal screen share on a real
-   GPU, fix what it turns up and make it the default. Window captures are shm only.
+1. **Dmabuf captures on a real GPU**: `capture-dmabuf true` with OBS, wf-recorder and a portal screen share, fix what
+   it turns up and make it the default.
 2. **Real hardware for what only simulations have tested**: several monitors (positions, hotplug, one with another
-   scale) and a drawing tablet.
-3. **Multi-GPU.**
+   scale), several video cards (`src/backend/across.rs`) and a drawing tablet.
