@@ -379,6 +379,8 @@ pub struct Config {
     /// Bounds of the zoom factor clients are asked to render for.
     pub zoom_render_scale_min: f64,
     pub zoom_render_scale_max: f64,
+    pub new_window_placement: crate::placement::Placement,
+    pub new_window_gap: f64,
     pub new_window_offset: i32,
     /// xcursor theme ("" = $XCURSOR_THEME, else "default") and size in px.
     pub cursor_theme: String,
@@ -551,6 +553,8 @@ impl Config {
             zoom_settle_ms: 200.0,
             zoom_render_scale_min: 1.0,
             zoom_render_scale_max: 3.0,
+            new_window_placement: crate::placement::Placement::Free,
+            new_window_gap: 16.0,
             new_window_offset: 32,
             cursor_theme: String::new(),
             cursor_size: 24,
