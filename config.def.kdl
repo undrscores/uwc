@@ -297,6 +297,10 @@ options {
 // next-layout only). `repeat=true` or `repeat=false`: whether it runs again and again while the key is held, at
 // the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows, scale-window and
 // tile-ratio repeat by themselves.
+// A modifier alone is a tap: `Mod { spawn "fuzzel"; }` runs when Super is let go and nothing else was pressed,
+// clicked or scrolled meanwhile. `on-release=true` does it for any key, whatever happened since; for push to talk:
+//     F13 { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0"; }
+//     F13 on-release=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 1"; }
 binds {
     Mod+T title="Terminal" { spawn "foot"; }
     Mod+Return title="Terminal" { spawn "foot"; }

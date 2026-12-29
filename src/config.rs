@@ -35,6 +35,17 @@ pub enum ModKey {
     Shift,
 }
 
+impl ModKey {
+    pub fn name(self) -> &'static str {
+        match self {
+            ModKey::Super => "Super",
+            ModKey::Alt => "Alt",
+            ModKey::Ctrl => "Ctrl",
+            ModKey::Shift => "Shift",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Mods {
     pub logo: bool,
@@ -177,6 +188,9 @@ pub struct KeyBind {
     pub when_locked: bool,
     /// `repeat=true|false`: whether it runs again and again while the key is held; None = as the action does.
     pub repeat: Option<bool>,
+    /// `on-release=true`: when the key is let go. A modifier key only counts when nothing else happened meanwhile
+    /// (a tap of Super opens the menu, Super+T does not).
+    pub on_release: bool,
 }
 
 impl KeyBind {
@@ -1255,16 +1269,7 @@ pub fn parse_combo(combo: &str, mod_key: ModKey) -> Result<(Mods, &str)> {
     let mut parts = combo.split('+').collect::<Vec<_>>();
     let key = parts.pop().filter(|k| !k.is_empty()).ok_or_else(|| anyhow!("empty key"))?;
     for m in parts {
-        let m = if m == "Mod" {
-            match mod_key {
-                ModKey::Super => "Super",
-                ModKey::Alt => "Alt",
-                ModKey::Ctrl => "Ctrl",
-                ModKey::Shift => "Shift",
-            }
-        } else {
-            m
-        };
+        let m = if m == "Mod" { mod_key.name() } else { m };
         match m {
             "Super" | "Logo" | "Win" => mods.logo = true,
             "Alt" => mods.alt = true,
@@ -1334,18 +1339,31 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
     if let Some(button) = button {
         return Ok(Bind::Mouse(MouseBind { mods, button, action }));
     }
-    let sym = xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE);
+    // A modifier by itself is a tap of that key, the left one.
+    let tap = match if key == "Mod" { mod_key.name() } else { key } {
+        "Super" | "Logo" | "Win" => Some("Super_L"),
+        "Alt" => Some("Alt_L"),
+        "Ctrl" | "Control" => Some("Control_L"),
+        "Shift" => Some("Shift_L"),
+        _ => None,
+    };
+    let sym = xkb::keysym_from_name(tap.unwrap_or(key), xkb::KEYSYM_CASE_INSENSITIVE);
     if sym.raw() == 0 {
         bail!("unknown key `{key}`");
     }
-    let mut bind = KeyBind { mods, sym: lower(sym), action, when_locked: false, repeat: None };
+    let on_release = tap.is_some();
+    let mut bind = KeyBind { mods, sym: lower(sym), action, when_locked: false, repeat: None, on_release };
     for (p, v) in n.props.iter().filter(|(p, _)| p != "title") {
         let on = v.as_bool().ok_or_else(|| anyhow!("`{p}` must be true or false"))?;
         match p.as_str() {
             "allow-when-locked" => bind.when_locked = on,
             "repeat" => bind.repeat = Some(on),
-            other => bail!("unknown bind property `{other}`; known: allow-when-locked, repeat, title"),
+            "on-release" => bind.on_release = on,
+            other => bail!("unknown bind property `{other}`; known: allow-when-locked, on-release, repeat, title"),
         }
+    }
+    if bind.on_release && bind.repeat == Some(true) {
+        bail!("a key that is let go cannot repeat");
     }
     // Whoever stands before a locked screen may not be you: nothing that touches your windows.
     let harmless =
@@ -1764,6 +1782,7 @@ mod tests {
             "binds { Mod+NoSuchKey { quit; } }",
             "binds { Mod+T repeat=3 { quit; } }",
             "binds { Mod+T when=true { quit; } }",
+            "binds { Mod+T on-release=true repeat=true { quit; } }",
             "binds { Mod+T allow-when-locked=true { quit; } }",
             "binds { Mod+MouseLeft repeat=true { drag-move; } }",
             "binds { Mod+T { enter-mode \"nope\"; } }",

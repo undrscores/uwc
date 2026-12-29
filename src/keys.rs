@@ -37,6 +37,18 @@ pub fn bind_runs(bind: &KeyBind, locked: bool, inhibited: bool) -> bool {
     }
 }
 
+/// `mods` as they are without modifier key `sym`.
+fn without(mods: Mods, sym: Keysym) -> Mods {
+    use Keysym as K;
+    match sym {
+        K::Super_L | K::Super_R => Mods { logo: false, ..mods },
+        K::Alt_L | K::Alt_R | K::Meta_L | K::Meta_R => Mods { alt: false, ..mods },
+        K::Control_L | K::Control_R => Mods { ctrl: false, ..mods },
+        K::Shift_L | K::Shift_R => Mods { shift: false, ..mods },
+        _ => mods,
+    }
+}
+
 /// What becomes of a key press.
 enum Take {
     Run(KeyBind),
@@ -53,6 +65,8 @@ pub struct Keys {
     /// whatever is going on by then, or the client would think the key is still down.
     taken: Vec<Keycode>,
     repeat: Option<Repeat>,
+    /// Keys that are down and have a bind for when they are let go.
+    releases: Vec<(Keycode, KeyBind)>,
     /// The key mode in use.
     pub mode: Option<String>,
 }
@@ -68,6 +82,12 @@ impl Uwc {
     /// A key went down or up.
     pub fn key(&mut self, code: Keycode, state: KeyState, time: u32) {
         let pressed = state == KeyState::Pressed;
+        let mut released = None;
+        if pressed {
+            self.not_a_tap();
+        } else if let Some(i) = self.keys.releases.iter().position(|(c, _)| *c == code) {
+            released = Some(self.keys.releases.remove(i).1);
+        }
         let kb = self.keyboard();
         let mut typed = false;
         let take = kb.input::<Take, _>(self, code, state, SERIAL_COUNTER.next_serial(), time, |state, mods, key| {
@@ -76,7 +96,7 @@ impl Uwc {
                 state.keys.taken.retain(|c| *c != code);
                 return if taken { FilterResult::Intercept(Take::Swallow) } else { FilterResult::Forward };
             }
-            let take = state.key_taken(mods_of(mods), &key);
+            let take = state.key_taken(mods_of(mods), code, &key);
             // Any key puts the list of binds away, and still does what it does. Escape only does that.
             let sym = key.modified_sym();
             let again = matches!(&take, Some(Take::Run(b)) if b.action == Action::ShowBinds);
@@ -122,12 +142,21 @@ impl Uwc {
             Some(Take::Swallow) | None => {}
         }
         self.switch_held(mods);
+        // (Something may have locked the screen since the key went down.)
+        if let Some(b) = released.filter(|b| bind_runs(b, self.is_locked(), self.shortcuts_inhibited())) {
+            self.run_action(&b.action);
+        }
         // A layout key (grp:alt_shift_toggle and friends) may have switched the layout.
         self.refresh_layout();
     }
 
+    /// Something else happens while keys are down: a modifier key among them is being held for that, not tapped.
+    pub fn not_a_tap(&mut self) {
+        self.keys.releases.retain(|(_, b)| !b.sym.is_modifier_key());
+    }
+
     /// What uwc does with a key press; None = it is the client's.
-    fn key_taken(&mut self, mods: Mods, key: &KeysymHandle<'_>) -> Option<Take> {
+    fn key_taken(&mut self, mods: Mods, code: Keycode, key: &KeysymHandle<'_>) -> Option<Take> {
         let (locked, inhibited) = (self.is_locked(), self.shortcuts_inhibited());
         let sym = key.modified_sym();
         let modifier = sym.is_modifier_key();
@@ -148,7 +177,7 @@ impl Uwc {
         let find = |binds: &[KeyBind]| {
             binds
                 .iter()
-                .find(|b| bind_runs(b, locked, inhibited) && b.mods == mods && syms.contains(&b.sym))
+                .find(|b| !b.on_release && bind_runs(b, locked, inhibited) && b.mods == mods && syms.contains(&b.sym))
                 .map(|b| Take::Run(b.clone()))
         };
         // The switcher has every key too. Its own binds step; with only one, Shift turns it around.
@@ -174,15 +203,26 @@ impl Uwc {
         if locked || inhibited {
             self.set_key_mode(None);
         }
+        // One for when it is let go. (Pressing a modifier key changes the modifiers, which is not what is meant.)
+        let others = without(mods, sym);
+        let on_release = |binds: &[KeyBind]| {
+            let fits = |b: &&KeyBind| b.on_release && b.mods == others && syms.contains(&b.sym);
+            binds.iter().find(|b| fits(b) && bind_runs(b, locked, inhibited)).cloned()
+        };
+        let mode = self.keys.mode.as_ref().and_then(|m| self.config.mode(m));
+        let release = mode.and_then(on_release).or_else(|| on_release(&self.config.keys));
+        // The client has to know about modifiers, always.
+        let hold = release.as_ref().filter(|_| !modifier).map(|_| Take::Swallow);
+        self.keys.releases.extend(release.map(|b| (code, b)));
         // A mode's own keys come first, then the binds that always work; no other key reaches a client.
         if let Some(mode) = self.keys.mode.as_ref().and_then(|m| self.config.mode(m)) {
-            return find(mode).or_else(|| find(&self.config.keys)).or(match sym {
+            return find(mode).or_else(|| find(&self.config.keys)).or(hold).or(match sym {
                 _ if modifier => None,
                 Keysym::Escape => Some(Take::LeaveMode),
                 _ => Some(Take::Swallow),
             });
         }
-        find(&self.config.keys)
+        find(&self.config.keys).or(hold)
     }
 
     /// `enter-mode` / `leave-mode`.
@@ -221,6 +261,7 @@ impl Uwc {
     /// Drop what a panic may have left half done.
     pub fn keys_reset(&mut self) {
         self.key_repeat_stop();
+        self.keys.releases.clear();
         self.set_key_mode(None);
         self.switch_key(SwitchKey::Cancel);
     }
@@ -232,7 +273,8 @@ mod tests {
 
     #[test]
     fn only_the_ways_out_run_while_locked_or_inhibited() {
-        let bind = |action| KeyBind { mods: Mods::default(), sym: Keysym::a, action, when_locked: false, repeat: None };
+        let (mods, sym) = (Mods::default(), Keysym::a);
+        let bind = |action| KeyBind { mods, sym, action, when_locked: false, repeat: None, on_release: false };
         let (vt, quit) = (bind(Action::SwitchVt(2)), bind(Action::Quit));
         let esc = bind(Action::ToggleShortcutsInhibit);
         let volume = KeyBind { when_locked: true, ..bind(Action::SpawnSh("true".into())) };
