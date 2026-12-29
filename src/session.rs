@@ -3,13 +3,16 @@
 //! Saved to `$XDG_STATE_HOME/uwc/session.json` (else `~/.local/state/uwc/session.json`) on quit and,
 //! when something changed, every few seconds (so a crash loses little): the tags in view, every
 //! tag's viewport and bookmarks, and every window's layout by app-id and title (canvas position or
-//! pinned screen spot, size, tags, own scale, minimized, fullscreen).
+//! pinned screen spot, size, tags, own scale, minimized, fullscreen, floated out of a layout), and every
+//! tag's tiling layout with the order of its windows.
 //!
 //! Views come back at startup. A window gets its saved layout when its app opens again: the first
 //! saved entry with the same app-id and title, else the same app-id; each entry is used once. The
 //! remembered layout wins over a rule's `open { }` (it is where you last put the window). Entries no
 //! window has claimed are kept in later saves, so an app you did not start this time still
-//! remembers its place. `session-restore false` turns all of it off.
+//! remembers its place. That goes for tiling too: a remembered window has a stand-in in its tag's order until
+//! its app opens, so tiles come back where they were whatever order the apps start in.
+//! `session-restore false` turns all of it off.
 
 use std::path::PathBuf;
 
@@ -24,6 +27,8 @@ use crate::{
 const VERSION: u32 = 1;
 /// Unclaimed entries kept at most (oldest dropped).
 const MAX_WINDOWS: usize = 200;
+/// Stand-ins are numbered from here, far from window ids.
+const STAND_INS: u32 = 0x8000_0000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedWindow {
@@ -44,6 +49,12 @@ pub struct SavedWindow {
     pub pin_mon: usize,
     #[serde(default)]
     pub fs_mon: usize,
+    /// Kept out of the tiling layouts. Absent in sessions written before it was saved (a rule decides then).
+    #[serde(default)]
+    pub floating: Option<bool>,
+    /// Stands for the window in a tiling order (`TileState::order`) until its app opens.
+    #[serde(skip)]
+    pub stand_in: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -72,8 +83,7 @@ pub struct SavedMonitor {
     pub bookmarks: Vec<Vec<Option<SavedView>>>,
 }
 
-/// One tag's tiling (tiling.rs): the layout, its split, and the canvas rect it works in. Window
-/// order is not saved (window ids do not outlive the compositor); windows tile in as their apps open.
+/// One tag's tiling (tiling.rs): the layout, its split, the canvas rect it works in and its windows in order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedTiling {
     pub layout: String,
@@ -85,6 +95,9 @@ pub struct SavedTiling {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// The windows in layout order, first = master, as indices into `Session::windows`.
+    #[serde(default)]
+    pub order: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -136,13 +149,15 @@ impl SavedWindow {
         open.fullscreen = self.fullscreen;
         open.pin_mon = self.pin_mon;
         open.fs_mon = self.fs_mon;
+        open.float = self.floating.unwrap_or(open.float);
     }
 }
 
 impl Uwc {
     /// The session as it is now: views, and the windows that are open plus the entries no window claimed.
     pub fn session_snapshot(&self) -> Session {
-        let mut windows: Vec<SavedWindow> = self
+        // Each window with what it goes by in a tiling order: its id, or its stand-in.
+        let mut windows: Vec<(u32, SavedWindow)> = self
             .clients
             .iter()
             // A window that hid itself (unmapped but it was here) keeps its place in the session.
@@ -154,7 +169,7 @@ impl Uwc {
                 };
                 // A fullscreen window is saved with the size it goes back to.
                 let size = if c.fullscreen { c.prev_size.unwrap_or(c.size()) } else { c.size() };
-                SavedWindow {
+                let w = SavedWindow {
                     app_id: c.app_id(),
                     title: c.title(),
                     x,
@@ -168,13 +183,15 @@ impl Uwc {
                     fullscreen: c.fullscreen,
                     pin_mon: c.pin_mon,
                     fs_mon: c.fs_mon,
-                }
+                    floating: Some(c.floating),
+                    stand_in: 0,
+                };
+                (c.id, w)
             })
             .collect();
-        windows.extend(self.session_pool.iter().cloned());
-        if windows.len() > MAX_WINDOWS {
-            windows.truncate(MAX_WINDOWS);
-        }
+        windows.extend(self.session_pool.iter().map(|w| (w.stand_in, w.clone())));
+        windows.truncate(MAX_WINDOWS);
+        let place = |id: &u32| windows.iter().position(|(w, _)| w == id);
         Session {
             version: VERSION,
             tagset: self.tagset,
@@ -202,10 +219,11 @@ impl Uwc {
                         y: t.area.loc.y,
                         w: t.area.size.w,
                         h: t.area.size.h,
+                        order: t.state.order.iter().filter_map(place).collect(),
                     })
                 })
                 .collect(),
-            windows,
+            windows: windows.into_iter().map(|(_, w)| w).collect(),
         }
     }
 
@@ -283,11 +301,30 @@ impl Uwc {
             t.state.ratio = st.ratio.map(|r| r.clamp(crate::tiling::MIN_RATIO, crate::tiling::MAX_RATIO));
             t.state.masters = st.masters.map(|n| n.clamp(1, crate::tiling::MAX_MASTERS));
             t.area = smithay::utils::Rectangle::new((st.x, st.y).into(), (st.w.max(1), st.h.max(1)).into());
+            // Each window once, whatever the file says.
+            let mut seen = std::collections::HashSet::new();
+            let order = st.order.iter().filter(|&&w| w < s.windows.len() && seen.insert(w));
+            t.state.order = order.map(|&w| STAND_INS + w as u32).collect();
         }
         tracing::info!("session: {} remembered windows from {}", s.windows.len(), path.display());
         self.session_pool = s.windows;
+        for (i, w) in self.session_pool.iter_mut().enumerate() {
+            w.stand_in = STAND_INS + i as u32;
+        }
         self.session_written = Some(text);
         self.damage();
+    }
+
+    /// The remembered entry for window `i`, which is opening: used up, and its place in the tiling orders is the
+    /// window's now.
+    pub fn session_claim(&mut self, i: usize) -> Option<SavedWindow> {
+        let c = &self.clients[i];
+        let saved = take(&mut self.session_pool, &c.app_id(), &c.title())?;
+        let id = c.id;
+        for t in &mut self.tiling.tags {
+            t.state.order.iter_mut().filter(|o| **o == saved.stand_in).for_each(|o| *o = id);
+        }
+        Some(saved)
     }
 
     /// Forget everything remembered (IPC `session forget`).
@@ -319,6 +356,8 @@ mod tests {
             fullscreen: false,
             pin_mon: 0,
             fs_mon: 0,
+            floating: Some(false),
+            stand_in: 0,
         }
     }
 
@@ -355,6 +394,7 @@ mod tests {
                     y: 20,
                     w: 1920,
                     h: 1080,
+                    order: vec![0],
                 }),
             ],
             windows: vec![w("foot", "a")],
@@ -370,5 +410,12 @@ mod tests {
         assert!(s.monitors.is_empty());
         assert_eq!(s.viewports.len(), 1);
         assert!(s.tiling.is_empty(), "sessions from before tiling was saved load with no layouts");
+        // And one from before the window order and floats were.
+        let old = "{\"version\":1,\"tagset\":1,\"tiling\":[{\"layout\":\"dwindle\",\"x\":0,\"y\":0,\"w\":9,\"h\":9}],\"windows\":[{\"app_id\":\"foot\",\"title\":\"\",\"x\":0.0,\"y\":0.0,\"width\":9,\"height\":9,\"tags\":1,\"pinned\":false,\"scale\":1.0,\"minimized\":false,\"fullscreen\":false}]}";
+        let s: Session = serde_json::from_str(old).unwrap();
+        assert!(s.tiling[0].as_ref().unwrap().order.is_empty());
+        let mut open = Open { float: true, ..Open::default() };
+        s.windows[0].apply(&mut open);
+        assert!(open.float, "a rule still decides then");
     }
 }

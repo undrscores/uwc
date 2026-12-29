@@ -148,7 +148,7 @@ impl Uwc {
         let mut open = crate::rules::resolve_open(&rules, &f);
         // Where it was last time wins over the rules (session restore).
         if self.config.session_restore {
-            if let Some(saved) = crate::session::take(&mut self.session_pool, &app_id, &title) {
+            if let Some(saved) = self.session_claim(i) {
                 saved.apply(&mut open);
             }
         }
