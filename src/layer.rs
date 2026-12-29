@@ -114,7 +114,7 @@ impl Uwc {
         (z.loc.x as f64, z.loc.y as f64, z.size.w as f64, z.size.h as f64)
     }
 
-    fn layer_under(&self, o: &Output, layer: WlrLayer, p: Point<f64, Logical>) -> Option<Under> {
+    fn layer_under(o: &Output, layer: WlrLayer, p: Point<f64, Logical>) -> Option<Under> {
         let map = layer_map_for_output(o);
         let l = map.layer_under(layer, p)?;
         let geo = map.layer_geometry(l)?;
@@ -157,11 +157,11 @@ impl Uwc {
             }
             return Some(u);
         }
-        if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Overlay, p)) {
+        if let Some(u) = o.as_ref().and_then(|o| Self::layer_under(o, WlrLayer::Overlay, p)) {
             return Some(u);
         }
         if !self.covered(m) {
-            if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Top, p)) {
+            if let Some(u) = o.as_ref().and_then(|o| Self::layer_under(o, WlrLayer::Top, p)) {
                 return Some(u);
             }
         }
@@ -177,7 +177,7 @@ impl Uwc {
         }
         if let Some(o) = &o {
             for l in [WlrLayer::Bottom, WlrLayer::Background] {
-                if let Some(u) = self.layer_under(o, l, p) {
+                if let Some(u) = Self::layer_under(o, l, p) {
                     return Some(u);
                 }
             }
@@ -213,10 +213,10 @@ impl Uwc {
     /// The focused layer surface wants the keyboard for itself (exclusive, on top or overlay).
     pub fn layer_focus_is_exclusive(&self) -> bool {
         let Some(f) = &self.layer_focus else { return false };
-        self.monitors.iter().any(|m| self.layer_exclusive_on(&m.output, f))
+        self.monitors.iter().any(|m| Self::layer_exclusive_on(&m.output, f))
     }
 
-    fn layer_exclusive_on(&self, o: &Output, f: &WlSurface) -> bool {
+    fn layer_exclusive_on(o: &Output, f: &WlSurface) -> bool {
         let map = layer_map_for_output(o);
         map.layer_for_surface(f, WindowSurfaceType::TOPLEVEL).is_some_and(|l| {
             l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
@@ -422,7 +422,7 @@ impl Uwc {
     }
 
     /// Move the layer surfaces of the old output to a new one (output hotplug, a new mode).
-    pub fn move_layers(&mut self, from: &Output, to: &Output) {
+    pub fn move_layers(from: &Output, to: &Output) {
         if from == to {
             return;
         }
@@ -480,11 +480,7 @@ impl Uwc {
     }
 
     /// Layer surface `l`, which is at `g`.
-    pub fn layer_details(
-        &self,
-        l: &smithay::desktop::LayerSurface,
-        g: smithay::utils::Rectangle<i32, Logical>,
-    ) -> crate::protocol::Layer {
+    pub fn layer_details(&self, l: &LayerSurface, g: Rectangle<i32, Logical>) -> crate::protocol::Layer {
         crate::protocol::Layer {
             namespace: l.namespace().to_string(),
             layer: layer_name(l.layer()),

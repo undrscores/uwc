@@ -319,6 +319,7 @@ impl Entry {
     fn upload(&mut self, r: &mut GlesRenderer) {
         let Some(d) = self.fresh.take() else { return };
         let mut most = 0;
+        // Safety: GL writes one number into `most`, which outlives the call.
         let asked = r.with_context(|gl| unsafe { gl.GetIntegerv(ffi::MAX_TEXTURE_SIZE, &mut most) });
         let most = if asked.is_ok() && most > 0 { most as usize } else { 4096 };
         let mut levels = Vec::new();

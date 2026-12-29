@@ -40,23 +40,23 @@ pub struct UserShaders {
     pub errors: std::collections::BTreeMap<String, String>,
 }
 
-const PRECISION: &str = r#"
+const PRECISION: &str = r"
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-"#;
+";
 
-const SDF: &str = r#"
+const SDF: &str = r"
 // Signed distance from p to a rounded rectangle centred at the origin.
 float rrect(vec2 p, vec2 halfsize, float r) {
     vec2 q = abs(p) - halfsize + vec2(r);
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2(0.0))) - r;
 }
-"#;
+";
 
-const BOX_HEAD: &str = r#"
+const BOX_HEAD: &str = r"
 uniform float alpha;
 uniform vec2 size;
 varying vec2 v_coords;
@@ -92,9 +92,9 @@ vec4 color_at(float t) {
     return mix(pick(i), pick(i + 1.0), s - i);
 }
 
-"#;
+";
 
-const BOX_MAIN: &str = r#"
+const BOX_MAIN: &str = r"
 void main() {
     vec2 p = v_coords * size;
     vec2 halfsize = u_box.zw * 0.5;
@@ -115,11 +115,11 @@ void main() {
 #endif
     gl_FragColor = color;
 }
-"#;
+";
 
 /// A user border shader: the built-in box's inputs, `border()` from the user's file in between, and a
 /// main that masks its result to the ring. `time` and `focused` are extra uniforms.
-const USER_BORDER_MAIN: &str = r#"
+const USER_BORDER_MAIN: &str = r"
 void main() {
     vec2 p = v_coords * size;
     vec2 halfsize = u_box.zw * 0.5;
@@ -140,9 +140,9 @@ void main() {
 #endif
     gl_FragColor = color;
 }
-"#;
+";
 
-const USER_BACKGROUND_HEAD: &str = r#"
+const USER_BACKGROUND_HEAD: &str = r"
 uniform float alpha;
 uniform vec2 size;
 varying vec2 v_coords;
@@ -152,9 +152,9 @@ uniform float tint;
 uniform float u_time;
 uniform vec2 u_view;
 uniform float u_zoom;
-"#;
+";
 
-const USER_BACKGROUND_MAIN: &str = r#"
+const USER_BACKGROUND_MAIN: &str = r"
 void main() {
     vec2 p = v_coords * size;
     vec4 c = background(p, size, u_time, u_view, u_zoom);
@@ -164,9 +164,9 @@ void main() {
 #endif
     gl_FragColor = color;
 }
-"#;
+";
 
-const SHADOW: &str = r#"
+const SHADOW: &str = r"
 uniform float alpha;
 uniform vec2 size;
 varying vec2 v_coords;
@@ -230,9 +230,9 @@ void main() {
 #endif
     gl_FragColor = color;
 }
-"#;
+";
 
-const ROUND: &str = r#"
+const ROUND: &str = r"
 //_DEFINES
 
 #if defined(EXTERNAL)
@@ -280,10 +280,10 @@ void main() {
 #endif
     gl_FragColor = color;
 }
-"#;
+";
 
 /// The picture behind the canvas (picture.rs): the texture is the picture with a frame of one pixel.
-const PICTURE: &str = r#"
+const PICTURE: &str = r"
 //_DEFINES
 
 #if defined(EXTERNAL)
@@ -330,10 +330,10 @@ void main() {
 #endif
     gl_FragColor = color;
 }
-"#;
+";
 
 /// The two passes of the dual Kawase blur (blur.rs): taps around each pixel, at `u_halfpixel * u_offset`.
-const BLUR_HEAD: &str = r#"
+const BLUR_HEAD: &str = r"
 //_DEFINES
 
 #if defined(EXTERNAL)
@@ -360,9 +360,9 @@ uniform float tint;
 
 uniform vec2 u_halfpixel;
 uniform float u_offset;
-"#;
+";
 
-const BLUR_DOWN: &str = r#"
+const BLUR_DOWN: &str = r"
 void main() {
     vec2 hp = u_halfpixel * u_offset;
     vec4 sum = texture2D(tex, v_coords) * 4.0;
@@ -372,9 +372,9 @@ void main() {
     sum += texture2D(tex, v_coords - vec2(hp.x, -hp.y));
     gl_FragColor = sum / 8.0 * alpha;
 }
-"#;
+";
 
-const BLUR_UP: &str = r#"
+const BLUR_UP: &str = r"
 void main() {
     vec2 hp = u_halfpixel * u_offset;
     vec4 sum = texture2D(tex, v_coords + vec2(-hp.x * 2.0, 0.0));
@@ -387,11 +387,11 @@ void main() {
     sum += texture2D(tex, v_coords + vec2(-hp.x, -hp.y)) * 2.0;
     gl_FragColor = sum / 12.0 * alpha;
 }
-"#;
+";
 
 /// One pass over a blurred backdrop applying uwc's tweaks (blur.rs): brightness and saturation
 /// multipliers, and speckle noise seeded per window so it does not shimmer between frames.
-const TWEAK: &str = r#"
+const TWEAK: &str = r"
 #if defined(EXTERNAL)
 #extension GL_OES_EGL_image_external : require
 #endif
@@ -424,7 +424,7 @@ void main() {
     c.rgb += (n - 0.5) * u_noise;
     gl_FragColor = c;
 }
-"#;
+";
 
 #[derive(Clone)]
 pub struct Shaders {

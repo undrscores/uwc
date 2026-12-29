@@ -7,7 +7,6 @@ use smithay::{
     delegate_content_type, delegate_cursor_shape, delegate_data_control, delegate_ext_data_control,
     delegate_keyboard_shortcuts_inhibit, delegate_single_pixel_buffer, delegate_virtual_keyboard_manager,
     delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_system_bell,
-    input::{keyboard::KeyboardHandle, SeatHandler},
     reexports::wayland_server::{protocol::wl_surface::WlSurface, DisplayHandle},
     wayland::{
         content_type::ContentTypeState,
@@ -140,6 +139,3 @@ impl Uwc {
         }
     }
 }
-
-#[allow(dead_code)]
-fn _assert_seat_handler<D: SeatHandler>(_: &KeyboardHandle<D>) {}

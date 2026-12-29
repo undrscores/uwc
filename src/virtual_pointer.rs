@@ -46,7 +46,7 @@ pub struct PointerData {
 }
 
 impl GlobalDispatch<ZwlrVirtualPointerManagerV1, ()> for Uwc {
-    fn can_view(client: smithay::reexports::wayland_server::Client, _: &()) -> bool {
+    fn can_view(client: Client, _: &()) -> bool {
         !crate::sandbox::is_sandboxed(&client)
     }
 
@@ -166,7 +166,7 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
                 let done = std::mem::take(&mut *f);
                 drop(f);
                 if done.any {
-                    state.virtual_axis(done);
+                    state.virtual_axis(&done);
                 }
             }
             _ => {}
@@ -175,7 +175,7 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
 }
 
 impl Uwc {
-    fn virtual_axis(&mut self, f: Frame) {
+    fn virtual_axis(&mut self, f: &Frame) {
         if self.is_locked() {
             return;
         }

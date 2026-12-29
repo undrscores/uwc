@@ -32,7 +32,7 @@ pub struct Buffers {
     pub dmabuf: smithay::wayland::dmabuf::DmabufState,
     pub dmabuf_global: Option<smithay::wayland::dmabuf::DmabufGlobal>,
     /// linux-drm-syncobj-v1 (explicit sync), when the GPU supports it.
-    pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    pub syncobj: Option<DrmSyncobjState>,
 }
 
 impl Default for Buffers {

@@ -96,7 +96,7 @@ complete -o default -F _uwc uwc
             let cases: String =
                 arguments().iter().map(|(c, words)| format!("        {c}) compadd {} ;;\n", words.join(" "))).collect();
             Some(format!(
-                r#"#compdef uwc
+                r"#compdef uwc
 # zsh completion for uwc, made by `uwc completions zsh`
 local -a main commands
 main=(
@@ -117,7 +117,7 @@ elif (( CURRENT == at + 1 )); then
     case $words[at] in
 {cases}    esac
 fi
-"#,
+",
                 list(MAIN),
                 list(&commands),
             ))

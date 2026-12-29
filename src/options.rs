@@ -113,7 +113,7 @@ impl OptValue for Option<Gradient> {
     }
     fn json(&self) -> Value {
         match self {
-            Some(g) => json!({"angle": g.angle, "colors": g.colors.iter().map(|c| c.json()).collect::<Vec<_>>()}),
+            Some(g) => json!({"angle": g.angle, "colors": g.colors.iter().map(OptValue::json).collect::<Vec<_>>()}),
             None => Value::Null,
         }
     }

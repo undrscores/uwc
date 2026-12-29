@@ -118,7 +118,7 @@ impl Uwc {
 impl FractionalScaleHandler for Uwc {
     // A client asked for fractional scale on a surface: make sure it hears the current value.
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let mut root = surface.clone();
+        let mut root = surface;
         while let Some(p) = smithay::wayland::compositor::get_parent(&root) {
             root = p;
         }

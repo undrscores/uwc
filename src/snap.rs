@@ -69,7 +69,7 @@ impl Uwc {
                     && c.pin.is_none()
                     && !c.fullscreen
             })
-            .map(|c| c.rect())
+            .map(super::state::Client::rect)
             .collect();
         let lines = |r: &Rectangle<f64, smithay::utils::Logical>, vertical: bool| -> Vec<(f64, (f64, f64))> {
             let (a, len, span) = if vertical {

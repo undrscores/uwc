@@ -22,7 +22,7 @@ use smithay::{
             Fourcc,
         },
         drm::{
-            compositor::FrameFlags,
+            compositor::{DrmCompositor, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
             DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, VrrSupport,
@@ -278,7 +278,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> Result<()> {
         })
         .map_err(|e| anyhow!("{e}"))?;
     // The loop sleeps until something happens; draw the first frame without waiting for that.
-    handle.insert_idle(|state| state.udev_render());
+    handle.insert_idle(Uwc::udev_render);
     Ok(())
 }
 
@@ -490,6 +490,7 @@ impl Uwc {
         // Safety: the EGL display and context live as long as the renderer, which owns them.
         let egl = unsafe { EGLDisplay::new(gbm.clone()) }.context("EGL display")?;
         let context = EGLContext::new(&egl).context("EGL context")?;
+        // Safety: the context is new and was never current on another thread.
         let renderer = unsafe { GlesRenderer::new(context) }.context("GLES renderer")?;
 
         let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
@@ -766,7 +767,7 @@ impl Uwc {
                 // Off: the monitor gets no signal, so its light goes out too.
                 if self.monitors.get(m).is_some_and(|m| !m.powered) {
                     if !out.dark {
-                        match out.drm_output.with_compositor(|c| c.clear()) {
+                        match out.drm_output.with_compositor(DrmCompositor::clear) {
                             Ok(()) => out.dark = true,
                             Err(e) => tracing::warn!("turning {} off: {e}", out.output.name()),
                         }

@@ -65,7 +65,7 @@ impl Uwc {
     fn paced_roots(&self, output: &Output) -> Vec<WlSurface> {
         let m = self.mon_by_output(output);
         let windows = self.clients.iter().filter(|c| m.is_some() && self.paced_by(c) == m);
-        let mut roots: Vec<WlSurface> = windows.filter_map(|c| c.surface()).collect();
+        let mut roots: Vec<WlSurface> = windows.filter_map(super::state::Client::surface).collect();
         let map = smithay::desktop::layer_map_for_output(output);
         roots.extend(map.layers().map(|l| l.wl_surface().clone()));
         roots
@@ -73,7 +73,7 @@ impl Uwc {
 
     /// Every window and layer surface.
     fn all_roots(&self) -> Vec<WlSurface> {
-        let mut roots: Vec<WlSurface> = self.clients.iter().filter_map(|c| c.surface()).collect();
+        let mut roots: Vec<WlSurface> = self.clients.iter().filter_map(super::state::Client::surface).collect();
         for m in &self.monitors {
             let map = smithay::desktop::layer_map_for_output(&m.output);
             roots.extend(map.layers().map(|l| l.wl_surface().clone()));

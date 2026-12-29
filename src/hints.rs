@@ -41,7 +41,7 @@ pub fn label_pixels(label: &str, typed: usize, px: i32, bg: [f32; 4], fg: [f32; 
 pub fn make_labels(keys: &[char], n: usize) -> Vec<String> {
     let k = keys.len().max(1);
     if n <= k {
-        return keys.iter().take(n).map(|c| c.to_string()).collect();
+        return keys.iter().take(n).map(ToString::to_string).collect();
     }
     // With pairs, no label may be the prefix of another, so every one has two characters.
     keys.iter().flat_map(|a| keys.iter().map(move |b| format!("{a}{b}"))).take(n).collect()
@@ -86,7 +86,7 @@ pub struct Hints {
 }
 
 /// What a key means to hint mode.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HintKey {
     Char(char),
     Backspace,

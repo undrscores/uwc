@@ -40,10 +40,10 @@ use crate::{
 #[derive(Default)]
 pub struct X11 {
     /// The X11 window manager, once Xwayland is up.
-    pub wm: Option<smithay::xwayland::X11Wm>,
+    pub wm: Option<X11Wm>,
     /// Keeps the Xwayland server source in the loop (dropping it would stop the server).
     #[allow(dead_code)]
-    server: Option<smithay::reexports::calloop::RegistrationToken>,
+    server: Option<calloop::RegistrationToken>,
     /// `DISPLAY` for the programs uwc starts, once it has an X server.
     pub display: Option<String>,
     /// Override-redirect windows (menus, tooltips): drawn on top, not managed.
@@ -65,10 +65,10 @@ pub enum SelectionOwner {
 }
 
 /// Index of a selection target in `X11::selection_owner`.
-pub fn sel_idx(ty: smithay::wayland::selection::SelectionTarget) -> usize {
+pub fn sel_idx(ty: SelectionTarget) -> usize {
     match ty {
-        smithay::wayland::selection::SelectionTarget::Clipboard => 0,
-        smithay::wayland::selection::SelectionTarget::Primary => 1,
+        SelectionTarget::Clipboard => 0,
+        SelectionTarget::Primary => 1,
     }
 }
 
@@ -101,15 +101,15 @@ impl Uwc {
 
     /// An X11 window asked to be mapped: it opens as any window does, with the rules, in a free spot. Where it asked
     /// to be on the screen only counts when the user said so (`-geometry`).
-    fn map_x11(&mut self, s: X11Surface) {
+    fn map_x11(&mut self, s: &X11Surface) {
         let _ = s.set_mapped(true);
-        if self.x11_client(&s).is_some() {
+        if self.x11_client(s).is_some() {
             return;
         }
         let id = self.stamps.next_id;
         self.stamps.next_id += 1;
         let mut c = Client::new(id, Shell::X11(Box::new(s.clone())), self.tagset());
-        c.limits = x11_limits(&s);
+        c.limits = x11_limits(s);
         // What it asked for before it was mapped.
         c.open.maximized = s.is_maximized().then_some(true);
         self.clients.push(c);
@@ -364,7 +364,7 @@ impl XwmHandler for Uwc {
     }
 
     fn map_window_request(&mut self, _: XwmId, s: X11Surface) {
-        self.map_x11(s);
+        self.map_x11(&s);
     }
 
     fn unmapped_window(&mut self, _: XwmId, s: X11Surface) {
