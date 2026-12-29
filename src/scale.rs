@@ -77,6 +77,7 @@ impl Uwc {
                 let wait = Duration::from_millis(self.config.zoom_settle_ms as u64);
                 let _ = self.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, state| {
                     if state.scale_gen == generation {
+                        state.touched = true;
                         if let Some(mon) = state.monitors.get_mut(m) {
                             mon.settled_zoom = mon.seen_zoom;
                         }

@@ -2515,6 +2515,43 @@ fn tags_are_separate_workspaces() {
 }
 
 #[test]
+fn a_moving_pointer_does_not_flood_subscribers() {
+    let mut uwc = Uwc::start("news", None);
+    let mut sub = UnixStream::connect(uwc.dir.join(format!("uwc-{}.sock", uwc.display))).unwrap();
+    writeln!(sub, "subscribe").unwrap();
+    sub.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    let mut lines = BufReader::new(sub);
+    let mut told = move || {
+        let (mut n, mut last) = (0, Value::Null);
+        let mut line = String::new();
+        while lines.read_line(&mut line).is_ok_and(|n| n > 0) {
+            (n, last) = (n + 1, serde_json::from_str(&line).unwrap());
+            line.clear();
+        }
+        (n, last)
+    };
+    told();
+    let mut p = Pointer::new(&uwc);
+    let start = Instant::now();
+    for _ in 0..200 {
+        p.p.motion(0, 1.0, 0.0);
+        p.p.frame();
+        p.c.sync();
+    }
+    let took = start.elapsed().as_millis() as u64;
+    let at = cursor(&uwc.state());
+    let (n, last) = told();
+    assert!((1..=3 + took / 100).contains(&n), "{n} snapshots in {took} ms");
+    assert_eq!(cursor(&last), at, "the last one says where it stopped");
+    // Something that did change is told at once, also right after that.
+    let start = Instant::now();
+    uwc.ok("view 2");
+    let (n, last) = told();
+    assert!(n >= 1 && start.elapsed() < Duration::from_millis(900));
+    assert_eq!(last["monitors"][0]["tags"][1]["active"], true);
+}
+
+#[test]
 fn subscribers_see_changes_coalesced() {
     let mut uwc = Uwc::start("sub", None);
     let mut sub = UnixStream::connect(uwc.dir.join(format!("uwc-{}.sock", uwc.display))).unwrap();
@@ -4019,6 +4056,32 @@ fn only_windows_in_view_draw_at_full_speed() {
     lock.unlock_and_destroy();
     l.sync();
     assert!(frame_wait(&mut c, &w.surface) < fast);
+}
+
+#[test]
+fn a_frame_asked_for_just_before_the_window_leaves_the_view_still_comes() {
+    let mut uwc = Uwc::start("frames-late", Some("options { view-ms 0; open-ms 0; }"));
+    let mut c = uwc.connect();
+    let w = c.window("A", 300, 200);
+    uwc.wait("A", |s| s["windows"].as_array().unwrap().len() == 1);
+    for (hide, show) in [("pan 5000 0", "pan -5000 0"), ("dpms off", "dpms on"), ("view 2", "view 1")] {
+        c.sync();
+        let qh = c.queue.handle();
+        let before = c.app.frames_done;
+        // The screen has just drawn something, so the answer is a refresh away and hiding is sooner.
+        uwc.ok("move 1 10 10");
+        w.surface.frame(&qh, ());
+        w.surface.commit();
+        c.conn.flush().unwrap();
+        uwc.ok(hide);
+        let start = Instant::now();
+        while c.app.frames_done == before {
+            assert!(start.elapsed() < Duration::from_secs(4), "{hide}: the program waits for ever");
+            c.dispatch_pending();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        uwc.ok(show);
+    }
 }
 
 #[test]

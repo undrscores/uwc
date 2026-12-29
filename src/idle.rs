@@ -24,12 +24,17 @@ impl Uwc {
     pub fn idle_update(&mut self) {
         self.idle_inhibitors.retain(|s| s.is_alive());
         let on = self.idle_inhibitors.iter().any(|s| self.surface_seen(s))
-            || self.clients.iter().any(|c| self.seen(c) && self.deco_for(c).inhibit_idle);
+            || (self.may_inhibit_idle() && self.clients.iter().any(|c| self.seen(c) && self.deco_for(c).inhibit_idle));
         if on != self.idle_inhibited {
             self.idle_inhibited = on;
             self.idle_notifier.set_is_inhibited(on);
             self.ipc.dirty = true;
         }
+    }
+
+    /// Some rule, or the option itself, has `inhibit-idle`: only then is it worth asking every window.
+    fn may_inhibit_idle(&self) -> bool {
+        self.config.deco.inhibit_idle || self.config.rules.iter().chain(&self.ipc_rules).any(|r| r.sets("inhibit-idle"))
     }
 
     /// Someone is there: they used an input device.

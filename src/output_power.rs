@@ -38,6 +38,10 @@ impl Uwc {
         for (p, _) in self.output_powers.iter().filter(|(_, n)| *n == name) {
             p.mode(mode(on));
         }
+        if !on {
+            // It draws no more frames, so what was on it is not told that way.
+            self.pace_slowly();
+        }
         self.damage();
     }
 

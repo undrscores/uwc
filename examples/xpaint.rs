@@ -82,6 +82,17 @@ fn main() {
                             (app.atom("_NET_WM_STATE_MAXIMIZED_VERT"), app.atom("_NET_WM_STATE_MAXIMIZED_HORZ"));
                         app.ask("_NET_WM_STATE", [u32::from(cmd == "maximize"), v, h, 1, 0]);
                     }
+                    ["title", title] => {
+                        let (name, kind) = (AtomEnum::WM_NAME, AtomEnum::STRING);
+                        app.conn.change_property8(PropMode::REPLACE, app.win, name, kind, title.as_bytes()).unwrap();
+                        app.conn.flush().unwrap();
+                    }
+                    // WM_HINTS with just the bit for urgency.
+                    ["urgent"] => {
+                        let (hints, data) = (AtomEnum::WM_HINTS, [256, 0, 0, 0, 0, 0, 0, 0, 0]);
+                        app.conn.change_property32(PropMode::REPLACE, app.win, hints, hints, &data).unwrap();
+                        app.conn.flush().unwrap();
+                    }
                     ["menu", x, y, w, h, color] => {
                         let id = app.window(
                             x.parse().unwrap(),

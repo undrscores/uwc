@@ -392,7 +392,7 @@ impl Uwc {
             }
         }
         self.hot_zone_check();
-        self.ipc.dirty = true;
+        self.ipc.pointer = true;
     }
 
     /// Send the pointer to `pos` (screen px): moves a drag, or tells the surface under it.

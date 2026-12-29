@@ -316,14 +316,19 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
             event_loop.run(None, &mut *state, |state| {
                 state.vrr_update();
                 state.udev_render();
-                state.sync_scales();
-                state.workspace_refresh();
-                state.toplevels_refresh();
+                if state.turn_changed() {
+                    state.sync_scales();
+                    state.workspace_refresh();
+                    state.toplevels_refresh();
+                    state.idle_update();
+                }
+                // Titles are in the IPC state too, so what changes this list marks that.
+                if state.ipc.dirty {
+                    state.ext_toplevels_refresh();
+                }
                 state.screencopy_flush();
-                state.ext_toplevels_refresh();
                 state.ext_capture_flush();
                 state.history_note();
-                state.idle_update();
                 state.ipc_flush();
                 let _ = state.display_handle.flush_clients();
             })

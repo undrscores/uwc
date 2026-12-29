@@ -389,6 +389,7 @@ impl XdgShellHandler for Uwc {
             prev_size: None,
             minimized: 0,
             swallowed_by: None,
+            waiting: false,
             open: Default::default(),
             scale: 1.0,
             fx: crate::state::Fx::REST,

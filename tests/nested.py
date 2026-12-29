@@ -621,8 +621,19 @@ def x11():
     focus_x_window()
     xdo("key", "a")
     check("what is typed reaches it", lambda: px(300, 200), (0x20, 0xd0, 0x20))
+    # Bars follow along through `subscribe`.
+    news = SP + "/run/news"
+    with open(news, "w") as f:
+        spawn(["./target/debug/uwc", "msg", "subscribe"], stdout=f)
+    hears = lambda text: text in open(news).read()
+    check("a subscriber starts with the state", lambda: hears('"X"'), True)
+    tell("title Renamed")
+    check("a new title is news", lambda: hears('"Renamed"'), True)
+    paint("W", 100, 100, "30d030")
+    tell("urgent")
+    check("so is wanting attention", lambda: find("Renamed")["urgent"], True)
     cmd(f"close {X}")
-    check("it closes", lambda: find("X"), None)
+    check("it closes", lambda: find("Renamed"), None)
 
 
 def ime():
