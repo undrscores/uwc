@@ -462,14 +462,13 @@ impl XdgShellHandler for Uwc {
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
-        // A request with no button held (a late or stale one) would start a drag nothing can end.
-        if self.buttons.down.is_empty() || self.is_locked() {
+        if !self.drag_asked(surface.wl_surface()) {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
             self.begin_move(i);
-            self.drag.from_client = self.drag.what.is_some();
         }
+        self.drag_answered();
     }
 
     fn resize_request(
@@ -479,13 +478,13 @@ impl XdgShellHandler for Uwc {
         _serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
-        if self.buttons.down.is_empty() || self.is_locked() {
+        if !self.drag_asked(surface.wl_surface()) {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
             self.begin_resize(i, crate::resize::Edges::of_xdg(edges));
-            self.drag.from_client = self.drag.what.is_some();
         }
+        self.drag_answered();
     }
 
     fn title_changed(&mut self, surface: ToplevelSurface) {

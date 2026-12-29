@@ -416,19 +416,8 @@ impl Uwc {
             ptr.frame(self);
             return;
         }
-        if let Some(drag) = self.drag.what {
-            // Moving a window refreshes the pointer, which lands here again: only the outermost
-            // call applies the drag (without this, any drag-move overflowed the stack).
-            if !std::mem::replace(&mut self.drag.in_motion, true) {
-                self.drag_motion(drag, pos);
-                self.drag.in_motion = false;
-                // A window that goes along with a drag-and-drop does not keep that from what is under it.
-                if self.carried().is_none() {
-                    return;
-                }
-            } else {
-                return;
-            }
+        if !self.drag.by_finger && self.drag_takes(pos) {
+            return;
         }
         // Canvas windows live in canvas px; pinned and fullscreen windows and layer surfaces in screen
         // px. The location handed to the seat is in the space of whatever is under the pointer, so
@@ -455,6 +444,20 @@ impl Uwc {
         let ptr = self.pointer();
         ptr.motion(self, focus, &MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time });
         ptr.frame(self);
+    }
+
+    /// What is dragged goes to `pos`. False if there is nothing, or if whoever is there has to hear of it too.
+    pub fn drag_takes(&mut self, pos: Point<f64, Logical>) -> bool {
+        let Some(drag) = self.drag.what else { return false };
+        // Moving a window refreshes the pointer, which lands here again: only the outermost
+        // call applies the drag (without this, any drag-move overflowed the stack).
+        if std::mem::replace(&mut self.drag.in_motion, true) {
+            return true;
+        }
+        self.drag_motion(drag, pos);
+        self.drag.in_motion = false;
+        // A window that goes along with a drag-and-drop does not keep that from what is under it.
+        self.carried().is_none()
     }
 
     fn drag_motion(&mut self, drag: Drag, pos: Point<f64, Logical>) {
@@ -527,9 +530,10 @@ impl Uwc {
             return;
         }
         // A tile is lifted out of its slot; where it is dropped decides what happens (tile_drop).
-        self.drag.what = Some(Drag::Move { id: c.id, start: self.cursor, orig: c.pin.unwrap_or(c.canvas) });
+        let start = self.drag_at();
+        self.drag.what = Some(Drag::Move { id: c.id, start, orig: c.pin.unwrap_or(c.canvas) });
         self.drag.along = Default::default();
-        self.drag.last = self.cursor;
+        self.drag.last = start;
         self.damage();
     }
 
@@ -571,6 +575,7 @@ impl Uwc {
             Drag::Resize { id, .. } => self.end_resize(id),
             Drag::Pan | Drag::TileResize { .. } => {}
         }
+        self.drag.by_finger = false;
         // The alignment lines go with the drag.
         if !std::mem::take(&mut self.drag.guides.list).is_empty() {
             self.deco_commit.increment();
@@ -604,7 +609,8 @@ impl Uwc {
         // The exception is the release that ends a drag: a client-requested move or resize runs under the
         // client's own implicit grab (its press), and it must still end the drag below.
         let ends_drag = state == ButtonState::Released && self.drag.what.is_some();
-        if self.pointer().is_grabbed() && !ends_drag {
+        // What a finger drags is not for the mouse to end, and there is one drag at a time.
+        if (self.pointer().is_grabbed() && !ends_drag) || self.drag.by_finger {
             return self.deliver_button(pen, button, state, time);
         }
         if state == ButtonState::Pressed {

@@ -647,10 +647,11 @@ impl Uwc {
         }
     }
 
-    /// The canvas point under the pointer, on the monitor it is on.
-    pub fn cursor_on_canvas(&self) -> Point<f64, Logical> {
-        let m = self.mon_at(self.cursor);
-        let local = self.cursor - self.origin_of(m);
+    /// The canvas point under the pointer or finger that drags, on the monitor it is on.
+    pub fn drag_on_canvas(&self) -> Point<f64, Logical> {
+        let at = self.drag_at();
+        let m = self.mon_at(at);
+        let local = at - self.origin_of(m);
         self.viewport_of(m).screen_to_canvas((local.x, local.y)).into()
     }
 
@@ -664,7 +665,7 @@ impl Uwc {
     pub fn tile_drop(&mut self, id: u32) {
         let Some(i) = self.client_index(id) else { return };
         let Some(region) = self.tile_region(i) else { return };
-        let p = self.cursor_on_canvas();
+        let p = self.drag_on_canvas();
         if self.tile_state(region).and_then(|s| s.layout) == Some(Layout::Row) {
             return self.row_drop(region, id, p);
         }

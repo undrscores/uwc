@@ -39,14 +39,12 @@ pub struct DndIcon {
 
 impl ClientDndGrabHandler for Uwc {
     fn started(&mut self, source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
-        let touch = self.touch.held.is_some();
+        let touch = self.buttons.down.is_empty() && self.touch.held.is_some();
         self.dnd.icon = icon.map(|surface| DndIcon { surface, offset: (0, 0).into(), touch });
         // A drag-and-drop goes by what is under the pointer or finger, not by what was pressed.
         self.buttons.held = None;
         self.touch.held = None;
-        if !touch {
-            self.carry_started(source);
-        }
+        self.carry_started(source, touch);
         self.damage();
     }
 

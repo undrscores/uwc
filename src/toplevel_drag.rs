@@ -3,7 +3,7 @@
 //! drag comes over another one it can go into.
 //!
 //! The window moves as in any drag (`Drag::Move`: the edges pan, it snaps, a tile is lifted and dropped), but the
-//! pointer goes on to whoever is under it: the drag-and-drop has to find where it could be dropped.
+//! pointer (or finger) goes on to whoever is under it: the drag-and-drop has to find where it could be dropped.
 
 use smithay::reexports::{
     wayland_protocols::xdg::toplevel_drag::v1::server::{
@@ -31,7 +31,7 @@ pub struct ToplevelDrag {
 #[derive(Default)]
 pub struct ToplevelDrags {
     all: Vec<ToplevelDrag>,
-    /// What is being dragged with the pointer.
+    /// What is being dragged.
     source: Option<WlDataSource>,
     /// The window that moves with it now.
     carried: Option<u32>,
@@ -57,7 +57,7 @@ impl Uwc {
     /// Where window `id` opens (canvas px, for its own scale) if it is torn off now.
     pub fn torn_off_at(&self, id: u32, scale: f64) -> Option<(f64, f64)> {
         let (_, (x, y)) = self.dragged_along().filter(|(w, _)| *w == id)?;
-        let p = self.cursor_on_canvas();
+        let p = self.drag_on_canvas();
         Some((p.x - x as f64 * scale, p.y - y as f64 * scale))
     }
 
@@ -65,7 +65,7 @@ impl Uwc {
     pub fn carry_begin(&mut self) {
         let Some((id, _)) = self.dragged_along() else { return };
         let Some(i) = self.client_index(id).filter(|&i| self.clients[i].mapped) else { return };
-        if self.drag.what.is_none() && !self.buttons.down.is_empty() {
+        if self.drag.what.is_none() && (self.drag.by_finger || !self.buttons.down.is_empty()) {
             self.begin_move(i);
             self.drag.from_client = self.drag.what.is_some();
             self.dnd.toplevels.carried = self.drag.what.map(|_| id);
@@ -82,11 +82,13 @@ impl Uwc {
     /// Something went wrong (see `recover` in main.rs): no window may stay out of the pointer's reach.
     pub fn carry_reset(&mut self) {
         (self.dnd.toplevels.carried, self.dnd.toplevels.source) = (None, None);
+        self.drag.by_finger = false;
     }
 
-    /// A drag-and-drop with the pointer began.
-    pub fn carry_started(&mut self, source: Option<WlDataSource>) {
+    /// A drag-and-drop began, with a finger or the pointer.
+    pub fn carry_started(&mut self, source: Option<WlDataSource>, by_finger: bool) {
         self.dnd.toplevels.source = source;
+        self.drag.by_finger = by_finger;
         self.carry_begin();
     }
 
@@ -102,8 +104,11 @@ impl Uwc {
                     (state.drag.what, state.drag.from_client) = (None, false);
                     state.tile_drop(id);
                 }
+                state.drag.by_finger = false;
                 state.refresh_pointer();
             });
+        } else {
+            self.drag.by_finger = false;
         }
     }
 }

@@ -257,7 +257,10 @@ noop!(wayland_client::protocol::wl_region::WlRegion);
 impl Dispatch<wl_touch::WlTouch, ()> for App {
     fn event(app: &mut Self, _: &wl_touch::WlTouch, e: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         app.pen.push(match e {
-            wl_touch::Event::Down { id, x, y, .. } => format!("touch {id} {x},{y}"),
+            wl_touch::Event::Down { serial, id, x, y, .. } => {
+                app.touch_serial = serial;
+                format!("touch {id} {x},{y}")
+            }
             wl_touch::Event::Motion { id, x, y, .. } => format!("move {id} {x},{y}"),
             wl_touch::Event::Up { id, .. } => format!("lift {id}"),
             _ => return,

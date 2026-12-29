@@ -431,7 +431,8 @@ impl Uwc {
             if d == id {
                 self.drag.what = None;
                 // Whoever got the press gets the release: the program, or nobody.
-                self.buttons.consumed = !std::mem::take(&mut self.drag.from_client);
+                let from_client = std::mem::take(&mut self.drag.from_client);
+                self.buttons.consumed |= !from_client && !self.drag.by_finger;
             }
         }
         self.carry_forget(id);

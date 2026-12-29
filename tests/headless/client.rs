@@ -76,6 +76,7 @@ pub struct App {
     /// Of the last time the pointer came to this client.
     pub pointer_serial: u32,
     pub button_serial: u32,
+    pub touch_serial: u32,
     /// What a drag-and-drop does: "enter N" with the id of the surface, "leave", "drop"; for its source "dropped"
     /// and "cancelled".
     pub dnd: Vec<String>,
@@ -194,6 +195,7 @@ impl Client {
             lock_serial: None,
             pointer_serial: 0,
             button_serial: 0,
+            touch_serial: 0,
             dnd: vec![],
             key_serial: 0,
             locked_mods: 0,

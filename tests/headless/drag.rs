@@ -237,6 +237,91 @@ fn a_torn_off_tab_goes_along_with_the_drag() {
 }
 
 #[test]
+fn a_finger_drags_windows_too() {
+    let options = "options { open-ms 0; move-ms 0; view-ms 0; snap-distance 0; edge-pan-size 20; edge-pan-speed 400 }";
+    let mut uwc = Uwc::start("fingers", Some(options));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let seat = c.bind_seat();
+    seat.get_touch(&qh, ());
+    let manager: wl_data_device_manager::WlDataDeviceManager = c.globals.bind(&qh, 3..=3, ()).unwrap();
+    let device = manager.get_data_device(&seat, &qh, ());
+    let drags: xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let tabs = c.window("Tabs", 300, 200);
+    let dock = c.window("Dock", 300, 200);
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let s = uwc.state();
+    uwc.ok(&format!("move {} 50 50", id(&s, "Tabs")));
+    uwc.ok(&format!("move {} 600 50", id(&s, "Dock")));
+    uwc.ok("home");
+    let touch = |uwc: &mut Uwc, c: &mut Client, what: &str| {
+        uwc.ok(&format!("touch {what}"));
+        c.sync();
+    };
+
+    // A tab is torn off, over another window, and dropped next to it. A second finger has no say in it.
+    touch(&mut uwc, &mut c, "down 0 100 60");
+    let source = manager.create_data_source(&qh, ());
+    source.offer("text/plain".into());
+    source.set_actions(wl_data_device_manager::DndAction::Move);
+    let drag = drags.get_xdg_toplevel_drag(&source, &qh, ());
+    device.start_drag(Some(&source), &tabs.surface, None, c.app.touch_serial);
+    touch(&mut uwc, &mut c, "move 0 200 400");
+    let _torn = c.window_asking("Torn", 200, 150, |t| drag.attach(t, 20, 10));
+    assert_eq!(rect4(&uwc.state(), "Torn"), (180, 390, 200, 150));
+    c.app.dnd.clear();
+    touch(&mut uwc, &mut c, "move 0 700 100");
+    assert_eq!(rect4(&uwc.state(), "Torn"), (680, 90, 200, 150));
+    assert_eq!(c.app.dnd, [format!("enter {}", dock.surface.id())]);
+    touch(&mut uwc, &mut c, "down 1 100 100");
+    touch(&mut uwc, &mut c, "move 1 150 120");
+    // The mouse goes its own way.
+    Pointer::new(&uwc).by(&mut uwc, 40.0, 0.0);
+    touch(&mut uwc, &mut c, "move 0 400 400");
+    assert_eq!(rect4(&uwc.state(), "Torn"), (380, 390, 200, 150));
+    touch(&mut uwc, &mut c, "up 0");
+    assert_eq!(c.app.dnd.last().map(String::as_str), Some("cancelled"), "{:?}", c.app.dnd);
+    touch(&mut uwc, &mut c, "move 1 200 200");
+    touch(&mut uwc, &mut c, "up 1");
+    assert_eq!(rect4(&uwc.state(), "Torn"), (380, 390, 200, 150), "it stays there");
+
+    // A title bar of the program's own: it asks for the window to be moved, and its finger is lifted in the end.
+    c.app.pen.clear();
+    touch(&mut uwc, &mut c, "down 0 650 60");
+    dock.toplevel._move(&seat, c.app.touch_serial);
+    c.sync();
+    touch(&mut uwc, &mut c, "move 0 660 90");
+    assert_eq!(rect4(&uwc.state(), "Dock"), (610, 80, 300, 200));
+    // Against the edge of the screen the view goes along, and the window with it.
+    touch(&mut uwc, &mut c, "move 0 1000 90");
+    let went = |s: &Value| num(&s["monitors"][0]["viewport"]["x"]) > 50.0;
+    let s = uwc.wait("the view to pan", went);
+    let view = num(&s["monitors"][0]["viewport"]["x"]);
+    assert!((num(&win(&s, "Dock")["x"]) - view - 950.0).abs() < 2.0, "{} {view}", win(&s, "Dock")["x"]);
+    touch(&mut uwc, &mut c, "move 0 500 90");
+    touch(&mut uwc, &mut c, "up 0");
+    assert_eq!(c.app.pen, ["touch 0 50,10", "lift 0"], "not told of what is not its own");
+    let at = rect4(&uwc.state(), "Dock");
+    uwc.ok("touch down 0 500 95");
+    touch(&mut uwc, &mut c, "move 0 550 95");
+    touch(&mut uwc, &mut c, "up 0");
+    assert_eq!(rect4(&uwc.state(), "Dock"), at, "the drag is over");
+    // From a corner.
+    c.app.asked = None;
+    touch(&mut uwc, &mut c, "down 0 500 95");
+    dock.toplevel.resize(&seat, c.app.touch_serial, xdg_toplevel::ResizeEdge::BottomRight);
+    c.sync();
+    touch(&mut uwc, &mut c, "move 0 540 125");
+    touch(&mut uwc, &mut c, "up 0");
+    assert_eq!(c.app.asked, Some((340, 230)));
+    // Too late: nothing is held any more.
+    dock.toplevel._move(&seat, c.app.touch_serial);
+    c.sync();
+    Pointer::new(&uwc).by(&mut uwc, 40.0, 0.0);
+    assert_eq!(rect4(&uwc.state(), "Dock"), at);
+}
+
+#[test]
 fn a_client_requested_move_ends_when_the_button_is_released() {
     use wayland_client::protocol::wl_pointer::ButtonState;
     let mut uwc = Uwc::start("clientmove", Some("options { open-ms 0\n move-ms 0\n view-ms 0 }"));
