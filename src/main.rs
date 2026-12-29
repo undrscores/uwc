@@ -227,7 +227,11 @@ fn run() -> Result<()> {
     if args.check {
         match Config::load(path.as_deref()) {
             Ok(_) => {
-                println!("config ok{}", path.as_ref().map(|p| format!(": {}", p.display())).unwrap_or_default());
+                match &path {
+                    Some(p) if !p.exists() => println!("config ok: there is no {}, so all is default", p.display()),
+                    Some(p) => println!("config ok: {}", p.display()),
+                    None => println!("config ok"),
+                }
                 return Ok(());
             }
             Err(e) => {

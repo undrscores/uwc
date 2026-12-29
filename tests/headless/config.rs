@@ -112,6 +112,23 @@ fn config_error_is_reported_and_old_config_kept() {
 }
 
 #[test]
+fn a_config_that_is_made_later_counts_from_then_on() {
+    let mut uwc = Uwc::start("later", None);
+    let file = uwc.dir.join("none.kdl");
+    let usual = uwc.cmd("get border-width")["value"].clone();
+    std::fs::write(&file, "options { border-width 9 }").unwrap();
+    uwc.wait("the new file to be read", |s| num(&s["config_rev"]) == 2.0);
+    assert_eq!(uwc.cmd("get border-width")["value"], 9);
+    // The same when it goes away and comes back, which is also how some editors save.
+    std::fs::remove_file(&file).unwrap();
+    uwc.wait("the defaults", |s| num(&s["config_rev"]) == 3.0);
+    assert_eq!(uwc.cmd("get border-width")["value"], usual);
+    std::fs::write(&file, "options { border-width 7 }").unwrap();
+    uwc.wait("the file that is back", |s| num(&s["config_rev"]) == 4.0);
+    assert_eq!(uwc.cmd("get border-width")["value"], 7);
+}
+
+#[test]
 fn saving_a_shader_file_reloads_it() {
     let mut uwc = Uwc::start("shader-watch", Some("options { background-shader \"bg.glsl\" }"));
     // Relative paths are next to the config file.
