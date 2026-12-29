@@ -9,15 +9,15 @@
 //! ```
 //!
 //! The pointer has to stay in the zone for `hot-zone-delay-ms` (so passing by does nothing), and the
-//! zone fires once per visit: leave it and come back to fire again. Zones are at the edges of the
-//! whole screen (all monitors together), `hot-zone-size` px deep; corners win over edges. Nothing
+//! zone fires once per visit: leave it and come back to fire again. Zones are at the ends of the
+//! screen (an edge with another monitor beyond it is not one), `hot-zone-size` px deep; corners win over edges. Nothing
 //! fires while a button is held, a drag is going on or the session is locked.
 
 use std::time::Duration;
 
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
-use crate::{config::Action, state::Uwc};
+use crate::{config::Action, monitors::Outer, state::Uwc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {
@@ -47,13 +47,13 @@ impl Zone {
     }
 }
 
-/// The zone at `(x, y)` in a screen of `(w, h)`, zones being `size` px deep.
-pub fn zone_at(p: (f64, f64), screen: (f64, f64), size: f64) -> Option<Zone> {
+/// The zone at `(x, y)` on a monitor of `(w, h)`, zones being `size` px deep, at its `outer` edges only.
+pub fn zone_at(p: (f64, f64), screen: (f64, f64), size: f64, outer: Outer) -> Option<Zone> {
     if size <= 0.0 {
         return None;
     }
-    let (l, r) = (p.0 < size, p.0 >= screen.0 - size);
-    let (t, b) = (p.1 < size, p.1 >= screen.1 - size);
+    let (l, r) = (outer.left && p.0 < size, outer.right && p.0 >= screen.0 - size);
+    let (t, b) = (outer.top && p.1 < size, outer.bottom && p.1 >= screen.1 - size);
     Some(match (l, r, t, b) {
         (true, _, true, _) => Zone::TopLeft,
         (_, true, true, _) => Zone::TopRight,
@@ -80,7 +80,8 @@ impl Uwc {
         if self.config.hot_zones.is_empty() {
             return;
         }
-        let zone = zone_at((self.cursor.x, self.cursor.y), self.global_size(), self.config.hot_zone_size);
+        let p = self.cursor - self.origin_of(self.cur);
+        let zone = zone_at((p.x, p.y), self.screen_size(), self.config.hot_zone_size, self.outer_edges());
         if zone == self.hot.zone {
             return;
         }
@@ -110,6 +111,8 @@ mod tests {
     #[test]
     fn corners_win_over_edges() {
         let s = (1000.0, 600.0);
+        let all = Outer { left: true, right: true, top: true, bottom: true };
+        let zone_at = |p, s, size| zone_at(p, s, size, all);
         assert_eq!(zone_at((0.0, 0.0), s, 2.0), Some(Zone::TopLeft));
         assert_eq!(zone_at((999.0, 0.0), s, 2.0), Some(Zone::TopRight));
         assert_eq!(zone_at((0.0, 599.0), s, 2.0), Some(Zone::BottomLeft));
@@ -121,5 +124,14 @@ mod tests {
         assert_eq!(zone_at((0.0, 0.0), s, 0.0), None, "size 0 turns zones off");
         assert_eq!(Zone::parse("bottom-left"), Some(Zone::BottomLeft));
         assert_eq!(Zone::parse("middle"), None);
+    }
+
+    #[test]
+    fn an_edge_shared_with_another_monitor_is_no_zone() {
+        let right_taken = Outer { left: true, right: false, top: true, bottom: true };
+        let s = (1000.0, 600.0);
+        assert_eq!(zone_at((999.0, 300.0), s, 2.0, right_taken), None);
+        assert_eq!(zone_at((999.0, 0.0), s, 2.0, right_taken), Some(Zone::Top));
+        assert_eq!(zone_at((0.0, 0.0), s, 2.0, right_taken), Some(Zone::TopLeft));
     }
 }

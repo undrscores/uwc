@@ -99,8 +99,8 @@ impl Uwc {
                 self.pointer_moved_by(event.delta_x(), event.delta_y(), Event::time_msec(&event));
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let (w, h) = self.global_size();
-                let p = event.position_transformed((w as i32, h as i32).into());
+                let g = self.global_rect();
+                let p = event.position_transformed(g.size.to_i32_round()) + g.loc;
                 self.pointer_moved_to(p, Event::time_msec(&event));
             }
             InputEvent::PointerButton { event } => {
@@ -146,8 +146,8 @@ impl Uwc {
             // is the left button, the pen's buttons are the buttons they report. (Pressure and
             // tilt are not forwarded: there is no tablet protocol yet.)
             InputEvent::TabletToolAxis { event } => {
-                let (w, h) = self.global_size();
-                let p = event.position_transformed((w as i32, h as i32).into());
+                let g = self.global_rect();
+                let p = event.position_transformed(g.size.to_i32_round()) + g.loc;
                 self.pointer_moved_to(p, Event::time_msec(&event));
             }
             InputEvent::TabletToolTip { event } => {
@@ -157,8 +157,8 @@ impl Uwc {
                     TabletToolTipState::Up => ButtonState::Released,
                 };
                 self.idle_notifier.notify_activity(&self.seat);
-                let (w, h) = self.global_size();
-                let p: Point<f64, Logical> = (event.x_transformed(w as i32), event.y_transformed(h as i32)).into();
+                let g = self.global_rect();
+                let p = event.position_transformed(g.size.to_i32_round()) + g.loc;
                 self.pointer_moved_to(p, Event::time_msec(&event));
                 self.pointer_button(BTN_LEFT, state, Event::time_msec(&event));
             }
@@ -395,12 +395,11 @@ impl Uwc {
 
     /// The pointer moved by `(dx, dy)` (a mouse, or a virtual pointer).
     pub fn pointer_moved_by(&mut self, dx: f64, dy: f64, t: u32) {
-        let (sw, sh) = self.global_size();
         let p: Point<f64, Logical> = (self.cursor.x + dx, self.cursor.y + dy).into();
         // A locked pointer consumes the motion (the client reads the deltas); a
         // confined one is kept inside the window.
         if let Some(p) = self.apply_pointer_constraint(p, (dx, dy), t) {
-            self.cursor = (p.x.clamp(0.0, sw - 1.0), p.y.clamp(0.0, sh - 1.0)).into();
+            self.cursor = crate::monitors::confine(&self.monitor_rects(), Some(self.cur), p);
             self.real_motion(t);
         }
     }
@@ -409,7 +408,7 @@ impl Uwc {
     pub fn pointer_moved_to(&mut self, p: Point<f64, Logical>, t: u32) {
         let d = (p.x - self.cursor.x, p.y - self.cursor.y);
         if let Some(p) = self.apply_pointer_constraint(p, d, t) {
-            self.cursor = p;
+            self.cursor = crate::monitors::confine(&self.monitor_rects(), None, p);
             self.real_motion(t);
         }
     }

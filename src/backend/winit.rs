@@ -36,7 +36,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Resul
     output.create_global::<Uwc>(&state.display_handle);
     output.change_current_state(Some(mode), Some(Transform::Flipped180), None, Some((0, 0).into()));
     output.set_preferred(mode);
-    state.add_monitor(output.clone(), (size.w, size.h).into());
+    state.add_monitor(output.clone());
     backend.window().set_cursor_visible(false);
 
     // GL clients need linux-dmabuf (Mesa's EGL has no other way in).
@@ -53,11 +53,9 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Resul
                     w.output.change_current_state(Some(Mode { size, refresh: 60_000 }), None, None, None);
                 }
                 if let Some(m) = state.monitors.first_mut() {
-                    m.size = (size.w, size.h).into();
-                    smithay::desktop::layer_map_for_output(&m.output).arrange();
-                    state.layout();
+                    m.size = crate::monitors::logical_size(&m.output);
                 }
-                state.damage();
+                state.monitors_changed();
             }
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::CloseRequested => state.loop_signal.stop(),

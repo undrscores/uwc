@@ -1,9 +1,8 @@
 //! A real session: libseat for device access and VT switching, udev for GPUs and hotplug, DRM/KMS +
 //! GBM + GLES for output, libinput for input.
 //!
-//! Scope for now: the primary GPU only, and one output on it (the state has one monitor until
-//! multi-monitor lands): the first connected connector that the config does not turn `off`. Connector
-//! hotplug rescans, so unplugging that output moves to the next one.
+//! Scope for now: the primary GPU only, with every connected connector on it that the config does not turn
+//! `off` as a monitor. Hotplug and config changes rescan the connectors.
 //!
 //! Frame pacing: a frame is rendered when something asked for one (`Uwc.redraw`) and the previous
 //! one has been scanned out (its vblank arrived). Frame callbacks go out right after a frame is queued;
@@ -224,6 +223,35 @@ fn pick_mode(
         tracing::warn!("no {w}x{h} mode on {}; using the preferred one", cfg.unwrap().name);
     }
     modes.iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)).or(modes.first()).copied()
+}
+
+/// How an output is to be set up: its mode, scale and transform.
+type Setup = (smithay::reexports::drm::control::Mode, f64, Transform);
+
+fn setup(info: &connector::Info, cfg: Option<&MonitorConfig>) -> Option<Setup> {
+    let mode = pick_mode(info.modes(), cfg)?;
+    Some((mode, cfg.and_then(|c| c.scale).unwrap_or(1.0), cfg.and_then(|c| c.transform).unwrap_or(Transform::Normal)))
+}
+
+/// An `Output` for a connector, knowing all its modes.
+fn new_output(info: &connector::Info) -> Output {
+    let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
+    let output = Output::new(
+        connector_name(info),
+        PhysicalProperties {
+            size: (mm_w as i32, mm_h as i32).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Unknown".into(),
+            model: "Unknown".into(),
+        },
+    );
+    for m in info.modes() {
+        output.add_mode(WlMode::from(*m));
+    }
+    if let Some(m) = pick_mode(info.modes(), None) {
+        output.set_preferred(WlMode::from(m));
+    }
+    output
 }
 
 fn connector_name(info: &connector::Info) -> String {
@@ -467,11 +495,19 @@ impl Uwc {
             .filter(|i| i.state() == connector::State::Connected && !i.modes().is_empty())
             .collect();
 
-        // Drop outputs that are gone, turned off by config, or when a full reinit is wanted.
+        // Drop outputs that are gone, turned off by config, or (after a config change) to be set up
+        // differently. The monitor of one that is only set up again stays, so its views, bars and pinned windows
+        // do too: `add_monitor` gives it the new output.
         let (kept, dropped): (Vec<Out>, Vec<Out>) = gpu.outs.drain(..).partition(|out: &Out| {
-            let still = connected.iter().any(|i| i.handle() == out.connector);
-            let off = monitors.iter().any(|m| m.name == out.output.name() && m.off);
-            let keep = still && !off && !reinit;
+            let info = connected.iter().find(|i| i.handle() == out.connector);
+            let cfg = monitors.iter().find(|m| m.name == out.output.name());
+            let (still, off) = (info.is_some(), cfg.is_some_and(|c| c.off));
+            let same = info.and_then(|i| setup(i, cfg)).is_some_and(|(mode, scale, transform)| {
+                out.output.current_mode() == Some(WlMode::from(mode))
+                    && out.output.current_scale().fractional_scale() == scale
+                    && out.output.current_transform() == transform
+            });
+            let keep = still && !off && (!reinit || same);
             if !keep {
                 tracing::info!("output {} {}", out.output.name(), if still && !off { "reconfigured" } else { "gone" });
             }
@@ -481,8 +517,12 @@ impl Uwc {
         for out in dropped {
             self.display_handle.remove_global::<Uwc>(out.global);
             drop(out.drm_output);
-            self.remove_monitor(out.output.name().as_str());
         }
+        self.off_outputs = connected
+            .iter()
+            .filter(|i| monitors.iter().any(|m| m.name == connector_name(i) && m.off))
+            .map(new_output)
+            .collect();
 
         for info in &connected {
             let name = connector_name(info);
@@ -500,28 +540,16 @@ impl Uwc {
                 .filter_map(|e| device.get_encoder(*e).ok())
                 .flat_map(|e| res.filter_crtcs(e.possible_crtcs()))
                 .find(|c| !gpu.outs.iter().any(|o| o.crtc == *c));
-            let (Some(crtc), Some(mode)) = (crtc, pick_mode(info.modes(), cfg)) else { continue };
+            let (Some(crtc), Some((mode, scale, transform))) = (crtc, setup(info, cfg)) else { continue };
 
-            let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
-            let output = Output::new(
-                name.clone(),
-                PhysicalProperties {
-                    size: (mm_w as i32, mm_h as i32).into(),
-                    subpixel: Subpixel::Unknown,
-                    make: "Unknown".into(),
-                    model: "Unknown".into(),
-                },
-            );
+            let output = new_output(info);
             let wl_mode = WlMode::from(mode);
-            let scale = cfg.and_then(|c| c.scale).unwrap_or(1.0);
-            let transform = cfg.and_then(|c| c.transform).unwrap_or(Transform::Normal);
             output.change_current_state(
                 Some(wl_mode),
                 Some(transform),
                 Some(Scale::Fractional(scale)),
                 Some((0, 0).into()),
             );
-            output.set_preferred(wl_mode);
             let global = output.create_global::<Uwc>(&self.display_handle);
 
             let drm_output = match gpu.manager.initialize_output::<_, UwcElement>(
@@ -540,7 +568,7 @@ impl Uwc {
                     continue;
                 }
             };
-            let logical = transform.transform_size(wl_mode.size).to_f64().to_logical(scale).to_i32_round();
+            let logical = crate::monitors::logical_size(&output);
             tracing::info!(
                 "output {name}: {}x{}@{:.2} scale {scale}, {}x{} logical",
                 wl_mode.size.w,
@@ -549,7 +577,7 @@ impl Uwc {
                 logical.w,
                 logical.h
             );
-            self.add_monitor(output.clone(), logical);
+            self.add_monitor(output.clone());
             // Windows already mapped need to know about the (new) output for their scale.
             for c in &self.clients {
                 if let Some(surface) = c.surface() {
@@ -562,9 +590,19 @@ impl Uwc {
             }
             gpu.outs.push(Out { crtc, connector: info.handle(), output, global, drm_output, pending: false });
         }
+        let gone: Vec<String> = self
+            .monitors
+            .iter()
+            .map(|m| m.output.name())
+            .filter(|n| !gpu.outs.iter().any(|o| o.output.name() == *n))
+            .collect();
+        for name in gone {
+            self.remove_monitor(&name);
+        }
         if gpu.outs.is_empty() {
             tracing::warn!("no usable output connected");
         }
+        crate::output_management::refresh(self);
         Ok(())
     }
 
