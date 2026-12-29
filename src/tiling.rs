@@ -22,8 +22,8 @@
 //! it announces, or one it shows by drawing bigger than it was told) gets the room it needs and the
 //! others share the rest.
 //!
-//! The session keeps each tag's layout, split and tile area (not the window order, and not which
-//! windows were floated): a restart brings the layout back and windows tile into it as their apps open.
+//! The session keeps each tag's layout, split, tile area and window order, and which windows were floated:
+//! a restart brings the layout back and windows return to their places in it as their apps open.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
@@ -48,7 +48,7 @@ pub struct TileState {
     pub ratio: Option<f64>,
     pub masters: Option<usize>,
     /// The windows in layout order, first = master. Windows not listed go after, in the order they
-    /// opened.
+    /// opened. After a restart it also has stand-ins for windows that are not back yet (session.rs).
     pub order: Vec<u32>,
 }
 
@@ -193,7 +193,8 @@ impl Uwc {
         // The remembered order keeps a window's place while it is floating or minimized for a while
         // and drops the ones that are gone; newcomers go last, in the order they opened.
         let known = self.tile_state(region).map(|s| s.order.clone()).unwrap_or_default();
-        let mut stored: Vec<u32> = known.into_iter().filter(|&id| self.client_index(id).is_some()).collect();
+        let expected = |id| self.client_index(id).is_some() || self.session_pool.iter().any(|w| w.stand_in == id);
+        let mut stored: Vec<u32> = known.into_iter().filter(|&id| expected(id)).collect();
         let newcomers: Vec<u32> = ids.iter().copied().filter(|id| !stored.contains(id)).collect();
         stored.extend(newcomers);
         let ordered: Vec<u32> = stored.iter().copied().filter(|id| ids.contains(id)).collect();
