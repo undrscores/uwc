@@ -16,6 +16,7 @@ mod export;
 mod ext_capture;
 mod extras;
 mod handlers;
+mod held;
 mod hints;
 mod hooks;
 mod hotzones;
@@ -27,6 +28,7 @@ mod ipc;
 mod kdl;
 mod layer;
 mod layout;
+mod monitors;
 mod options;
 mod output_management;
 mod output_power;
@@ -43,6 +45,7 @@ mod sessionlock;
 mod snap;
 mod state;
 mod sync;
+mod tablet;
 mod tiling;
 mod toplevels;
 mod touch;
@@ -195,7 +198,7 @@ fn run() -> Result<()> {
         BackendKind::Udev => backend::udev::init(&mut state, &handle)?,
     }
     tracing::info!("backend: {}", state.backend.name());
-    if state.config.xwayland && !matches!(state.backend, backend::Backend::Headless) {
+    if state.config.xwayland && !matches!(state.backend, backend::Backend::Headless(_)) {
         if let Err(e) = state.start_xwayland() {
             tracing::error!("xwayland: {e}");
         }

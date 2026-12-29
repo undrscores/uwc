@@ -361,7 +361,7 @@ pub struct Monitor {
     pub output: Output,
     /// Logical size in px (this monitor's screen).
     pub size: Size<i32, Logical>,
-    /// Where the monitor sits in the global input space: monitors tile left to right.
+    /// Where the monitor sits in the global input space (monitors.rs).
     pub origin: Point<f64, Logical>,
     /// This monitor's view of each tag: one canvas, one camera per monitor.
     pub vp: [Viewport; TAGCOUNT],
@@ -509,9 +509,13 @@ pub struct Uwc {
     pub pending_ghosts: std::collections::HashMap<u32, Ghost>,
     pub focus: Option<u32>,
     pub next_id: u32,
-    /// The monitors, left to right in the global input space. Each is another camera onto the one
-    /// canvas, with its own view of every tag.
+    /// The monitors. Each is another camera onto the one canvas, with its own view of every tag, somewhere
+    /// in the global input space (monitors.rs).
     pub monitors: Vec<Monitor>,
+    /// Monitors that went away, for their views when they come back.
+    pub gone_monitors: Vec<Monitor>,
+    /// Connected outputs that are turned off: not monitors, but heads a client can turn on again.
+    pub off_outputs: Vec<Output>,
     /// The monitor the pointer is on: where view actions (pan, zoom, overview, bookmarks) apply.
     pub cur: usize,
     /// The tags in use (shared by all monitors) and the ones shown before.
@@ -544,6 +548,9 @@ pub struct Uwc {
     pub pan_vel: (f64, f64),
     pub pan_sampled: Instant,
     pub touch: crate::touch::TouchState,
+    /// What the pointer's pressed button holds (held.rs), and the pen near a tablet (tablet.rs).
+    pub press: Option<crate::held::Held>,
+    pub pen: Option<crate::tablet::Pen>,
     pub selection_owner: [SelectionOwner; 2],
     pub primary_selection: smithay::wayland::selection::primary_selection::PrimarySelectionState,
     /// Pointer position at the previous step of a pan drag.
@@ -717,6 +724,8 @@ impl Uwc {
             focus: None,
             next_id: 1,
             monitors: Vec::new(),
+            gone_monitors: Vec::new(),
+            off_outputs: Vec::new(),
             cur: 0,
             tagset: 1,
             prev_tagset: 1,
@@ -734,6 +743,8 @@ impl Uwc {
             pan_vel: (0.0, 0.0),
             pan_sampled: Instant::now(),
             touch: Default::default(),
+            press: None,
+            pen: None,
             selection_owner: [SelectionOwner::None; 2],
             drag_last: (0.0, 0.0).into(),
             consumed_press: false,
@@ -800,99 +811,6 @@ impl Uwc {
 
     // ---- monitor / viewport -------------------------------------------------------------
 
-    /// Use `output` as a monitor. An output that replaces one with the same name (a mode change, a
-    /// hotplug of the same connector) keeps its views; a new one becomes another camera onto the
-    /// canvas, tiled to the right of the others.
-    pub fn add_monitor(&mut self, output: Output, size: Size<i32, Logical>) {
-        if let Some(i) = self.monitors.iter().position(|m| m.output.name() == output.name()) {
-            let old = self.monitors[i].output.clone();
-            if old != output {
-                self.move_layers(&old, &output);
-            }
-            self.monitors[i].output = output;
-            self.monitors[i].size = size;
-            self.layout();
-            let (w, h) = (size.w as f64, size.h as f64);
-            self.cursor = (self.cursor.x.clamp(0.0, w - 1.0), self.cursor.y.clamp(0.0, h - 1.0)).into();
-            self.damage();
-            return;
-        }
-        self.monitors.push(Monitor {
-            output,
-            size,
-            origin: (0.0, 0.0).into(),
-            vp: [Viewport::default(); TAGCOUNT],
-            overview: None,
-            bookmarks: [[None; 9]; TAGCOUNT],
-            target: None,
-            settled_zoom: 1.0,
-            seen_zoom: 1.0,
-            powered: true,
-        });
-        self.layout();
-        if self.monitors.len() == 1 {
-            self.cursor = (size.w as f64 / 2.0, size.h as f64 / 2.0).into();
-        }
-        crate::output_management::refresh(self);
-    }
-
-    /// Drop the monitor named `name` (its output went away); windows pinned or fullscreen on it
-    /// fall back to the first monitor.
-    pub fn remove_monitor(&mut self, name: &str) {
-        let Some(i) = self.monitors.iter().position(|m| m.output.name() == name) else { return };
-        self.monitors.remove(i);
-        for c in &mut self.clients {
-            if c.pin_mon == i {
-                c.pin_mon = 0;
-            } else if c.pin_mon > i {
-                c.pin_mon -= 1;
-            }
-            if c.fs_mon == i {
-                c.fs_mon = 0;
-            } else if c.fs_mon > i {
-                c.fs_mon -= 1;
-            }
-        }
-        for g in &mut self.ghosts {
-            if g.pin_mon == i {
-                g.pin_mon = 0;
-            } else if g.pin_mon > i {
-                g.pin_mon -= 1;
-            }
-            if g.fs_mon == i {
-                g.fs_mon = 0;
-            } else if g.fs_mon > i {
-                g.fs_mon -= 1;
-            }
-        }
-        if self.cur >= self.monitors.len() {
-            self.cur = 0;
-        }
-        self.layout();
-        let (w, h) = self.global_size();
-        self.cursor = (self.cursor.x.clamp(0.0, w - 1.0), self.cursor.y.clamp(0.0, h - 1.0)).into();
-        crate::output_management::refresh(self);
-        self.damage();
-    }
-
-    /// Where each monitor sits: tiled left to right, making up the global input space.
-    pub fn layout(&mut self) {
-        let mut x = 0.0;
-        for m in &mut self.monitors {
-            m.origin = (x, 0.0).into();
-            x += m.size.w as f64;
-        }
-    }
-
-    /// The monitor a global point is on (the first one, for points between monitors).
-    pub fn mon_at(&self, p: Point<f64, Logical>) -> usize {
-        self.monitors
-            .iter()
-            .position(|m| p.x >= m.origin.x && p.x < m.origin.x + m.size.w as f64)
-            .unwrap_or(self.cur)
-            .min(self.monitors.len().saturating_sub(1))
-    }
-
     /// The monitor that shows a window: the one it is pinned or fullscreened to, else the one whose
     /// view has its centre on screen (views can overlap; a window can be on several, and follow the
     /// view as it moves, like everything on the canvas).
@@ -936,14 +854,6 @@ impl Uwc {
     /// Where monitor `m` sits in the global input space.
     pub fn origin_of(&self, m: usize) -> Point<f64, Logical> {
         self.monitors.get(m).map(|x| x.origin).unwrap_or((0.0, 0.0).into())
-    }
-
-    /// The global input space: the monitors side by side.
-    pub fn global_size(&self) -> (f64, f64) {
-        (
-            self.monitors.iter().map(|m| m.size.w as f64).sum::<f64>(),
-            self.monitors.iter().map(|m| m.size.h as f64).fold(0.0, f64::max),
-        )
     }
 
     /// Whether the window is drawn anywhere at all.
@@ -1168,10 +1078,19 @@ impl Uwc {
             return None;
         }
         let v = crate::canvas::edge_pan_velocity(
-            (self.cursor.x, self.cursor.y),
-            self.global_size(),
+            {
+                let p = self.cursor - self.origin_of(self.cur);
+                (p.x, p.y)
+            },
+            self.screen_size(),
             self.config.edge_pan_size,
             self.config.edge_pan_speed,
+        );
+        // An edge with another monitor beyond it is for crossing, not for pushing against.
+        let o = self.outer_edges();
+        let v = (
+            if (v.0 < 0.0 && !o.left) || (v.0 > 0.0 && !o.right) { 0.0 } else { v.0 },
+            if (v.1 < 0.0 && !o.top) || (v.1 > 0.0 && !o.bottom) { 0.0 } else { v.1 },
         );
         (v != (0.0, 0.0)).then_some(v)
     }
@@ -1686,6 +1605,8 @@ impl Uwc {
         self.drag_from_client = false;
         self.hints_cancel();
         self.touch_cancel();
+        self.press = None;
+        self.pen_away(self.start_time.elapsed().as_millis() as u32);
         self.damage();
     }
 
@@ -2141,6 +2062,8 @@ impl Uwc {
                 self.cursor_theme.configure(&self.config.cursor_theme, self.config.cursor_size);
                 self.backend.config_changed(&self.config);
                 self.udev_scan_connectors();
+                self.headless_outputs();
+                self.monitors_changed();
                 self.config_error = None;
                 self.config_rev += 1;
                 self.deco_commit.increment();

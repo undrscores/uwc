@@ -12,7 +12,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{layer::Under, state::Uwc};
+use crate::{held::Held, layer::Under, state::Uwc};
 
 /// What a moved finger asks of the view: pan by `(dx, dy)` screen px, then scale by `zoom` about `at`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,21 +78,23 @@ pub struct TouchState {
     pub pinch: Pinch,
     /// The slots whose touch a client has.
     pub forwarded: HashSet<i32>,
+    /// What the first of them went down on: it gets them all until the last one lifts.
+    pub held: Option<Held>,
 }
 
 impl Uwc {
     pub fn touch_input_down<B: InputBackend>(&mut self, event: B::TouchDownEvent) {
         let slot = i32::from(event.slot());
-        let (w, h) = self.global_size();
-        let pos = event.position_transformed((w as i32, h as i32).into());
+        let g = self.global_rect();
+        let pos = event.position_transformed(g.size.to_i32_round()) + g.loc;
         let time = Event::time_msec(&event);
         self.touch_down(slot, pos, time);
     }
 
     pub fn touch_input_motion<B: InputBackend>(&mut self, event: B::TouchMotionEvent) {
         let slot = i32::from(event.slot());
-        let (w, h) = self.global_size();
-        let pos = event.position_transformed((w as i32, h as i32).into());
+        let g = self.global_rect();
+        let pos = event.position_transformed(g.size.to_i32_round()) + g.loc;
         let time = Event::time_msec(&event);
         self.touch_motion(slot, pos, time);
     }
@@ -105,6 +107,7 @@ impl Uwc {
     pub fn touch_cancel(&mut self) {
         self.touch.pinch = Pinch::default();
         self.touch.forwarded.clear();
+        self.touch.held = None;
         if let Some(t) = self.seat.get_touch() {
             t.cancel(self);
         }
@@ -116,6 +119,9 @@ impl Uwc {
         let local = pos - self.origin_of(self.cur);
         let tslot = TouchSlot::from(Some(slot as u32));
         let serial = SERIAL_COUNTER.next_serial();
+        if self.touch.forwarded.is_empty() {
+            self.touch.held = self.hold(pos);
+        }
         if self.is_locked() {
             let focus = self.lock_surface_on(self.cur).map(|s| (s.wl_surface().clone(), (0.0, 0.0).into()));
             if let (Some(t), true) = (self.seat.get_touch(), focus.is_some()) {
@@ -144,6 +150,7 @@ impl Uwc {
             None => {}
         }
         if focus.is_some() {
+            let location = self.touch_at(pos).unwrap_or(location);
             if let Some(t) = self.seat.get_touch() {
                 t.down(self, focus, &DownEvent { slot: tslot, location, serial, time });
                 t.frame(self);
@@ -179,12 +186,13 @@ impl Uwc {
         if !self.touch.forwarded.contains(&slot) {
             return;
         }
-        // The client keeps the touch it started: its location is in the space of whatever it went
-        // down on (canvas px for a window, screen px for a pinned one or a layer surface).
+        // The client keeps the touch it started, in the space of what it went down on; only a drag-and-drop
+        // goes by what is under the finger now.
         let tslot = TouchSlot::from(Some(slot as u32));
-        let (location, focus) = match self.under_touch(pos) {
-            Some((location, focus)) => (location, Some(focus)),
-            None => (local, None),
+        let (location, focus) = match (self.touch_at(pos), self.under_touch(pos)) {
+            (Some(at), _) => (at, None),
+            (None, Some((location, focus))) => (location, Some(focus)),
+            (None, None) => (local, None),
         };
         if let Some(t) = self.seat.get_touch() {
             t.motion(self, focus, &MotionEvent { slot: tslot, location, time });
@@ -202,6 +210,9 @@ impl Uwc {
             return;
         }
         if self.touch.forwarded.remove(&slot) {
+            if self.touch.forwarded.is_empty() {
+                self.touch.held = None;
+            }
             let tslot = TouchSlot::from(Some(slot as u32));
             let serial = SERIAL_COUNTER.next_serial();
             if let Some(t) = self.seat.get_touch() {
@@ -211,8 +222,13 @@ impl Uwc {
         }
     }
 
-    /// Location and focus for a moving touch: what is under it now. Smithay keeps the focus the
-    /// touch went down with, so this only has to be in the right coordinate space.
+    /// Where `pos` is for the surface that has the touches, in the space the first one was told in.
+    fn touch_at(&self, pos: Point<f64, Logical>) -> Option<Point<f64, Logical>> {
+        let h = self.touch.held.as_ref()?;
+        Some(h.origin + self.held_at(h, pos)?)
+    }
+
+    /// Location and focus of what is under a moving touch now.
     fn under_touch(&self, pos: Point<f64, Logical>) -> Option<(Point<f64, Logical>, Focus)> {
         match self.under(pos)? {
             Under::Window { surface, origin, location, .. } => Some((location, (surface, origin))),

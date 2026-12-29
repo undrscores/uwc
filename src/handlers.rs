@@ -67,6 +67,10 @@ impl CompositorHandler for Uwc {
         &client.get_data::<smithay::xwayland::XWaylandClientData>().unwrap().compositor_state
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.bg_effect.remove(surface);
+    }
+
     fn new_surface(&mut self, surface: &WlSurface) {
         Uwc::watch_buffer_readiness(surface);
     }
@@ -148,7 +152,7 @@ impl Uwc {
         let mut open = crate::rules::resolve_open(&rules, &f);
         // Where it was last time wins over the rules (session restore).
         if self.config.session_restore {
-            if let Some(saved) = crate::session::take(&mut self.session_pool, &app_id, &title) {
+            if let Some(saved) = self.session_claim(i) {
                 saved.apply(&mut open);
             }
         }
@@ -372,6 +376,8 @@ impl XdgShellHandler for Uwc {
                 }
                 if let Some(ptr) = seat.get_pointer() {
                     ptr.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+                    // The menu's grab replaces that of the press that opened it.
+                    self.press = None;
                 }
             }
             Err(e) => tracing::warn!("popup grab: {e}"),
@@ -546,7 +552,18 @@ impl DataDeviceHandler for Uwc {
     }
 }
 
-impl ClientDndGrabHandler for Uwc {}
+impl ClientDndGrabHandler for Uwc {
+    // A drag-and-drop goes by what is under the pointer or finger, not by what was pressed.
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        _icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        self.press = None;
+        self.touch.held = None;
+    }
+}
 impl ServerDndGrabHandler for Uwc {}
 
 impl OutputHandler for Uwc {}

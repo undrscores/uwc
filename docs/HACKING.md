@@ -14,7 +14,7 @@ cargo run -- -s foot                 # nested (winit) when WAYLAND_DISPLAY/DISPL
 cargo run -- --headless 1280x720     # no display, for tests
 cargo run -- -t                      # validate the config and exit
 cargo test                           # unit tests + end-to-end tests against a headless uwc
-python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, ImageMagick, PIL)
+python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, PIL); section names run only those
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
@@ -34,6 +34,7 @@ src/render.rs      the canvas as a list of render elements (zoom = RescaleRender
 src/protocol.rs    the IPC protocol, typed: Request (parsed from a line), the snapshot and events (serde)
 src/ipc.rs         control socket: connections, subscriptions, running requests
 src/layer.rs       wlr-layer-shell: hit-testing, keyboard interactivity, work area, drawing
+src/monitors.rs    where the monitors sit, adding and removing them, keeping the pointer on them (maths unit-tested)
 src/layout.rs      tiling layouts as pure maths (area + count + gaps -> rects; unit-tested)
 src/tiling.rs      per-tag tiling: when windows are re-placed, floating, the `tile` actions
 src/rules.rs       window rules and the per-window decoration settings (`Deco`)
@@ -55,6 +56,8 @@ src/cursor.rs      the pointer image (xcursor theme, animated cursors, client su
 src/output_management.rs  zwlr-output-management-v1: heads and apply
 src/output_power.rs       zwlr-output-power-management-v1: DPMS blanking
 src/extras.rs      small protocols: cursor-shape, data-control, virtual keyboard, shortcuts inhibit, xdg-foreign, ...
+src/held.rs        what a pressed button, pen or finger holds, and where the pointer is for it
+src/tablet.rs      drawing tablets: when a pen talks to a client (tablet-v2) and when it is a mouse
 src/touch.rs       touchscreen input and its pan/pinch gesture maths
 src/virtual_pointer.rs  wlr-virtual-pointer
 src/ext_capture.rs ext-foreign-toplevel-list and ext-image-copy-capture (portal screen sharing)

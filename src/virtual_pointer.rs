@@ -17,6 +17,7 @@ use smithay::{
             protocol::wl_pointer, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
         },
     },
+    utils::Point,
 };
 
 use crate::state::Uwc;
@@ -107,10 +108,10 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
                 drop(f);
                 if x_extent > 0 && y_extent > 0 {
                     state.idle_notifier.notify_activity(&state.seat);
-                    let (w, h) = state.global_size();
-                    let p =
-                        (x.min(x_extent) as f64 / x_extent as f64 * w, y.min(y_extent) as f64 / y_extent as f64 * h);
-                    state.pointer_moved_to(p.into(), time);
+                    let g = state.global_rect();
+                    let part = |v: u32, of: u32, len: f64| v.min(of) as f64 / of as f64 * len;
+                    let p = (part(x, x_extent, g.size.w), part(y, y_extent, g.size.h));
+                    state.pointer_moved_to(g.loc + Point::from(p), time);
                 }
             }
             R::Button { time, button, state: s } => {
@@ -186,6 +187,7 @@ impl Uwc {
                 frame = frame.stop(axis);
             }
         }
+        self.mouse_used(self.start_time.elapsed().as_millis() as u32);
         let ptr = self.pointer();
         ptr.axis(self, frame);
         ptr.frame(self);
