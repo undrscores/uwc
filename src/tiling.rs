@@ -580,7 +580,7 @@ impl Uwc {
     }
 
     /// The canvas point under the pointer, on the monitor it is on.
-    fn cursor_on_canvas(&self) -> Point<f64, Logical> {
+    pub fn cursor_on_canvas(&self) -> Point<f64, Logical> {
         let m = self.mon_at(self.cursor);
         let local = self.cursor - self.origin_of(m);
         self.viewport_of(m).screen_to_canvas((local.x, local.y)).into()

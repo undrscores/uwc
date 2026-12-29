@@ -10,6 +10,7 @@ use std::{
 };
 
 use serde_json::Value;
+use wayland_client::protocol::{wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source};
 use wayland_client::{
     globals::GlobalList,
     globals::{registry_queue_init, GlobalListContents},
@@ -51,6 +52,7 @@ use wayland_protocols::wp::{
     text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3},
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::xdg::toplevel_drag::v1::client::{xdg_toplevel_drag_manager_v1, xdg_toplevel_drag_v1};
 use wayland_protocols::xdg::{
     activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1},
     shell::client::{xdg_popup, xdg_positioner},
@@ -284,6 +286,10 @@ struct App {
     lock_serial: Option<u32>,
     /// Of the last time the pointer came to this client.
     pointer_serial: u32,
+    button_serial: u32,
+    /// What a drag-and-drop does: "enter N" with the id of the surface, "leave", "drop"; for its source "dropped"
+    /// and "cancelled".
+    dnd: Vec<String>,
     /// Of the last time the keyboard came to this client.
     key_serial: u32,
     /// The locked modifiers (Num Lock is 0x10, Caps Lock 0x2).
@@ -389,6 +395,8 @@ impl Client {
             lock_events: vec![],
             lock_serial: None,
             pointer_serial: 0,
+            button_serial: 0,
+            dnd: vec![],
             key_serial: 0,
             locked_mods: 0,
             constraint_events: vec![],
@@ -1030,7 +1038,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
             }
             E::Leave { .. } => "leave".into(),
             E::Motion { surface_x, surface_y, .. } => format!("motion {surface_x},{surface_y}"),
-            E::Button { button, state, .. } => format!("{} {button:#x}", if on(state) { "press" } else { "release" }),
+            E::Button { serial, button, state, .. } => {
+                app.button_serial = serial;
+                format!("{} {button:#x}", if on(state) { "press" } else { "release" })
+            }
             _ => return,
         });
     }
@@ -1064,6 +1075,46 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
 noop!(export_manager::HyprlandToplevelExportManagerV1);
 noop!(sc_manager::ZwlrScreencopyManagerV1);
 noop!(wp_pointer_warp_v1::WpPointerWarpV1);
+noop!(wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer);
+noop!(xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1);
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        e: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match e {
+            wl_data_device::Event::Enter { surface, .. } => app.dnd.push(format!("enter {}", surface.id())),
+            wl_data_device::Event::Leave => app.dnd.push("leave".into()),
+            wl_data_device::Event::Drop => app.dnd.push("drop".into()),
+            _ => {}
+        }
+    }
+    wayland_client::event_created_child!(App, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<wl_data_source::WlDataSource, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_data_source::WlDataSource,
+        e: wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match e {
+            wl_data_source::Event::DndDropPerformed => app.dnd.push("dropped".into()),
+            wl_data_source::Event::Cancelled => app.dnd.push("cancelled".into()),
+            _ => {}
+        }
+    }
+}
 noop!(xdg_activation_v1::XdgActivationV1);
 noop!(ext_idle_notifier_v1::ExtIdleNotifierV1);
 noop!(wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1);
@@ -4092,6 +4143,88 @@ fn a_program_can_put_the_pointer_elsewhere_on_its_window() {
     lock.destroy();
     c.sync();
     assert_eq!(cursor(&uwc.state()), (100.0, 100.0));
+}
+
+#[test]
+fn a_torn_off_tab_goes_along_with_the_drag() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("tabs", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0; snap 0 }"));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let seat = c.bind_seat();
+    let _pointer = seat.get_pointer(&qh, ());
+    let manager: wl_data_device_manager::WlDataDeviceManager = c.globals.bind(&qh, 3..=3, ()).unwrap();
+    let device = manager.get_data_device(&seat, &qh, ());
+    let drags: xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let tabs = c.window("Tabs", 300, 200);
+    let dock = c.window("Dock", 300, 200);
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let s = uwc.state();
+    uwc.ok(&format!("move {} 50 50", id(&s, "Tabs")));
+    uwc.ok(&format!("move {} 600 50", id(&s, "Dock")));
+    uwc.ok("home");
+    let mut p = Pointer::new(&uwc);
+    let start = |uwc: &mut Uwc, p: &mut Pointer, c: &mut Client| {
+        p.press(uwc, 0x110, Pressed);
+        c.sync();
+        let source = manager.create_data_source(&qh, ());
+        source.offer("text/plain".into());
+        source.set_actions(wl_data_device_manager::DndAction::Move);
+        let drag = drags.get_xdg_toplevel_drag(&source, &qh, ());
+        (source, drag)
+    };
+
+    // The tab leaves its window, and gets one of its own under the pointer.
+    p.to(&mut uwc, 100.0, 60.0);
+    let (source, drag) = start(&mut uwc, &mut p, &mut c);
+    device.start_drag(Some(&source), &tabs.surface, None, c.app.button_serial);
+    c.sync();
+    p.to(&mut uwc, 200.0, 400.0);
+    let torn = c.window_asking("Torn", 200, 150, |t| drag.attach(t, 20, 10));
+    assert_eq!(rect4(&uwc.state(), "Torn"), (180, 390, 200, 150));
+    p.to(&mut uwc, 500.0, 300.0);
+    assert_eq!(rect4(&uwc.state(), "Torn"), (480, 290, 200, 150));
+    c.sync();
+    c.app.dnd.clear();
+    // What is behind it is what it could be dropped on.
+    p.to(&mut uwc, 700.0, 100.0);
+    c.sync();
+    assert_eq!(c.app.dnd, [format!("enter {}", dock.surface.id())]);
+    p.to(&mut uwc, 400.0, 400.0);
+    p.press(&mut uwc, 0x110, Released);
+    c.sync();
+    assert_eq!(c.app.dnd.last().map(String::as_str), Some("cancelled"), "let go over nothing: {:?}", c.app.dnd);
+    let at = rect4(&uwc.state(), "Torn");
+    assert_eq!(at, (380, 390, 200, 150), "its window stays there");
+    p.by(&mut uwc, 30.0, 30.0);
+    assert_eq!(rect4(&uwc.state(), "Torn"), at, "for good");
+    let s = uwc.state();
+    assert_eq!(win(&s, "Torn")["focused"], true, "and takes the pointer again");
+    drag.destroy();
+    source.destroy();
+
+    // The only tab of a window: the window itself goes along. Its program takes it away over the other one.
+    let (source, drag) = start(&mut uwc, &mut p, &mut c);
+    drag.attach(&torn.toplevel, 0, 0);
+    device.start_drag(Some(&source), &torn.surface, None, c.app.button_serial);
+    c.sync();
+    p.to(&mut uwc, 750.0, 100.0);
+    let s = uwc.state();
+    assert_eq!(rect4(&s, "Torn"), (700, 60, 200, 150), "held where it was taken: {}", win(&s, "Torn"));
+    c.sync();
+    assert_eq!(c.app.dnd.last(), Some(&format!("enter {}", dock.surface.id())));
+    torn.surface.attach(None, 0, 0);
+    torn.surface.commit();
+    c.sync();
+    p.by(&mut uwc, 10.0, 0.0);
+    p.press(&mut uwc, 0x110, Released);
+    c.sync();
+    assert!(uwc.state()["windows"].as_array().unwrap().iter().all(|w| w["title"] != "Torn"));
+    // Nothing is held any more: the pointer goes about as before.
+    c.app.pointer.clear();
+    p.by(&mut uwc, 10.0, 0.0);
+    c.sync();
+    assert!(c.app.pointer.last().is_some_and(|e| e.starts_with("motion")), "{:?}", c.app.pointer);
 }
 
 #[test]

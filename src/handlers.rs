@@ -235,6 +235,10 @@ impl Uwc {
             let c = &mut self.clients[i];
             c.scale = open.scale.unwrap_or(1.0);
             c.tags = open.tags.unwrap_or(self.tagset);
+            let (id, scale) = (c.id, c.scale);
+            if let Some(at) = self.torn_off_at(id, scale) {
+                (open.position, open.pinned, open.minimized) = (Some(at), false, false);
+            }
             self.tile_begin(self.clients[i].tags);
             let (spot, in_view) = self.new_window_spot(i);
             let mut spot = (spot.x, spot.y);
@@ -314,7 +318,14 @@ impl Uwc {
         }
         // A new window goes straight to its slot; the others glide to theirs.
         self.retile_all_with(if first_map { crate::tiling::Glide::InstantFor(id) } else { crate::tiling::Glide::Ease });
-        if self.focus == Some(id) && self.hints.is_none() && self.row_of(id).is_some() {
+        if let Some(i) = self.client_index(id) {
+            // Torn off: under the pointer, whatever a layout had in mind.
+            if let Some(at) = self.torn_off_at(id, self.clients[i].scale) {
+                self.clients[i].canvas = at.into();
+                self.carry_begin();
+            }
+        }
+        if self.focus == Some(id) && self.hints.is_none() && self.row_of(id).is_some() && self.carried() != Some(id) {
             self.reveal(id);
         }
         self.refresh_pointer();
