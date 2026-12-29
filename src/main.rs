@@ -18,6 +18,7 @@ mod config;
 mod constraints;
 mod cursor;
 mod deco;
+mod direct;
 mod dnd;
 mod doctor;
 mod drag;

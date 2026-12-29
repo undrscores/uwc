@@ -31,13 +31,20 @@ use crate::state::Uwc;
 pub struct Buffers {
     pub dmabuf: smithay::wayland::dmabuf::DmabufState,
     pub dmabuf_global: Option<smithay::wayland::dmabuf::DmabufGlobal>,
+    /// What programs hear about them by default (a real session).
+    pub feedback: Option<smithay::wayland::dmabuf::DmabufFeedback>,
     /// linux-drm-syncobj-v1 (explicit sync), when the GPU supports it.
     pub syncobj: Option<DrmSyncobjState>,
 }
 
 impl Default for Buffers {
     fn default() -> Self {
-        Buffers { dmabuf: smithay::wayland::dmabuf::DmabufState::new(), dmabuf_global: None, syncobj: None }
+        Buffers {
+            dmabuf: smithay::wayland::dmabuf::DmabufState::new(),
+            dmabuf_global: None,
+            feedback: None,
+            syncobj: None,
+        }
     }
 }
 

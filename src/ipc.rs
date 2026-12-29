@@ -380,6 +380,7 @@ impl Uwc {
                     vrr_active: m.vrr,
                     hdr: m.hdr.on.map(|l| P::Hdr { white: l.white, peak: l.peak }),
                     tearing: m.tearing,
+                    direct: m.direct.now,
                     mirrors: {
                         let its = self.away.mirrors.iter().filter(|(_, of)| *of == m.output.name());
                         its.map(|(o, _)| o.name()).collect()

@@ -578,6 +578,8 @@ pub struct Monitor {
     pub hdr: Option<Hdr>,
     /// Its frames do not wait for its refresh now: a fullscreen window is on it that `tearing` lets do so.
     pub tearing: bool,
+    /// What it shows now is the picture of a fullscreen program itself, without any drawing (real session only).
+    pub direct: bool,
     /// The outputs that show the same (`mirror`).
     pub mirrors: Vec<String>,
     /// The white a night light made of it: how much red, green and blue is left (0-1). Null without one.

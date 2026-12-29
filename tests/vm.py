@@ -778,6 +778,68 @@ def hdr():
     draws("off", 0, GREEN, (800, 600))
 
 
+def straight():
+    return state()["monitors"][0]["direct"]
+
+
+def program(title, colour, *more):
+    """A window as large as the first monitor whose picture is on the video card; it writes down what it hears."""
+    out = open(f"{SHARE}/{title}.out", "w")
+    n.spawn([n.PAINT, "--gpu", *more, title, "1024", "768", colour], stdout=out)
+    return n.win(title)["id"]
+
+
+def direct():
+    """The picture of a fullscreen program goes to the monitor itself, and uwc draws nothing."""
+    start(TWO % "")
+    hears = lambda: open(SHARE + "/A.out").read().split("\n")[-2]
+    A = program("A", "ff0000")
+    draws("a window with its picture on the video card", 0)
+    n.check("uwc draws it", straight, False)
+    n.check("the program hears of no monitor", hears, "direct: false")
+    # (This card has no place of its own for the pointer: uwc draws that.)
+    mouse(3000, 0)
+    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
+    n.cmd(f"fullscreen {A}")
+    n.check("fullscreen, it goes straight", straight)
+    n.check("the program hears what the monitor takes", hears, "direct: true")
+    draws("the picture is right", 0)
+    B = paint("B", "00ff00")
+    n.cmd(f"focus {B}")
+    n.check("not with a window over it", straight, False)
+    n.check("the program is told", hears, "direct: false")
+    draws("the window over it", 0, GREEN)
+    n.cmd(f"close {B}")
+    n.check("and again", straight)
+    n.cmd("set direct-scanout false")
+    n.cmd(f"fullscreen {A}"); n.cmd(f"fullscreen {A}")
+    n.check("not when that is off", straight, False)
+    draws("the picture is there", 0)
+
+
+def direct_hdr():
+    """The same on a monitor in HDR mode, which takes only its own numbers."""
+    os.environ["UWC_DEBUG_HDR"] = "1"
+    start(TWO % "")
+    A = program("A", "ff0000")
+    # (The pointer is no HDR.)
+    mouse(3000, 0)
+    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
+    n.cmd(f"fullscreen {A}")
+    n.check("a fullscreen window goes straight", straight)
+    n.check("HDR mode", n.cmd("hdr Virtual-1 on").get("error"), None)
+    draws("its red is another number now", 0, (136, 83, 56))
+    n.check("which uwc works out", straight, False)
+    n.cmd(f"close {A}")
+    B = program("B", "884020", "--colors", "pq")
+    n.cmd(f"fullscreen {B}")
+    n.check("a game in HDR goes straight", straight)
+    draws("in its own numbers", 0, (0x88, 0x40, 0x20))
+    mouse(-600, 0)
+    n.check("not with the pointer on it", straight, False)
+    draws("the same numbers, drawn", 0, (0x88, 0x40, 0x20))
+
+
 def input():
     """Mouse, keyboard, trackpad, touchscreen, pen, lights and the lid, through libinput."""
     start('monitor "Virtual-1" { mode 1024 768 }\nmonitor "Virtual-2" { off }\n'
@@ -840,7 +902,7 @@ def input():
     n.check("and opens", said, "open")
 
 
-SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, hdr, input]}
+SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, hdr, direct, direct_hdr, input]}
 
 
 def inside(section):

@@ -21,6 +21,9 @@
 //!     cargo run --example paint -- --dragger "title" 300 200 ff3366   # a window that starts a drag-and-drop when
 //!                                                     # a button is pressed on it, with a green 60x40 icon 10 px
 //!                                                     # right of and below the pointer
+//!     cargo run --example paint -- --gpu "title" 300 200 ff3366   # its picture is in the memory of the video card;
+//!                                                     # prints "direct: true" when it hears that a monitor can show
+//!                                                     # that without uwc drawing it, and "direct: false" when not
 //!     cargo run --example paint -- --colors pq "title" 300 200 949494   # a window whose color is in HDR10's numbers
 //!                                                     # (or `p3`, Display P3's, or `linear`, amounts of light)
 
@@ -44,6 +47,9 @@ struct App {
     layer_size: Option<(u32, u32)>,
     /// The preferred fractional scale (1/120) when it changed and was not drawn for yet.
     new_scale: Option<u32>,
+    /// With `--gpu`: its video card, and whether a monitor can show buffers of this one itself.
+    gpu: u64,
+    direct: bool,
 }
 
 impl App {
@@ -89,6 +95,8 @@ fn main() {
     } else {
         a
     };
+    let gpu = a.get(1).is_some_and(|f| f == "--gpu");
+    let a: Vec<String> = a.into_iter().enumerate().filter(|(i, _)| *i != 1 || !gpu).map(|(_, a)| a).collect();
     let colors = a.get(1).is_some_and(|f| f == "--colors").then(|| a[2].clone());
     let a: Vec<String> = a.into_iter().skip(if colors.is_some() { 2 } else { 0 }).collect();
     let title = a.get(1).cloned().unwrap_or_else(|| "paint".into());
@@ -162,10 +170,48 @@ fn main() {
             px.extend_from_slice(&[b.saturating_add(k / 3), g.saturating_add(k / 3), r.saturating_add(k / 3), 255]);
         }
     }
-    let buf = buffer(&shm, &qh, w, h, &px);
+    let buf = match gpu {
+        true => gpu_buffer(&globals, &mut queue, &mut app, &surface, (w, h), &px),
+        false => buffer(&shm, &qh, w, h, &px),
+    };
     surface.attach(Some(&buf), 0, 0);
     surface.commit();
     app.run(&mut queue);
+}
+
+/// `px` (4 bytes a pixel, blue first) in the memory of the video card, as plain rows.
+fn gpu_buffer(
+    globals: &GlobalList,
+    queue: &mut EventQueue<App>,
+    app: &mut App,
+    surface: &wl_surface::WlSurface,
+    (w, h): (i32, i32),
+    px: &[u8],
+) -> wl_buffer::WlBuffer {
+    use std::os::unix::fs::MetadataExt;
+    use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
+    let qh = queue.handle();
+    let dmabuf: ZwpLinuxDmabufV1 = globals.bind(&qh, 4..=4, ()).unwrap();
+    dmabuf.get_surface_feedback(surface, &qh, ());
+    queue.roundtrip(app).unwrap();
+    let nodes = std::fs::read_dir("/dev/dri").unwrap().flatten().map(|e| e.path());
+    let node = nodes.into_iter().find(|p| p.metadata().is_ok_and(|m| m.rdev() == app.gpu)).expect("the device");
+    let gbm = gbm::Device::new(std::fs::File::options().read(true).write(true).open(node).unwrap()).unwrap();
+    let usage = gbm::BufferObjectFlags::SCANOUT | gbm::BufferObjectFlags::LINEAR;
+    let mut bo = gbm.create_buffer_object::<()>(w as u32, h as u32, gbm::Format::Xrgb8888, usage).expect("a buffer");
+    bo.map_mut(0, 0, w as u32, h as u32, |m| {
+        let stride = m.stride() as usize;
+        for (y, row) in px.chunks((w * 4) as usize).enumerate() {
+            m.buffer_mut()[y * stride..][..row.len()].copy_from_slice(row);
+        }
+    })
+    .unwrap();
+    let params = dmabuf.create_params(&qh, ());
+    let fd = bo.fd().unwrap();
+    // (0: plain rows. The driver in the virtual machine does not say so itself.)
+    params.add(fd.as_fd(), 0, 0, bo.stride(), 0, 0);
+    let flags = wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Flags::empty();
+    params.create_immed(w, h, gbm::Format::Xrgb8888 as u32, flags, &qh, ())
 }
 
 /// A window of 1-buffer-px black and white vertical stripes that redraws at whatever scale the
@@ -506,6 +552,34 @@ impl Dispatch<xdg_popup::XdgPopup, ()> for App {
         }
     }
 }
+impl
+    Dispatch<
+        wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        (),
+    > for App
+{
+    fn event(
+        app: &mut Self,
+        _: &wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        e: wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_v1::{Event, TrancheFlags};
+        match e {
+            Event::MainDevice { device } => {
+                app.gpu = u64::from_ne_bytes(device.try_into().unwrap());
+                app.direct = false;
+            }
+            Event::TrancheFlags { flags } => {
+                app.direct |= flags.into_result().is_ok_and(|f| f.contains(TrancheFlags::Scanout));
+            }
+            Event::Done => println!("direct: {}", app.direct),
+            _ => {}
+        }
+    }
+}
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for App {
     fn event(
         app: &mut Self,
@@ -632,6 +706,10 @@ macro_rules! noop {
     )*};
 }
 noop!(zwlr_layer_shell_v1::ZwlrLayerShellV1);
+noop!(
+    wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1
+);
 noop!(
     wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager,
     wayland_client::protocol::wl_data_source::WlDataSource,

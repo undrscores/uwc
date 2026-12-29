@@ -155,10 +155,15 @@ impl Description {
             && self.max == self.white
     }
 
-    /// The most light in it, where white is 1.
-    fn peak(&self) -> f64 {
+    /// The most light in it, where white is 1, for a monitor that can show `room`.
+    fn peak(&self, room: f64) -> f64 {
         let told = [self.target_light.map(|t| t.1), self.max_cll.map(f64::from).filter(|l| *l > 0.0)];
-        told.into_iter().flatten().reduce(f64::min).unwrap_or(self.max) / self.white
+        match told.into_iter().flatten().reduce(f64::min) {
+            Some(light) => light / self.white,
+            // Games let you say what your monitor can, and do not tell uwc: what is above it is just cut off then.
+            None if self.curve == Curve::Pq && room > 1.0 => room,
+            None => self.max / self.white,
+        }
     }
 
     /// Whether its colors can be made into others at all.
@@ -178,6 +183,12 @@ impl Description {
             Curve::Pq => (2.0, 1.0),
             Curve::Hlg => (3.0, 1.0),
         };
+        let peak = self.peak(room);
+        // What a monitor in HDR mode gets, and nothing in it that does not fit.
+        let is_light = self.curve == Curve::Pq
+            && self.primaries == Primaries::BT2020
+            && (self.max - 10000.0).abs() < 1.0
+            && peak <= room;
         Some(Conversion {
             curve,
             power: power as f32,
@@ -185,7 +196,8 @@ impl Description {
             // Column by column.
             matrix: std::array::from_fn(|i| matrix[i % 3][i / 3] as f32),
             room: room as f32,
-            peak: self.peak() as f32,
+            peak: peak as f32,
+            from_light: is_light.then_some(self.white),
         })
     }
 }
@@ -199,9 +211,15 @@ pub struct Conversion {
     matrix: [f32; 9],
     room: f32,
     peak: f32,
+    /// The white of numbers that a monitor in HDR mode can have as they are (direct.rs).
+    from_light: Option<f64>,
 }
 
 impl Conversion {
+    pub fn is_from_light(&self, white: f64) -> bool {
+        self.from_light.is_some_and(|w| (w - white).abs() < 0.5)
+    }
+
     pub fn uniforms(&self) -> Vec<Uniform<'static>> {
         // From here on the light is made to fit, less than it is below it.
         let knee = if self.peak > self.room { 0.6 * self.room } else { self.peak.max(1.0) };
@@ -404,5 +422,17 @@ mod tests {
         assert!((pq.scale - 49.26).abs() < 0.01 && pq.peak == pq.scale, "{pq:?}");
         let film = Description { max_cll: Some(812), ..Description::new(Primaries::BT2020, Curve::Pq) };
         assert_eq!(film.conversion(1.0).unwrap().peak, 4.0, "it says what is in it");
+    }
+
+    #[test]
+    fn what_a_monitor_in_hdr_mode_can_have_as_it_is() {
+        let hdr10 = Description::new(Primaries::BT2020, Curve::Pq);
+        let is = |d: Description, room| d.conversion(room).unwrap().is_from_light(203.0);
+        assert!(is(hdr10, 4.0) && !is(hdr10, 1.0));
+        assert!(!hdr10.conversion(4.0).unwrap().is_from_light(300.0), "its white is not that of the desktop");
+        assert!(is(Description { max_cll: Some(800), ..hdr10 }, 4.0));
+        assert!(!is(Description { max_cll: Some(1000), ..hdr10 }, 4.0), "more than there is room for is bent");
+        assert!(!is(Description::new(Primaries::DISPLAY_P3, Curve::Pq), 4.0));
+        assert!(!is(Description::new(Primaries::BT2020, Curve::Hlg), 4.0));
     }
 }
