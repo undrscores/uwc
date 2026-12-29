@@ -18,7 +18,7 @@ use smithay::{
 
 use crate::{
     layer::Under,
-    state::{Client, Fx, Uwc},
+    state::{Fx, Uwc},
 };
 
 /// The constraint on the surface under the pointer, while it is active.
@@ -162,23 +162,9 @@ impl PointerConstraintsHandler for Uwc {
         location: Point<f64, Logical>,
     ) {
         // Where the client wants the cursor while it holds the pointer locked.
-        if let Some((m, c)) = self.client_on(surface) {
-            let pl = self.place_on(m, c, &Fx::REST);
-            self.cursor = self.origin_of(m) + pl.origin + location.upscale(pl.zoom);
+        if let Some(p) = self.hold_surface(surface).and_then(|h| self.held_on_screen(&h, location)) {
+            self.cursor = crate::monitors::confine(&self.monitor_rects(), None, p);
             self.redraw = true;
         }
-    }
-}
-
-impl Uwc {
-    /// The client whose main surface this is, and the monitor it is on.
-    fn client_on(&self, surface: &WlSurface) -> Option<(usize, &Client)> {
-        let (i, m) = self
-            .clients
-            .iter()
-            .enumerate()
-            .find(|(_, c)| c.surface().as_ref() == Some(surface))
-            .map(|(i, c)| (i, self.mon_of(c)))?;
-        Some((m, &self.clients[i]))
     }
 }

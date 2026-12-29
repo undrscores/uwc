@@ -1,15 +1,15 @@
-//! Keyboard, pointer and drag handling. Everything the user does with an input device ends up here,
-//! whichever backend it came from.
+//! Pointer, gesture and drag handling. Everything the user does with an input device ends up here,
+//! whichever backend it came from (keys go on to keys.rs, pens to tablet.rs, touches to touch.rs).
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
-        GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, ProximityState, TabletToolButtonEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, GestureBeginEvent, GestureEndEvent,
+        GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
+        PointerButtonEvent, PointerMotionEvent, ProximityState, SwitchState, SwitchToggleEvent, TabletToolButtonEvent,
         TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
     },
     input::{
-        keyboard::{FilterResult, ModifiersState},
+        keyboard::ModifiersState,
         pointer::{
             AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
             GesturePinchEndEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, MotionEvent,
@@ -19,31 +19,27 @@ use smithay::{
 };
 
 use crate::{
-    config::{Action, ModKey, Mods, BTN_LEFT},
+    config::{Action, ModKey, BTN_LEFT},
+    hooks::Switch,
+    keys::mods_of,
     layer::Under,
     state::{Drag, Gesture, Uwc},
     tablet::{Act, Part},
 };
 
-fn mods_of(m: &ModifiersState) -> Mods {
-    Mods { logo: m.logo, alt: m.alt, ctrl: m.ctrl, shift: m.shift }
-}
-
-/// Whether a key bind may run now. While the session is locked, or a client holds the shortcuts (a
-/// VM, a remote desktop), only the ways out do: switching VT (so a lock client that died, or took the
-/// lock without meaning well, cannot trap you) and, for inhibited shortcuts, taking them back.
-pub fn bind_runs(action: &Action, locked: bool, inhibited: bool) -> bool {
-    match action {
-        Action::SwitchVt(_) => true,
-        Action::ToggleShortcutsInhibit => !locked,
-        _ => !locked && !inhibited,
-    }
-}
-
 impl Uwc {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
-        // Real user input, from whichever backend: it resets the idle timers (ext-idle-notify).
-        self.idle_notifier.notify_activity(&self.seat);
+        // Real user input, from whichever backend. Letting go of the key that turned the monitors off is none.
+        let nothing = match &event {
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } => true,
+            InputEvent::Keyboard { event } => event.state() == smithay::backend::input::KeyState::Released,
+            // Nor is closing the lid; opening it is.
+            InputEvent::SwitchToggle { event } => event.state() == SwitchState::On,
+            _ => false,
+        };
+        if !nothing {
+            self.user_active();
+        }
         if let InputEvent::PointerAxis { .. }
         | InputEvent::GestureSwipeBegin { .. }
         | InputEvent::GesturePinchBegin { .. }
@@ -52,58 +48,7 @@ impl Uwc {
             self.mouse_used(self.start_time.elapsed().as_millis() as u32);
         }
         match event {
-            InputEvent::Keyboard { event } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time_msec(&event);
-                let pressed = event.state() == KeyState::Pressed;
-                let kb = self.keyboard();
-                let action = kb.input::<Action, _>(
-                    self,
-                    event.key_code(),
-                    event.state(),
-                    serial,
-                    time,
-                    |state, modifiers, handle| {
-                        // Hint mode takes every key, pressed or released, away from binds and clients.
-                        if state.hints_active() && !state.is_locked() {
-                            let sym = handle.modified_sym();
-                            let key = if !pressed {
-                                crate::hints::HintKey::Ignore
-                            } else if sym == smithay::input::keyboard::Keysym::Escape {
-                                crate::hints::HintKey::Cancel
-                            } else if sym == smithay::input::keyboard::Keysym::BackSpace {
-                                crate::hints::HintKey::Backspace
-                            } else {
-                                match char::from_u32(smithay::input::keyboard::xkb::keysym_to_utf32(sym)) {
-                                    Some(c) if c.is_ascii_alphanumeric() => crate::hints::HintKey::Char(c),
-                                    _ => crate::hints::HintKey::Ignore,
-                                }
-                            };
-                            return FilterResult::Intercept(Action::Hint(key));
-                        }
-                        if pressed {
-                            let m = mods_of(modifiers);
-                            let (locked, inhibited) = (state.is_locked(), state.shortcuts_inhibited());
-                            for bind in &state.config.keys {
-                                if !bind_runs(&bind.action, locked, inhibited) {
-                                    continue;
-                                }
-                                if bind.mods == m
-                                    && handle.raw_syms().iter().any(|&s| crate::config::lower(s) == bind.sym)
-                                {
-                                    return FilterResult::Intercept(bind.action.clone());
-                                }
-                            }
-                        }
-                        FilterResult::Forward
-                    },
-                );
-                if let Some(a) = action {
-                    self.run_action(&a);
-                }
-                // A layout key (grp:alt_shift_toggle and friends) may have switched the layout.
-                self.refresh_layout();
-            }
+            InputEvent::Keyboard { event } => self.key(event.key_code(), event.state(), Event::time_msec(&event)),
             InputEvent::PointerMotion { event } => {
                 self.pointer_moved_by(event.delta_x(), event.delta_y(), Event::time_msec(&event));
             }
@@ -117,27 +62,21 @@ impl Uwc {
             }
             InputEvent::PointerAxis { event } => {
                 let time = Event::time_msec(&event);
-                let mods = self.keyboard().modifier_state();
-                if !self.is_locked() && self.mod_held(&mods) {
-                    let dy = event
-                        .amount(Axis::Vertical)
-                        .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 120.0 * 15.0))
-                        .unwrap_or(0.0);
-                    if dy != 0.0 {
-                        // Scrolling up (negative) zooms in. With Ctrl too, only the window under the pointer.
-                        let f = self.config.zoom_scroll.powf(-(dy / 15.0).clamp(-5.0, 5.0));
-                        let under = self.under(self.cursor).and_then(|u| u.window()).map(|i| self.clients[i].id);
-                        match under {
-                            Some(id) if mods.ctrl => self.scale_window(id, f, Some(self.cursor)),
-                            _ => self.zoom_by(f),
-                        }
-                    }
+                let px = |axis| {
+                    let notches = event.amount_v120(axis).map(|v| v / 120.0 * 15.0);
+                    event.amount(axis).or(notches).unwrap_or(0.0)
+                };
+                if self.wheel([px(Axis::Horizontal), px(Axis::Vertical)], Some(event.source()), time) {
                     return;
                 }
+                let device = event.device().name();
+                let factor = self.config.pointers.of(&device, event.source() == AxisSource::Finger).scroll_factor;
+                let factor = factor.unwrap_or(1.0);
                 let mut frame = AxisFrame::new(time).source(event.source());
                 for axis in [Axis::Horizontal, Axis::Vertical] {
-                    let v120 = event.amount_v120(axis);
-                    let amount = event.amount(axis).or_else(|| v120.map(|v| v * 15.0 / 120.0)).unwrap_or(0.0);
+                    let v120 = event.amount_v120(axis).map(|v| v * factor);
+                    let amount = event.amount(axis).map(|a| a * factor);
+                    let amount = amount.or_else(|| v120.map(|v| v * 15.0 / 120.0)).unwrap_or(0.0);
                     if amount != 0.0 {
                         frame = frame.relative_direction(axis, event.relative_direction(axis)).value(axis, amount);
                         if let Some(v) = v120 {
@@ -152,6 +91,14 @@ impl Uwc {
                 ptr.frame(self);
             }
             // Drawing tablets (tablet.rs).
+            InputEvent::SwitchToggle { event } => {
+                let which = match event.switch() {
+                    Some(smithay::backend::input::Switch::Lid) => Switch::Lid,
+                    Some(smithay::backend::input::Switch::TabletMode) => Switch::TabletMode,
+                    _ => return,
+                };
+                self.switched(which, event.state() == SwitchState::On);
+            }
             InputEvent::DeviceAdded { device } => self.tablet_added(&device),
             InputEvent::DeviceRemoved { device } => self.tablet_removed(&device),
             InputEvent::TabletToolProximity { event } => {
@@ -225,6 +172,7 @@ impl Uwc {
     /// client under the pointer. On a locked screen nothing happens; during a drag or grab the
     /// client gets it.
     pub(crate) fn gesture_swipe_begin(&mut self, fingers: u32, time: u32) {
+        self.not_a_tap();
         if self.is_locked() {
             return;
         }
@@ -282,6 +230,7 @@ impl Uwc {
     }
 
     pub(crate) fn gesture_pinch_begin(&mut self, fingers: u32, time: u32) {
+        self.not_a_tap();
         if self.is_locked() {
             return;
         }
@@ -422,7 +371,7 @@ impl Uwc {
         }
     }
 
-    fn mod_held(&self, m: &ModifiersState) -> bool {
+    pub fn mod_held(&self, m: &ModifiersState) -> bool {
         match self.config.mod_key {
             ModKey::Super => m.logo,
             ModKey::Alt => m.alt,
@@ -449,7 +398,7 @@ impl Uwc {
             }
         }
         self.hot_zone_check();
-        self.ipc.dirty = true;
+        self.ipc.pointer = true;
     }
 
     /// Send the pointer to `pos` (screen px): moves a drag, or tells the surface under it.
@@ -471,8 +420,13 @@ impl Uwc {
             if !std::mem::replace(&mut self.in_drag_motion, true) {
                 self.drag_motion(drag, pos);
                 self.in_drag_motion = false;
+                // A window that goes along with a drag-and-drop does not keep that from what is under it.
+                if self.carried().is_none() {
+                    return;
+                }
+            } else {
+                return;
             }
-            return;
         }
         // Canvas windows live in canvas px; pinned and fullscreen windows and layer surfaces in screen
         // px. The location handed to the seat is in the space of whatever is under the pointer, so
@@ -516,6 +470,21 @@ impl Uwc {
         };
         match drag {
             Drag::Move { id, start, orig } => {
+                // A maximized window comes loose once it is really dragged, not at the first pixel.
+                let mut orig = orig;
+                if let Some(i) = self.client_index(id).filter(|&i| self.clients[i].maximized.is_some()) {
+                    if (pos.x - start.x).hypot(pos.y - start.y) < crate::state::DRAG_THRESHOLD {
+                        return;
+                    }
+                    let m = self.mon_at(start);
+                    let local = start - self.origin_of(m);
+                    let held = match self.clients[i].pin {
+                        Some(_) => local,
+                        None => self.viewport_of(m).screen_to_canvas((local.x, local.y)).into(),
+                    };
+                    orig = self.unmaximize_under(i, held);
+                    self.drag = Some(Drag::Move { id, start, orig });
+                }
                 let (dx, dy) = delta(start, zooms(self, id).0);
                 match self.client_index(id) {
                     Some(i) if self.clients[i].pin.is_some() => {
@@ -528,16 +497,17 @@ impl Uwc {
                             self.guides.list = guides;
                             self.deco_commit.increment();
                         }
-                        self.move_client(id, x, y)
+                        self.move_client(id, x, y);
+                        self.drag_group_to(id, x - orig.x, y - orig.y);
                     }
                 }
             }
-            Drag::Resize { id, start, orig } => {
+            Drag::Resize { id, start, orig, edges } => {
                 let (dx, dy) = delta(start, zooms(self, id).1);
-                self.resize_client(id, orig.w + dx as i32, orig.h + dy as i32)
+                self.drag_resize(id, orig, edges, dx, dy);
             }
-            Drag::TileResize { region, start, ratio0, zoom } => {
-                self.tile_resize_to(region, ratio0, (pos.x - start.x) / zoom.max(1e-6));
+            Drag::TileResize { id, region, start, ratio0, zoom } => {
+                self.tile_resize_to(region, id, ratio0, (pos.x - start.x) / zoom.max(1e-6));
             }
             Drag::Pan => {
                 let (dx, dy) = (pos.x - self.drag_last.x, pos.y - self.drag_last.y);
@@ -556,22 +526,9 @@ impl Uwc {
         }
         // A tile is lifted out of its slot; where it is dropped decides what happens (tile_drop).
         self.drag = Some(Drag::Move { id: c.id, start: self.cursor, orig: c.pin.unwrap_or(c.canvas) });
+        self.drag_along = Default::default();
         self.drag_last = self.cursor;
-    }
-
-    pub fn begin_resize(&mut self, i: usize) {
-        let c = &self.clients[i];
-        if c.fullscreen {
-            return;
-        }
-        let (id, orig) = (c.id, c.size());
-        let zoom = self.place_at_rest(&self.clients[i]).zoom;
-        // A tile moves the split of its layout; anything else changes its own size.
-        self.drag = Some(match self.tile_begin_resize(id) {
-            Some((region, ratio0)) => Drag::TileResize { region, start: self.cursor, ratio0, zoom },
-            None => Drag::Resize { id, start: self.cursor, orig },
-        });
-        self.drag_last = self.cursor;
+        self.damage();
     }
 
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
@@ -605,6 +562,7 @@ impl Uwc {
 
     /// A button was pressed or released: a mouse's, or the `pen` part that acts as `button`.
     pub fn press_from(&mut self, pen: Option<Part>, button: u32, state: ButtonState, time: u32) {
+        self.not_a_tap();
         self.buttons_down.retain(|b| *b != button);
         if state == ButtonState::Pressed {
             self.buttons_down.push(button);
@@ -616,6 +574,10 @@ impl Uwc {
             }
             return;
         }
+        if self.pick_press(button, state, self.cursor) {
+            self.consumed_press = true;
+            return;
+        }
         // A grab (a popup menu, a drag-and-drop) takes the button: a press outside a grabbed popup
         // dismisses it, and is not also a focus change, a drag or a pan on top of that.
         // The exception is the release that ends a drag: a client-requested move or resize runs under the
@@ -625,6 +587,10 @@ impl Uwc {
             return self.deliver_button(pen, button, state, time);
         }
         if state == ButtonState::Pressed {
+            if self.switch_click(self.cursor) || self.notice_click(self.cursor) {
+                self.consumed_press = true;
+                return;
+            }
             let mods = mods_of(&self.keyboard().modifier_state());
             let hit = self.under(self.cursor);
             let under = hit.as_ref().and_then(Under::window);
@@ -633,11 +599,15 @@ impl Uwc {
             match bind {
                 // Over nothing, a move or resize bind falls through to the click handling below.
                 // Focusing raises the window, which reorders `clients`: find it again by id.
-                Some(Action::DragMove) => {
+                Some(a @ (Action::DragMove | Action::DragMoveGroup)) => {
                     if let Some(id) = under.map(|i| self.clients[i].id) {
                         self.focus_client(Some(id));
                         if let Some(i) = self.client_index(id) {
-                            self.begin_move(i);
+                            if a == Action::DragMoveGroup {
+                                self.begin_move_group(i);
+                            } else {
+                                self.begin_move(i);
+                            }
                         }
                         return;
                     }
@@ -646,7 +616,7 @@ impl Uwc {
                     if let Some(id) = under.map(|i| self.clients[i].id) {
                         self.focus_client(Some(id));
                         if let Some(i) = self.client_index(id) {
-                            self.begin_resize(i);
+                            self.begin_resize(i, None);
                         }
                         return;
                     }
@@ -654,6 +624,7 @@ impl Uwc {
                 Some(Action::DragPan) => {
                     self.drag = Some(Drag::Pan);
                     self.drag_last = self.cursor;
+                    self.damage();
                     return;
                 }
                 // Any other bind runs; the press is ours, so the client never sees it or its release.
@@ -669,6 +640,7 @@ impl Uwc {
                 (None | Some(Under::Layer { background: true, .. }), None) if button == BTN_LEFT => {
                     self.drag = Some(Drag::Pan);
                     self.drag_last = self.cursor;
+                    self.damage();
                     return;
                 }
                 // A click on a layer surface that takes keyboard input gives it the keyboard.
@@ -686,8 +658,10 @@ impl Uwc {
             }
         } else if let Some(drag) = self.drag.take() {
             // A tile that was carried goes where it was dropped.
-            if let Drag::Move { id, .. } = drag {
-                self.tile_drop(id);
+            match drag {
+                Drag::Move { id, .. } => self.tile_drop(id),
+                Drag::Resize { id, .. } => self.end_resize(id),
+                Drag::Pan | Drag::TileResize { .. } => {}
             }
             // The alignment lines go with the drag.
             if !std::mem::take(&mut self.guides.list).is_empty() {
@@ -705,22 +679,5 @@ impl Uwc {
             return;
         }
         self.deliver_button(pen, button, state, time);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_ways_out_run_while_locked_or_inhibited() {
-        let (vt, quit, esc) = (Action::SwitchVt(2), Action::Quit, Action::ToggleShortcutsInhibit);
-        assert!(bind_runs(&quit, false, false));
-        assert!(!bind_runs(&quit, true, false), "no binds on a locked screen");
-        assert!(!bind_runs(&quit, false, true), "nor while a client holds the shortcuts");
-        assert!(bind_runs(&vt, true, false), "but you can always leave for another VT");
-        assert!(bind_runs(&vt, false, true));
-        assert!(bind_runs(&esc, false, true), "and take the shortcuts back");
-        assert!(!bind_runs(&esc, true, true), "nothing else unlocks a lock");
     }
 }

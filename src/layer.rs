@@ -8,20 +8,23 @@
 //! until it unmaps or gives it up; on-demand surfaces take it when clicked. While a layer surface
 //! has the keyboard, window focus changes are remembered but not applied.
 
+use std::cell::Cell;
+
 use smithay::{
     backend::renderer::{
         element::{
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            AsRenderElements, Kind,
+            utils::RescaleRenderElement,
+            Id, Kind,
         },
         gles::GlesRenderer,
         utils::with_renderer_surface_state,
     },
     delegate_layer_shell,
-    desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager, WindowSurfaceType},
+    desktop::{layer_map_for_output, LayerSurface, PopupKind, WindowSurfaceType},
     output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
-    utils::{Logical, Point, Rectangle, Scale, SERIAL_COUNTER},
+    utils::{Logical, Physical, Point, Rectangle, Scale, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         shell::{
@@ -34,7 +37,25 @@ use smithay::{
     },
 };
 
-use crate::{blur::BlurParams, canvas::Area, deco::Shaders, render::UwcElement, state::Uwc};
+use crate::{
+    blur::{BlurElement, BlurParams, WindowBlur},
+    canvas::Area,
+    deco::{RoundedElement, Shaders},
+    focus::KeyTarget,
+    render::{Framed, UwcElement},
+    rules::Deco,
+    state::{Ghost, Pass, Plane, Uwc},
+};
+
+/// What drawing a layer surface's decoration needs to remember (in its user data).
+struct Drawn {
+    ids: [Id; 4],
+    /// Of the textures for the blur behind it.
+    blur_key: u32,
+    /// It has something to show; how far it is faded in (`layer-ms`).
+    mapped: Cell<bool>,
+    fade: Cell<f64>,
+}
 
 /// What is under a screen point.
 pub enum Under {
@@ -108,8 +129,9 @@ impl Uwc {
     }
 
     /// Topmost thing under global point `p` (the monitors side by side), in drawing order: overlay
-    /// layer, fullscreen windows, top layer, windows, bottom and background layers — all on the
-    /// monitor the point is on, in that monitor's coordinates.
+    /// layer, top layer, windows over a fullscreen one, fullscreen windows, the other windows, bottom and
+    /// background layers — all on the monitor the point is on, in that monitor's coordinates. A fullscreen window
+    /// that nothing is over covers the top layer too.
     pub fn under(&self, p: Point<f64, Logical>) -> Option<Under> {
         let p_global = p;
         let m = self.mon_at(p);
@@ -122,20 +144,8 @@ impl Uwc {
             location: h.location,
         };
         // Override-redirect X11 windows (menus, tooltips) are on top of everything.
-        for w in self.or_windows.iter().rev() {
-            if let Some(r) = self.or_geometry(w) {
-                if r.contains((p_global.x, p_global.y)) {
-                    if let Some(surface) = w.wl_surface() {
-                        return Some(Under::Layer {
-                            root: surface.clone(),
-                            surface,
-                            origin: r.loc - self.origin_of(m),
-                            interactive: false,
-                            background: false,
-                        });
-                    }
-                }
-            }
+        if let Some(u) = self.or_under(m, p) {
+            return Some(u);
         }
         if let Some(mut u) = self.ime_popup_under(p_global) {
             if let Under::Layer { origin, .. } = &mut u {
@@ -146,17 +156,19 @@ impl Uwc {
         if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Overlay, p)) {
             return Some(u);
         }
-        if let Some(h) = self.window_under(m, p, true) {
+        if !self.covered(m) {
+            if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Top, p)) {
+                return Some(u);
+            }
+        }
+        if let Some(h) = self.window_under(m, p, Pass::Over).or_else(|| self.window_under(m, p, Pass::Fullscreen)) {
             return Some(window(h));
         }
         // Under a fullscreen window everything is covered by fullscreen-bg: nothing there takes the pointer.
-        if self.clients.iter().any(|c| c.fullscreen && self.visible_on(m, c)) {
+        if self.in_pass(m, Pass::Fullscreen).next().is_some() {
             return None;
         }
-        if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Top, p)) {
-            return Some(u);
-        }
-        if let Some(h) = self.window_under(m, p, false) {
+        if let Some(h) = self.window_under(m, p, Pass::Canvas) {
             return Some(window(h));
         }
         if let Some(o) = &o {
@@ -173,11 +185,12 @@ impl Uwc {
     /// A session lock takes it over: the lock surface of the pointer's monitor gets every key.
     pub fn update_keyboard_focus(&mut self) {
         let target = if self.is_locked() {
-            self.lock_surface_on(self.cur).map(|s| s.wl_surface().clone())
+            self.lock_surface_on(self.cur).map(|s| KeyTarget::new(s.wl_surface().clone(), None))
+        } else if let Some(layer) = &self.layer_focus {
+            Some(KeyTarget::new(layer.clone(), None))
         } else {
-            self.layer_focus
-                .clone()
-                .or_else(|| self.focus.and_then(|id| self.client_index(id)).and_then(|i| self.clients[i].surface()))
+            let c = self.focus.and_then(|id| self.client_index(id)).map(|i| &self.clients[i]);
+            c.and_then(|c| Some(KeyTarget::new(c.surface()?, c.x11())))
         };
         let kb = self.keyboard();
         if kb.current_focus() != target {
@@ -237,6 +250,15 @@ impl Uwc {
                     .is_some_and(|d| d.lock().unwrap().buffer().is_some())
             });
         drop(map);
+        if let Some(d) = layer.user_data().get::<Drawn>() {
+            if mapped && !d.mapped.replace(mapped) && self.config.layer_ms > 0.0 {
+                if !self.anim_running() {
+                    self.begin_anim();
+                }
+                d.fade.set(0.0);
+            }
+            d.mapped.set(mapped);
+        }
 
         let wants = layer.cached_state().keyboard_interactivity;
         let on_top = matches!(layer.layer(), WlrLayer::Top | WlrLayer::Overlay);
@@ -245,6 +267,7 @@ impl Uwc {
         } else if self.layer_focus.as_ref() == Some(root) && (wants == KeyboardInteractivity::None || !mapped) {
             self.set_layer_focus(None);
         }
+        self.refit();
         self.refresh_pointer();
         self.damage();
         true
@@ -263,60 +286,135 @@ impl Uwc {
         let shaders = Shaders::get(renderer);
         let mut out = Vec::new();
         for &which in layers {
+            let ghosts = Plane::Layer(which);
+            out.extend(self.ghost_elements(renderer, shaders.as_ref(), &Default::default(), scale, m, ghosts));
             for l in map.layers_on(which).rev() {
                 let Some(geo) = map.layer_geometry(l) else { continue };
-                let loc = geo.loc.to_f64().to_physical(scale).to_i32_round();
-                for (popup, offset) in PopupManager::popups_for_surface(l.wl_surface()) {
-                    let at = geo.loc + offset - popup.geometry().loc;
-                    out.extend(
-                        render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                            renderer,
-                            popup.wl_surface(),
-                            at.to_f64().to_physical(scale).to_i32_round(),
-                            Scale::from(scale),
-                            1.0,
-                            Kind::Unspecified,
-                        )
-                        .into_iter()
-                        .map(UwcElement::Layer),
-                    );
+                let deco = self.deco_for_layer(l);
+                if self.capturing && deco.hide_from_capture {
+                    continue;
                 }
-                out.extend(
-                    AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                        l,
-                        renderer,
-                        loc,
-                        Scale::from(scale),
-                        1.0,
-                    )
-                    .into_iter()
-                    .map(UwcElement::Layer),
-                );
+                let loc = geo.loc.to_f64().to_physical(scale).to_i32_round();
+                let fade = l.user_data().get::<Drawn>().map_or(1.0, |d| d.fade.get());
+                let o = crate::menus::Owner { at: loc, scale, zoom: 1.0, inset: (0, 0).into(), alpha: 1.0, fade: 1.0 };
+                out.extend(self.menu_elements(renderer, shaders.as_ref(), l.wl_surface(), o, &deco));
+                // (Before its first buffer there is nothing to decorate.)
+                let drawn = l.user_data().get::<Drawn>().filter(|_| with_buffer(l.wl_surface()));
+                if let (Some(s), Some(drawn), true) = (&shaders, drawn, decorated(&deco)) {
+                    let look = self.look_of(false, false, fade, 1.0, &deco);
+                    let content = geo.to_f64().to_physical(scale);
+                    let f = Framed::new(&deco, &look, &drawn.ids, content, scale).faded(fade);
+                    let els = own_elements(renderer, l, loc, scale, look.alpha);
+                    out.extend(els.into_iter().map(|e| {
+                        let e = RescaleRenderElement::from_element(e, loc, 1.0);
+                        RoundedElement::wrap(e, Some(s), content, f.inner_radius, Scale::from(scale))
+                    }));
+                    let all = (deco.blur_radius > 0.0 && s.blur.is_some()).then(|| {
+                        let p = BlurParams::from_deco(&deco, deco.blur_radius * scale, f.inner_radius, fade as f32);
+                        BlurElement::new(&self.blur, s, drawn.blur_key, content.to_i32_round(), p)
+                    });
+                    if all.is_none() {
+                        out.extend(self.surface_blur(Some(s), l.wl_surface(), content.loc, scale, &deco, fade as f32));
+                    }
+                    out.extend(self.behind(s, &Default::default(), &f, all, false));
+                    continue;
+                }
+                out.extend(own_elements(renderer, l, loc, scale, fade as f32).into_iter().map(UwcElement::Layer));
                 // Elements are topmost first, so the blur goes after (under) the surface and its popups.
                 // A surface that asked for a background effect (ext-background-effect) gets the
                 // blur of what is behind it, under itself, like a blurred window (blur.rs). The
                 // region is surface-local; the layer geometry places the surface on the screen.
                 // No region (the initial state, or a null/empty region) means nothing is blurred.
-                let Some(s) = shaders.as_ref().filter(|s| s.blur.is_some() && self.config.deco.blur_radius > 0.0)
-                else {
-                    continue;
-                };
-                let size = with_renderer_surface_state(l.wl_surface(), |s| s.surface_size()).flatten();
-                if let Some((key, rects)) = size.and_then(|size| self.bg_effect_of(l.wl_surface(), size)) {
-                    // Edges are rounded, not sizes: rects that touch still do at any scale.
-                    let px = |p: Point<i32, Logical>| (geo.loc + p).to_f64().to_physical(scale).to_i32_round::<i32>();
-                    let rects = rects.iter().map(|r| Rectangle::from_extremities(px(r.loc), px(r.loc + r.size)));
-                    out.push(UwcElement::from(crate::blur::BlurElement::of_region(
-                        &self.blur,
-                        s,
-                        key,
-                        rects.collect(),
-                        BlurParams::from_deco(&self.config.deco, self.config.deco.blur_radius * scale, 0.0, 1.0),
-                    )));
-                }
+                let at = geo.loc.to_f64().to_physical(scale);
+                out.extend(self.surface_blur(shaders.as_ref(), l.wl_surface(), at, scale, &deco, fade as f32));
             }
         }
         out
+    }
+
+    /// A layer surface that is going away, as it looks now, to fade out over `layer-ms`. None when there is nothing to
+    /// draw it with (headless), or the program took its picture away already.
+    fn layer_ghost(&mut self, l: &LayerSurface, m: usize, geo: Rectangle<i32, Logical>) -> Option<Ghost> {
+        let shown = with_buffer(l.wl_surface()) && !geo.is_empty() && !self.is_locked();
+        if self.config.layer_ms <= 0.0 || !shown {
+            return None;
+        }
+        let k = self.output_of(m)?.current_scale().fractional_scale();
+        let px = geo.size.to_f64().to_physical(k).to_i32_round();
+        let buffer = self.with_renderer(|_, r| {
+            let els = own_elements(r, l, (0, 0).into(), k, 1.0);
+            crate::capture::render_to_memory(r, &els, px, k)
+        })?;
+        let drawn = l.user_data().get::<Drawn>()?;
+        let deco = self.deco_for_layer(l);
+        let blur = if deco.blur_radius > 0.0 {
+            Some(WindowBlur { key: drawn.blur_key, radius: deco.blur_radius, parts: None })
+        } else {
+            let asked = self.bg_effect_of(l.wl_surface()).filter(|_| deco.requested_blur_radius > 0.0);
+            asked.map(|(key, parts)| WindowBlur { key, radius: deco.requested_blur_radius, parts: Some(parts) })
+        };
+        Some(Ghost {
+            buffer: buffer.ok()?,
+            k,
+            size: geo.size,
+            canvas: (0.0, 0.0).into(),
+            pin: Some(geo.loc.to_f64()),
+            pin_mon: m,
+            scale: 1.0,
+            fullscreen: false,
+            fs_mon: m,
+            plane: Plane::Layer(l.layer()),
+            deco,
+            focused: false,
+            alpha: drawn.fade.get(),
+            scale_fx: 1.0,
+            shrink_to: 1.0,
+            fade_ms: self.config.layer_ms,
+            deco_ids: std::array::from_fn(|_| Id::new()),
+            blur,
+        })
+    }
+
+    /// A layer surface is still fading in.
+    pub fn layers_fading(&self) -> bool {
+        let fading = |l: &LayerSurface| l.user_data().get::<Drawn>().is_some_and(|d| d.fade.get() < 1.0);
+        self.monitors.iter().any(|m| layer_map_for_output(&m.output).layers().any(fading))
+    }
+
+    /// Layer surfaces fade in as windows do. True while one still does.
+    pub fn step_layers(&mut self, dt: f64) -> bool {
+        if !self.layers_fading() {
+            return false;
+        }
+        let k = (-dt / (self.config.layer_ms / 1000.0 / 4.0).max(1e-4)).exp();
+        for m in &self.monitors {
+            for d in layer_map_for_output(&m.output).layers().filter_map(|l| l.user_data().get::<Drawn>()) {
+                let left = (1.0 - d.fade.get()) * k;
+                d.fade.set(if left < 0.01 { 1.0 } else { 1.0 - left });
+            }
+        }
+        self.deco_commit.increment();
+        self.redraw = true;
+        self.layers_fading()
+    }
+
+    /// How a layer surface is decorated: not, unless a rule says so.
+    pub fn deco_for_layer(&self, l: &LayerSurface) -> Deco {
+        let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.ipc_rules).collect();
+        crate::rules::resolve_layer(&self.config.deco, &rules, l.namespace(), layer_name(l.layer()), &self.config.vars)
+    }
+
+    /// The texture keys of the layer surfaces that a rule blurs (see `blur_keys`).
+    pub fn layer_blur_keys(&self) -> Vec<u32> {
+        let mut keys = Vec::new();
+        for m in &self.monitors {
+            for l in layer_map_for_output(&m.output).layers() {
+                if self.deco_for_layer(l).blur_radius > 0.0 {
+                    keys.extend(l.user_data().get::<Drawn>().map(|d| d.blur_key));
+                }
+            }
+        }
+        keys
     }
 
     /// Move the layer surfaces of the old output to a new one (output hotplug, a new mode).
@@ -371,20 +469,29 @@ impl Uwc {
             let map = layer_map_for_output(&m.output);
             for l in map.layers() {
                 let Some(g) = map.layer_geometry(l) else { continue };
-                out.push(crate::protocol::Layer {
-                    namespace: l.namespace().to_string(),
-                    layer: layer_name(l.layer()),
-                    rect: crate::protocol::Rect {
-                        x: g.loc.x as i64,
-                        y: g.loc.y as i64,
-                        width: g.size.w as i64,
-                        height: g.size.h as i64,
-                    },
-                    keyboard: self.layer_focus.as_ref() == Some(l.wl_surface()),
-                });
+                out.push(self.layer_details(l, g));
             }
         }
         out
+    }
+
+    /// Layer surface `l`, which is at `g`.
+    pub fn layer_details(
+        &self,
+        l: &smithay::desktop::LayerSurface,
+        g: smithay::utils::Rectangle<i32, Logical>,
+    ) -> crate::protocol::Layer {
+        crate::protocol::Layer {
+            namespace: l.namespace().to_string(),
+            layer: layer_name(l.layer()),
+            rect: crate::protocol::Rect {
+                x: g.loc.x as i64,
+                y: g.loc.y as i64,
+                width: g.size.w as i64,
+                height: g.size.h as i64,
+            },
+            keyboard: self.layer_focus.as_ref() == Some(l.wl_surface()),
+        }
     }
 }
 
@@ -407,6 +514,10 @@ impl WlrLayerShellHandler for Uwc {
             return;
         };
         let l = LayerSurface::new(surface, namespace);
+        let ids = std::array::from_fn(|_| Id::new());
+        let blur_key = self.next_blur_key;
+        l.user_data().insert_if_missing(|| Drawn { ids, blur_key, mapped: Cell::new(false), fade: Cell::new(1.0) });
+        self.next_blur_key += 1;
         let res = layer_map_for_output(&o).map_layer(&l);
         if let Err(e) = res {
             tracing::warn!("layer surface: {e}");
@@ -418,22 +529,53 @@ impl WlrLayerShellHandler for Uwc {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
-        for m in &self.monitors {
-            let mut map = layer_map_for_output(&m.output);
+        for m in 0..self.monitors.len() {
+            let output = self.monitors[m].output.clone();
+            let map = layer_map_for_output(&output);
             let found = map.layers().find(|l| l.layer_surface() == &surface).cloned();
-            if let Some(l) = found {
-                map.unmap_layer(&l);
+            let Some(l) = found else { continue };
+            let geo = map.layer_geometry(&l);
+            drop(map);
+            let idle = !self.anim_running();
+            if let Some(ghost) = geo.and_then(|geo| self.layer_ghost(&l, m, geo)) {
+                self.ghosts.push(ghost);
+                if idle {
+                    self.begin_anim();
+                }
             }
+            layer_map_for_output(&output).unmap_layer(&l);
         }
         if self.layer_focus.as_ref() == Some(surface.wl_surface()) {
             self.set_layer_focus(None);
         }
+        self.refit();
         self.refresh_pointer();
         self.damage();
     }
 }
 
 delegate_layer_shell!(Uwc);
+
+/// The surface and its subsurfaces, not its menus.
+fn own_elements(
+    renderer: &mut GlesRenderer,
+    l: &LayerSurface,
+    at: Point<i32, Physical>,
+    scale: f64,
+    alpha: f32,
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    render_elements_from_surface_tree(renderer, l.wl_surface(), at, Scale::from(scale), alpha, Kind::Unspecified)
+}
+
+fn with_buffer(s: &WlSurface) -> bool {
+    with_renderer_surface_state(s, |s| s.buffer().is_some()) == Some(true)
+}
+
+/// Whether there is anything to draw differently.
+fn decorated(d: &Deco) -> bool {
+    let around = d.border_width > 0 || d.shadow_size > 0.0 || d.backdrop_color[3] > 0.0 || d.blur_radius > 0.0;
+    around || d.corner_radius > 0.0 || d.opacity < 1.0
+}
 
 /// The numbers a layer surface asked for are the client's: margins, size and exclusive zone far beyond any
 /// screen are cut back before the layout maths (smithay's, which overflows on them) sees them.

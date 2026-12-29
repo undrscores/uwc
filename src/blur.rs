@@ -23,8 +23,8 @@
 //! (so a steady scene costs nothing). Textures are kept between frames (`BlurCache`) so nothing is allocated in a
 //! steady state either.
 //!
-//! Layer surfaces that ask through ext-background-effect-v1 get the same blur, drawn only in the region they
-//! gave (background_effect.rs), and a closing window's ghost is blurred while it fades. The blur is of the output's scene as drawn, so it does not
+//! Windows, menus and bars that ask through ext-background-effect-v1 get the same blur, drawn only in the region
+//! they gave (background_effect.rs), and a closing window's ghost is blurred while it fades. The blur is of the output's scene as drawn, so it does not
 //! include the window's own shadow inside its box (the shadow shader cuts that out) but does include it in the
 //! margin.
 
@@ -46,13 +46,15 @@ use smithay::{
             Bind, Color32F, Frame, Offscreen, Renderer, Texture,
         },
     },
-    utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
 use crate::{
     deco::{u1, u4, Shaders},
     render::UwcElement,
-    state::Uwc,
+    rules::Deco,
+    state::{Client, Uwc},
 };
 
 /// The most a blur reaches, in physical px; keeps the offscreen textures a sane size.
@@ -158,6 +160,30 @@ impl BlurParams {
     }
 }
 
+/// What to blur behind a window.
+#[derive(Debug, Clone)]
+pub struct WindowBlur {
+    /// For its textures.
+    pub key: u32,
+    /// Canvas px.
+    pub radius: f64,
+    /// The parts of its content that asked for it, in window px; None = all of it.
+    pub parts: Option<Vec<Rectangle<i32, Logical>>>,
+}
+
+/// `rects` in output px, for a surface whose origin is at `at` and that is drawn `k` px per px of its own. Edges
+/// are rounded, not sizes: rects that touch still do at any scale.
+fn to_output(
+    rects: &[Rectangle<i32, Logical>],
+    at: Point<f64, Physical>,
+    k: f64,
+) -> impl Iterator<Item = Rectangle<i32, Physical>> + '_ {
+    let px = move |p: Point<i32, Logical>| {
+        Point::<f64, Physical>::from((at.x + p.x as f64 * k, at.y + p.y as f64 * k)).to_i32_round()
+    };
+    rects.iter().map(move |r| Rectangle::from_extremities(px(r.loc), px(r.loc + r.size)))
+}
+
 /// The blurred backdrop of one window (or layer surface, or closing ghost): a placeholder until
 /// `fill` has drawn what is behind it.
 pub struct BlurElement {
@@ -197,6 +223,24 @@ impl BlurElement {
         };
         let round = shaders.round.clone();
         BlurElement { id: cache.id(window), commit, window, geo, region, parts: None, p, round, blurred, key }
+    }
+
+    /// The backdrop of a window whose content box is `content`, drawn `k` px per window px.
+    pub fn of_window(
+        cache: &BlurCache,
+        shaders: &Shaders,
+        blur: &WindowBlur,
+        content: Rectangle<f64, Physical>,
+        k: f64,
+        p: BlurParams,
+    ) -> BlurElement {
+        let geo: Rectangle<i32, Physical> = content.to_i32_round();
+        // Relative to the whole box, whose corners are the ones that are cut off.
+        let parts = blur.parts.as_ref().map(|parts| {
+            let parts = to_output(parts, content.loc, k).filter_map(|r| r.intersection(geo));
+            parts.map(|r| Rectangle::new(r.loc - geo.loc, r.size)).collect()
+        });
+        BlurElement { parts, ..BlurElement::new(cache, shaders, blur.key, geo, p) }
     }
 
     /// The same for a surface that wants only `rects` (in output px) blurred.
@@ -394,8 +438,44 @@ impl Uwc {
             .map(|c| c.id)
             .collect();
         keys.extend(self.bg_effect.values().map(|b| b.key));
-        keys.extend(self.ghosts.iter().filter(|g| g.deco.blur_radius > 0.0).map(|g| g.key));
+        keys.extend(self.layer_blur_keys());
+        keys.extend(self.menu_blur_keys());
+        keys.extend(self.ghosts.iter().filter_map(|g| Some(g.blur.as_ref()?.key)));
         keys
+    }
+
+    /// What to blur behind window `c`, with options `o`: all of it when they say so, else what it asked for itself.
+    pub fn window_blur(&self, c: &Client, o: &Deco) -> Option<WindowBlur> {
+        if o.blur_radius > 0.0 {
+            return Some(WindowBlur { key: c.id, radius: o.blur_radius, parts: None });
+        }
+        let surface = c.surface().filter(|_| o.requested_blur_radius > 0.0)?;
+        let (key, mut parts) = self.bg_effect_of(&surface)?;
+        // Its geometry may start inside its surface (its own shadows).
+        let g = c.geo_loc();
+        parts.iter_mut().for_each(|r| r.loc -= g);
+        Some(WindowBlur { key, radius: o.requested_blur_radius, parts: Some(parts) })
+    }
+
+    /// The blur a menu or a bar asked for behind itself. Its surface is at `at` on the output, `k` px per px of its own.
+    pub fn surface_blur(
+        &self,
+        shaders: Option<&Shaders>,
+        surface: &WlSurface,
+        at: Point<f64, Physical>,
+        k: f64,
+        o: &Deco,
+        alpha: f32,
+    ) -> Option<UwcElement> {
+        let s = shaders.filter(|s| s.blur.is_some())?;
+        let radius = if o.blur_radius > 0.0 { o.blur_radius } else { o.requested_blur_radius };
+        if radius <= 0.0 || alpha <= 0.0 {
+            return None;
+        }
+        let (key, rects) = self.bg_effect_of(surface)?;
+        let rects = to_output(&rects, at, k).collect();
+        let p = BlurParams::from_deco(o, radius * k, 0.0, alpha);
+        Some(BlurElement::of_region(&self.blur, s, key, rects, p).into())
     }
 
     /// Make every `BlurElement` in `scene` (front to back) show what is behind it. Placeholders are visited

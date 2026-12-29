@@ -169,9 +169,7 @@ impl Uwc {
             })
             .collect();
         let local = self.cursor - self.origin_of(self.cur);
-        let mut moved = false;
         for (m, r) in self.monitors.iter_mut().zip(place(&wanted)) {
-            moved |= m.origin != r.loc.to_f64();
             m.origin = r.loc.to_f64();
             if m.output.current_location() != r.loc {
                 m.output.change_current_state(None, None, None, Some(r.loc));
@@ -179,14 +177,6 @@ impl Uwc {
         }
         if let Some(r) = self.monitor_rects().get(self.cur) {
             self.cursor = closest(r, local + r.loc.to_f64());
-        }
-        if moved {
-            // X11 windows know their place in the global space.
-            for c in &self.clients {
-                if let (Some(s), Some(_)) = (c.x11(), c.pin) {
-                    let _ = s.configure(Rectangle::new(self.x11_screen_pos(c), s.geometry().size));
-                }
-            }
         }
     }
 
@@ -198,6 +188,8 @@ impl Uwc {
         if let Some(i) = self.monitors.iter().position(|m| m.output.name() == name) {
             let old = std::mem::replace(&mut self.monitors[i].output, output.clone());
             self.monitors[i].size = size;
+            self.monitors[i].vrr = false;
+            self.monitors[i].vrr_wanted = false;
             self.move_layers(&old, &output);
         } else {
             let gone = self.gone_monitors.iter().position(|m| m.output.name() == name);
@@ -211,14 +203,19 @@ impl Uwc {
                     overview: None,
                     bookmarks: [[None; 9]; TAGCOUNT],
                     target: None,
+                    history: Default::default(),
                     settled_zoom: 1.0,
                     seen_zoom: 1.0,
                     powered: true,
+                    vrr: false,
+                    vrr_wanted: false,
                 },
             };
             m.output = output;
             m.size = size;
             m.powered = true;
+            m.vrr = false;
+            m.vrr_wanted = false;
             self.monitors.push(m);
             if self.monitors.len() == 1 {
                 self.cur = 0;
@@ -237,6 +234,8 @@ impl Uwc {
         gone.settle(self.tagset);
         gone.overview = None;
         self.close_layers(&gone.output);
+        self.gamma_forget(name);
+        self.output_power_forget(name);
         self.gone_monitors.push(gone);
         // A coasting pan or a drag may be about the monitor that went.
         self.fling = None;
@@ -271,6 +270,7 @@ impl Uwc {
             smithay::desktop::layer_map_for_output(&m.output).arrange();
         }
         crate::output_management::refresh(self);
+        self.refit();
         self.refresh_pointer();
         self.damage();
     }

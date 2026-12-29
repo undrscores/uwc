@@ -10,9 +10,14 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Map, Value};
 
 use crate::{
+    activation::FocusOn,
     config::{parse_color, range, Color, Config, Gradient, ModKey},
     kdl::{Node, Val},
+    marks::Which,
+    picture::Mode,
+    placement::Placement,
     rules::{parse_gradient, Deco},
+    switcher::Offer,
 };
 
 pub type Vars = HashMap<String, String>;
@@ -123,6 +128,31 @@ impl OptValue for String {
     }
 }
 
+/// An option that is one of a few words.
+macro_rules! words {
+    ($type:ty: $($word:literal => $value:path),+) => {
+        impl OptValue for $type {
+            fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
+                match first(n)?.as_str() {
+                    $(Some($word) => Ok($value),)+
+                    _ => bail!("expected one of {}", [$(concat!("\"", $word, "\"")),+].join(", ")),
+                }
+            }
+            fn json(&self) -> Value {
+                match self {
+                    $($value => json!($word),)+
+                }
+            }
+        }
+    };
+}
+
+words!(Which: "all" => Which::All, "urgent" => Which::Urgent, "off" => Which::Off);
+words!(FocusOn: "input" => FocusOn::Input, "always" => FocusOn::Always, "never" => FocusOn::Never);
+words!(Offer: "all" => Offer::All, "tag" => Offer::Tag);
+words!(Mode: "tile" => Mode::Tile, "once" => Mode::Once, "fill" => Mode::Fill);
+words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
+
 impl OptValue for ModKey {
     fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         Ok(match first(n)?.as_str().unwrap_or("") {
@@ -183,57 +213,91 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "inactive-opacity" => inactive_opacity (0, 1),
     "inactive-dim" => inactive_dim (0, 1),
     "blur-radius" => blur_radius (0, 128),
+    "requested-blur-radius" => requested_blur_radius (0, 128),
+    "menu-opacity" => menu_opacity (0, 1),
+    "menu-blur-radius" => menu_blur_radius (0, 128),
+    "menu-corner-radius" => menu_corner_radius (0, 500),
     "blur-brightness" => blur_brightness (0, 2),
     "blur-saturation" => blur_saturation (0, 2),
     "blur-noise" => blur_noise (0, 1),
     "border-shader" => border_shader,
+    "inhibit-idle" => inhibit_idle,
+    "hide-from-capture" => hide_from_capture,
+    "swallow" => swallow,
+    "windowed-fullscreen" => windowed_fullscreen,
 );
 
 /// Everything else in the `options` block.
 pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "mod-key" => mod_key,
     "sloppy-focus" => sloppy_focus,
+    "focus-on-activation" => focus_on_activation,
+    "wake-on-input" => wake_on_input,
     "warp-cursor" => warp_cursor,
     "root-color" => root_color,
     "fullscreen-bg" => fullscreen_bg,
     "pan-step" => pan_step (1, 10000),
     "view-ms" => view_ms (0, 5000),
+    "view-history-ms" => view_history_ms (0, 60000),
     "pan-momentum-ms" => pan_momentum_ms (0, 10000),
     "swipe-gain" => swipe_gain (0.1, 10),
     "swipe-threshold" => swipe_threshold (0, 1000),
     "edge-pan-size" => edge_pan_size (0, 500),
     "hint-keys" => hint_keys,
+    "switcher-windows" => switcher_windows,
+    "switcher-delay-ms" => switcher_delay_ms (0, 5000),
+    "switcher-preview-size" => switcher_preview_size (40, 1000),
     "per-window-layout" => per_window_layout,
     "hot-zone-size" => hot_zone_size (0, 50),
     "hot-zone-delay-ms" => hot_zone_delay_ms (0, 5000),
     "snap-distance" => snap_distance (0, 200),
     "snap-grid" => snap_grid (0, 2000),
     "snap-color" => snap_color,
+    "maximize-gap" => maximize_gap (0, 500),
     "tile-gap" => tile_gap (0, 500),
     "tile-inner-gap" => tile_inner_gap (0, 500),
     "tile-ratio" => tile_ratio (0.1, 0.9),
     "tile-masters" => tile_masters (1, 16),
+    "tile-row-width" => tile_row_width (0.1, 1),
     "hint-scale" => hint_scale (1, 12),
+    "title-below-zoom" => title_below_zoom (0, 100),
+    "title-scale" => title_scale (1, 12),
+    "offscreen-marks" => offscreen_marks,
+    "offscreen-mark-size" => offscreen_mark_size (1, 100),
+    "message-scale" => message_scale (1, 12),
+    "show-config-errors" => show_config_errors,
+    "show-key-mode" => show_key_mode,
     "edge-pan-speed" => edge_pan_speed (0, 10000),
     "open-ms" => open_ms (0, 5000),
     "open-scale" => open_scale (0.1, 1),
     "move-ms" => move_ms (0, 5000),
+    "layer-ms" => layer_ms (0, 5000),
+    "bounce" => bounce (0, 1),
     "tag-ms" => tag_ms (0, 5000),
     "close-ms" => close_ms (0, 5000),
     "focus-ms" => focus_ms (0, 5000),
     "move-step" => move_step (1, 10000),
+    "group-gap" => group_gap (0, 10000),
     "zoom-scroll" => zoom_scroll (1.01, 3),
     "zoom-settle-ms" => zoom_settle_ms (0, 10000),
     "zoom-render-scale-min" => zoom_render_scale_min (0.1, 1),
     "zoom-render-scale-max" => zoom_render_scale_max (1, 8),
+    "new-window-placement" => new_window_placement,
+    "new-window-gap" => new_window_gap (0, 500),
     "new-window-offset" => new_window_offset (0, 500),
     "cursor-theme" => cursor_theme,
     "cursor-size" => cursor_size (8, 256),
+    "cursor-hide-typing" => cursor_hide_typing,
+    "cursor-hide-ms" => cursor_hide_ms (0, 3600000),
     "hardware-cursor" => hardware_cursor,
     "direct-scanout" => direct_scanout,
     "explicit-sync" => explicit_sync,
     "capture-dmabuf" => capture_dmabuf,
     "background-shader" => background_shader,
+    "background-image" => background_image,
+    "background-image-mode" => background_image_mode,
+    "background-image-scale" => background_image_scale (0.01, 100),
+    "background-image-parallax" => background_image_parallax (0, 2),
     "session-restore" => session_restore,
     "xwayland" => xwayland,
 );

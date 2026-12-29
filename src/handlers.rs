@@ -34,9 +34,7 @@ use smithay::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         output::OutputHandler,
         selection::{
-            data_device::{
-                set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-            },
+            data_device::{set_data_device_focus, DataDeviceHandler, DataDeviceState},
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
             SelectionHandler, SelectionSource, SelectionTarget,
         },
@@ -107,6 +105,7 @@ impl CompositorHandler for Uwc {
                     }
                     if root == *surface {
                         self.note_tile_hints(i);
+                        self.resize_commit(i);
                         if !self.clients[i].mapped {
                             if attached && w.geometry().size.w > 0 {
                                 self.map_client(i);
@@ -125,8 +124,9 @@ impl CompositorHandler for Uwc {
             self.note_icon(i);
         }
 
+        self.dnd_icon_commit(surface);
         self.layer_commit(&root);
-        self.pace_hidden_window(&root);
+        self.pace_unseen(&root);
 
         self.popups.commit(surface);
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) {
@@ -139,11 +139,10 @@ impl CompositorHandler for Uwc {
 }
 
 impl Uwc {
-    /// The first buffer arrived: place the window and focus it.
     /// Before the first configure: decide what the rules' `open { }` blocks say (app-id and title are
     /// set by then), and put the size and fullscreen state into that configure so the window never
     /// shows at the wrong size.
-    fn open_rules(&mut self, i: usize) {
+    pub fn open_rules(&mut self, i: usize) {
         use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
         let c = &self.clients[i];
         let (app_id, title) = (c.app_id(), c.title());
@@ -156,13 +155,37 @@ impl Uwc {
                 saved.apply(&mut open);
             }
         }
+        if let Shell::X11(s) = &self.clients[i].shell {
+            self.x11_open(s, &mut open);
+        }
+        // What the client itself asked for, unless a rule or the session says otherwise.
+        let maximized = open.maximized.or(self.clients[i].open.maximized) == Some(true);
+        open.maximized = Some(maximized);
+        self.clients[i].maximized = maximized.then(|| crate::maximize::Maximized::new((0.0, 0.0).into(), None));
+        let full = (maximized && open.before.is_none()).then(|| {
+            self.clients[i].open.pinned = open.pinned;
+            self.maximized_open_size(i, open.tags.unwrap_or(self.tagset), open.scale.unwrap_or(1.0))
+        });
         let screen = self.monitors.get(self.cur).map(|m| m.size).unwrap_or((1280, 720).into());
         let c = &mut self.clients[i];
+        if let Shell::X11(s) = &c.shell {
+            let size = if open.fullscreen { Some(screen) } else { full.or(open.size.map(Into::into)) };
+            c.prev_size = open.fullscreen.then(|| s.geometry().size);
+            let _ = s.set_maximized(maximized);
+            let _ = s.set_fullscreen(open.fullscreen);
+            if let Some(size) = size {
+                let _ = s.configure(Rectangle::new(s.geometry().loc, size));
+            }
+        }
         if let Shell::Wayland(w) = &c.shell {
             if let Some(t) = w.toplevel() {
                 t.with_pending_state(|s| {
                     if let Some((w, h)) = open.size {
                         s.size = Some((w, h).into());
+                    }
+                    if maximized {
+                        s.states.set(State::Maximized);
+                        s.size = full.or(s.size);
                     }
                     if open.fullscreen {
                         s.states.set(State::Fullscreen);
@@ -174,42 +197,57 @@ impl Uwc {
         if open.fullscreen {
             c.fullscreen = true;
             c.fs_mon = open.fs_mon.min(self.monitors.len().saturating_sub(1));
-            c.prev_size = open.size.map(Into::into);
+            c.prev_size = full.or(open.size.map(Into::into)).or(c.prev_size);
         }
         c.open = open;
     }
 
-    /// The first buffer arrived: place the window as its rules say (else centred in the work area,
-    /// cascading), and focus it. A window that comes back after hiding itself maps where it was.
-    fn map_client(&mut self, i: usize) {
-        let n = self.clients.iter().filter(|c| c.mapped).count() as i32;
+    /// The first buffer arrived: place the window as its rules say (else where `new-window-placement` puts it),
+    /// and focus it. A window that comes back after hiding itself maps where it was.
+    pub fn map_client(&mut self, i: usize) {
         self.clients[i].mapped = true;
+        // It opened somewhere the screen does not show.
+        let mut out_of_view = false;
+        let mut swallower = None;
         let first_map = !self.clients[i].ever_mapped;
         if !self.clients[i].ever_mapped {
             self.clients[i].ever_mapped = true;
             let open = self.clients[i].open.clone();
-            self.clients[i].floating = open.float;
+            (self.clients[i].floating, self.clients[i].above) = (open.float, open.above);
+            self.clients[i].widget = open.widget;
             let size = self.clients[i].size();
             let vp = self.viewport();
-            let (ax, ay, aw, ah) = self.work_area();
-            let off = (n % 8) * self.config.new_window_offset;
-            let (mx, my) = vp.screen_to_canvas((ax + aw / 2.0, ay + ah / 2.0));
-            let mut centred = (mx - size.w as f64 / 2.0 + off as f64, my - size.h as f64 / 2.0 + off as f64);
             // A dialog (xdg parent, X11 transient-for) opens over its parent, on its tags, pinned
             // if it is: on an infinite canvas "somewhere in the middle" is nowhere near the window
             // it belongs to.
-            let parent = self.parent_of(i).map(|p| {
+            // A program that takes the place of its terminal does the same.
+            let terminal = self.swallower(i);
+            swallower = terminal.map(|t| self.clients[t].id);
+            if let Some(t) = terminal {
+                self.clients[i].floating |= self.clients[t].floating;
+            }
+            let parent = self.parent_of(i).or(terminal).map(|p| {
                 let p = &self.clients[p];
-                (p.rect(), p.tags, p.pin, p.pin_mon, p.scale)
+                // A fullscreen parent is what the screen shows, not where it was on the canvas.
+                let rect = if p.fullscreen { self.shown_on(p.fs_mon) } else { p.rect() };
+                (rect, p.tags, p.pin, p.pin_mon, p.scale)
             });
             let mut open = open;
             let c = &mut self.clients[i];
             c.scale = open.scale.unwrap_or(1.0);
             c.tags = open.tags.unwrap_or(self.tagset);
+            let (id, scale) = (c.id, c.scale);
+            if let Some(at) = self.torn_off_at(id, scale) {
+                (open.position, open.pinned, open.minimized) = (Some(at), false, false);
+            }
+            self.tile_begin(self.clients[i].tags);
+            let (spot, in_view) = self.new_window_spot(i);
+            let mut spot = (spot.x, spot.y);
+            let c = &mut self.clients[i];
             if let Some((pr, ptags, ppin, pmon, pscale)) = parent {
                 c.scale = open.scale.unwrap_or(pscale);
                 let (w, h) = (size.w as f64 * c.scale, size.h as f64 * c.scale);
-                centred = (pr.loc.x + (pr.size.w - w) / 2.0, pr.loc.y + (pr.size.h - h) / 2.0);
+                spot = (pr.loc.x + (pr.size.w - w) / 2.0, pr.loc.y + (pr.size.h - h) / 2.0);
                 c.tags = open.tags.unwrap_or(ptags);
                 if let Some(pp) = ppin {
                     open.pinned = true;
@@ -221,14 +259,20 @@ impl Uwc {
             }
             if open.pinned && !c.fullscreen {
                 // A pinned window's position is a screen position, on the monitor it opens on.
-                let at = open.position.unwrap_or(vp.canvas_to_screen(centred));
+                let at = open.position.unwrap_or(vp.canvas_to_screen(spot));
                 c.pin_mon = open.pin_mon.min(self.monitors.len().saturating_sub(1));
                 c.pin = Some(at.into());
                 c.canvas = vp.screen_to_canvas(at).into();
                 c.tags = ALLTAGS;
             } else {
-                let (x, y) = open.position.unwrap_or(centred);
+                let (x, y) = open.position.unwrap_or(spot);
+                out_of_view = !in_view && open.position.is_none() && parent.is_none();
                 c.canvas = (x.round(), y.round()).into();
+            }
+            match open.before {
+                Some(before) => self.clients[i].maximized = Some(before),
+                None if open.maximized == Some(true) => self.map_maximized(i, open.size),
+                None => {}
             }
             if self.config.open_ms > 0.0 && !open.minimized && !self.clients[i].fullscreen {
                 if !self.anim_running() {
@@ -257,14 +301,46 @@ impl Uwc {
         // It takes the keyboard unless a rule says not to, or it opened out of sight.
         if self.clients[i].open.focus != Some(false) && self.visible(&self.clients[i]) {
             self.focus_client(Some(id));
+        } else {
+            self.tuck_under_fullscreen(id);
+        }
+        if let Some(terminal) = swallower {
+            self.swallow(terminal, id);
         }
         if first_map {
             self.run_hook(crate::hooks::Hook::WindowOpen, self.client_index(id));
         }
+        // You opened it, so you get to see it; one that did not take the keyboard is left where it is.
+        if out_of_view && self.focus == Some(id) && self.hints.is_none() {
+            let tiled = self.client_index(id).is_some_and(|i| self.tile_region(i).is_some());
+            if !tiled {
+                self.reveal(id);
+            }
+        }
         // A new window goes straight to its slot; the others glide to theirs.
         self.retile_all_with(if first_map { crate::tiling::Glide::InstantFor(id) } else { crate::tiling::Glide::Ease });
+        if let Some(i) = self.client_index(id) {
+            // Torn off: under the pointer, whatever a layout had in mind.
+            if let Some(at) = self.torn_off_at(id, self.clients[i].scale) {
+                self.clients[i].canvas = at.into();
+                self.carry_begin();
+            }
+        }
+        if self.focus == Some(id) && self.hints.is_none() && self.row_of(id).is_some() && self.carried() != Some(id) {
+            self.reveal(id);
+        }
         self.refresh_pointer();
         self.damage();
+    }
+
+    /// A client wants to be maximized, or not any more; before its first configure that is how it opens.
+    fn maximize_asked(&mut self, surface: ToplevelSurface, on: bool) {
+        let Some(i) = self.client_by_surface(surface.wl_surface()) else { return };
+        if surface.is_initial_configure_sent() {
+            self.set_maximized(self.clients[i].id, on);
+        } else {
+            self.clients[i].open.maximized = Some(on);
+        }
     }
 
     /// The window `i` is a dialog of, if any.
@@ -281,22 +357,9 @@ impl Uwc {
 
     /// The client took its buffer back (a NULL attach): hide it until it maps again.
     fn unmap_client(&mut self, i: usize) {
+        let next = self.focus_after(i);
         self.clients[i].mapped = false;
-        let id = self.clients[i].id;
-        self.export_on_close(id);
-        if self.focus == Some(id) {
-            self.focus = None;
-            let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
-            self.focus_client(top);
-        }
-        if let Some(crate::state::Drag::Move { id: d, .. } | crate::state::Drag::Resize { id: d, .. }) = self.drag {
-            if d == id {
-                self.drag = None;
-            }
-        }
-        self.retile_all();
-        self.refresh_pointer();
-        self.damage();
+        self.is_gone(self.clients[i].id, next);
     }
 }
 
@@ -318,39 +381,13 @@ impl XdgShellHandler for Uwc {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let id = self.next_id;
         self.next_id += 1;
-        self.clients.push(UClient {
-            id,
-            shell: Shell::Wayland(Window::new_wayland_window(surface)),
-            canvas: (0.0, 0.0).into(),
-            tags: self.tagset(),
-            mapped: false,
-            ever_mapped: false,
-            floating: false,
-            limits: ((0, 0), (0, 0)),
-            tile_min: (0, 0),
-            tile_want: None,
-            urgent: false,
-            pin: None,
-            pin_mon: 0,
-            fullscreen: false,
-            fs_mon: 0,
-            prev_size: None,
-            minimized: 0,
-            open: Default::default(),
-            scale: 1.0,
-            fx: crate::state::Fx::REST,
-            sent_scale: None,
-            commits: 0,
-            border_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
-            deco_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
-            icon_name: None,
-            icon_path: None,
-            icon_hash: 0,
-        });
+        let shell = Shell::Wayland(Window::new_wayland_window(surface));
+        self.clients.push(UClient::new(id, shell, self.tagset()));
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         surface.with_pending_state(|s| s.geometry = positioner.get_geometry());
+        self.menu_opened(surface.wl_surface());
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
 
@@ -369,7 +406,7 @@ impl XdgShellHandler for Uwc {
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = smithay::desktop::find_popup_root_surface(&kind) else { return };
         let seat = self.seat.clone();
-        match self.popups.grab_popup(root, kind, &seat, serial) {
+        match self.popups.grab_popup(crate::focus::KeyTarget::new(root, None), kind, &seat, serial) {
             Ok(grab) => {
                 if let Some(kb) = seat.get_keyboard() {
                     kb.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
@@ -390,12 +427,12 @@ impl XdgShellHandler for Uwc {
         }
     }
 
-    // Windows float on the canvas; a request to maximize is acknowledged unchanged (the client must
-    // get a configure back or it waits forever).
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        if surface.is_initial_configure_sent() {
-            surface.send_pending_configure();
-        }
+        self.maximize_asked(surface, true);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.maximize_asked(surface, false);
     }
 
     fn fullscreen_request(
@@ -404,10 +441,7 @@ impl XdgShellHandler for Uwc {
         _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
         match self.client_by_surface(surface.wl_surface()) {
-            Some(i) => {
-                let id = self.clients[i].id;
-                self.set_fullscreen(id, true);
-            }
+            Some(i) => self.fullscreen_asked(i),
             None => {
                 surface.send_pending_configure();
             }
@@ -437,13 +471,13 @@ impl XdgShellHandler for Uwc {
         surface: ToplevelSurface,
         _seat: wl_seat::WlSeat,
         _serial: Serial,
-        _edges: xdg_toplevel::ResizeEdge,
+        edges: xdg_toplevel::ResizeEdge,
     ) {
         if self.buttons_down.is_empty() {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
-            self.begin_resize(i);
+            self.begin_resize(i, crate::resize::Edges::of_xdg(edges));
             self.drag_from_client = self.drag.is_some();
         }
     }
@@ -489,7 +523,7 @@ impl XdgDecorationHandler for Uwc {
 }
 
 impl SeatHandler for Uwc {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = crate::focus::KeyTarget;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -497,7 +531,8 @@ impl SeatHandler for Uwc {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&crate::focus::KeyTarget>) {
+        let focused = focused.map(|t| &t.surface);
         let dh = &self.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client);
@@ -551,20 +586,6 @@ impl DataDeviceHandler for Uwc {
         &self.data_device_state
     }
 }
-
-impl ClientDndGrabHandler for Uwc {
-    // A drag-and-drop goes by what is under the pointer or finger, not by what was pressed.
-    fn started(
-        &mut self,
-        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
-        _icon: Option<WlSurface>,
-        _seat: Seat<Self>,
-    ) {
-        self.press = None;
-        self.touch.held = None;
-    }
-}
-impl ServerDndGrabHandler for Uwc {}
 
 impl OutputHandler for Uwc {}
 

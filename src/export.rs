@@ -48,6 +48,11 @@ impl ToplevelExport {
         dh.create_global::<Uwc, HyprlandToplevelExportManagerV1, ()>(2, ());
         ToplevelExport::default()
     }
+
+    /// Someone waits for new content of window `id`.
+    pub fn watches(&self, id: u32) -> bool {
+        self.pending.iter().any(|p| p.window == id)
+    }
 }
 
 impl Uwc {

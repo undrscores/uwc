@@ -258,6 +258,7 @@ impl Uwc {
 
     /// The mouse (or touchpad) did something: it has the pointer, unless the pen is pressed.
     pub fn mouse_used(&mut self, time: u32) {
+        self.cursor_used();
         if let Some(pen) = self.pen.as_mut().filter(|p| p.active && p.down.is_empty()) {
             pen.active = false;
             if pen.on.is_some() {

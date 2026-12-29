@@ -10,12 +10,13 @@ use std::{
 };
 
 use serde_json::Value;
+use wayland_client::protocol::{wl_data_device, wl_data_device_manager, wl_data_offer, wl_data_source};
 use wayland_client::{
     globals::GlobalList,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface, wl_touch,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface, wl_touch,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
@@ -39,6 +40,7 @@ use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_group_handle_v1 as ws_group, ext_workspace_handle_v1 as ws_handle,
     ext_workspace_manager_v1 as ws_manager,
 };
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1;
 use wayland_protocols::wp::{
     commit_timing::v1::client::{wp_commit_timer_v1, wp_commit_timing_manager_v1},
     fifo::v1::client::{wp_fifo_manager_v1, wp_fifo_v1},
@@ -50,6 +52,7 @@ use wayland_protocols::wp::{
     text_input::zv3::client::{zwp_text_input_manager_v3, zwp_text_input_v3},
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::xdg::toplevel_drag::v1::client::{xdg_toplevel_drag_manager_v1, xdg_toplevel_drag_v1};
 use wayland_protocols::xdg::{
     activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1},
     shell::client::{xdg_popup, xdg_positioner},
@@ -116,6 +119,7 @@ impl Uwc {
             .env("XDG_RUNTIME_DIR", &dir)
             .env("XDG_STATE_HOME", state)
             .env("UWC_DEBUG_PANIC", "1")
+            .env("UWC_DEBUG_INPUT", "1")
             .envs(env.iter().copied())
             .stdout(Stdio::from(std::fs::File::create(dir.join("uwc.log")).unwrap()))
             .stderr(Stdio::from(std::fs::OpenOptions::new().append(true).open(dir.join("uwc.log")).unwrap()));
@@ -263,6 +267,10 @@ struct App {
     closed: Vec<String>,
     /// The size the compositor last asked a toplevel for.
     asked: Option<(i32, i32)>,
+    /// What the last configure of a toplevel said.
+    fullscreen: bool,
+    /// How often it went from fullscreen to not.
+    fullscreen_ends: u32,
     /// The size the last layer-surface configure gave.
     layer_size: Option<(u32, u32)>,
     /// The activation token string the last token request produced.
@@ -276,6 +284,16 @@ struct App {
     /// serial to ack.
     lock_events: Vec<String>,
     lock_serial: Option<u32>,
+    /// Of the last time the pointer came to this client.
+    pointer_serial: u32,
+    button_serial: u32,
+    /// What a drag-and-drop does: "enter N" with the id of the surface, "leave", "drop"; for its source "dropped"
+    /// and "cancelled".
+    dnd: Vec<String>,
+    /// Of the last time the keyboard came to this client.
+    key_serial: u32,
+    /// The locked modifiers (Num Lock is 0x10, Caps Lock 0x2).
+    locked_mods: u32,
     /// zwp-pointer-constraints: the events so far ("confined", "locked", "unconfined",
     /// "unlocked").
     constraint_events: Vec<String>,
@@ -297,6 +315,8 @@ struct App {
     layers_closed: u32,
     /// What wl_pointer and the tablet tools said, as words: "enter 10,20", "motion 11,20", "pressure 0.5", ...
     pointer: Vec<String>,
+    /// What wl_keyboard said: "enter", "down 30", "up 30", "mods 0x40", "leave".
+    keys: Vec<String>,
     pen: Vec<String>,
     tools: Vec<tablet_tool::ZwpTabletToolV2>,
 }
@@ -365,6 +385,8 @@ impl Client {
             buffer_scale: None,
             closed: vec![],
             asked: None,
+            fullscreen: false,
+            fullscreen_ends: 0,
             layer_size: None,
             token: None,
             idle_fired: vec![],
@@ -372,6 +394,11 @@ impl Client {
             popup_done: false,
             lock_events: vec![],
             lock_serial: None,
+            pointer_serial: 0,
+            button_serial: 0,
+            dnd: vec![],
+            key_serial: 0,
+            locked_mods: 0,
             constraint_events: vec![],
             ti_enter: false,
             ti_leave: false,
@@ -383,6 +410,7 @@ impl Client {
             bg_caps: None,
             layers_closed: 0,
             pointer: Vec::new(),
+            keys: Vec::new(),
             pen: Vec::new(),
             tools: Vec::new(),
         };
@@ -425,11 +453,16 @@ impl Client {
 
     /// A toplevel that declares `parent` as the window it is a dialog of (xdg_toplevel.set_parent).
     fn window_with_parent(&mut self, title: &str, w: i32, h: i32, parent: Option<&Window>) -> Window {
+        self.window_asking(title, w, h, |t| t.set_parent(parent.map(|p| &p.toplevel)))
+    }
+
+    /// A toplevel that makes these requests before its first commit.
+    fn window_asking(&mut self, title: &str, w: i32, h: i32, ask: impl Fn(&xdg_toplevel::XdgToplevel)) -> Window {
         let qh = self.queue.handle();
         let surface = self.app.compositor.create_surface(&qh, ());
         let xdg = self.app.wm.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
-        toplevel.set_parent(parent.map(|p| &p.toplevel));
+        ask(&toplevel);
         toplevel.set_title(title.into());
         toplevel.set_app_id("uwc.test".into());
         surface.commit();
@@ -470,6 +503,12 @@ impl Client {
         }
     }
 
+    /// Draw at a size of the client's own choosing.
+    fn redraw(&mut self, name: &str, win: &mut Window, w: i32, h: i32) {
+        self.app.asked = Some((w, h));
+        self.follow_configure(name, win);
+    }
+
     fn bind_workspaces(&mut self) -> ws_manager::ExtWorkspaceManagerV1 {
         let qh = self.queue.handle();
         let m = self.globals.bind(&qh, 1..=1, ()).expect("ext_workspace_manager_v1");
@@ -501,8 +540,18 @@ impl Client {
 
     /// A fresh activation token (the string a launcher hands to the app it starts).
     fn get_token(&mut self, act: &xdg_activation_v1::XdgActivationV1) -> String {
+        self.get_token_for(act, None)
+    }
+
+    /// One that says which event it comes from, as an app does that was clicked or typed into.
+    fn get_token_for(&mut self, act: &xdg_activation_v1::XdgActivationV1, serial: Option<u32>) -> String {
         let qh = self.queue.handle();
-        act.get_activation_token(&qh, ()).commit();
+        let token = act.get_activation_token(&qh, ());
+        if let Some(serial) = serial {
+            let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
+            token.set_serial(serial, &seat);
+        }
+        token.commit();
         self.sync();
         self.app.token.take().expect("activation token")
     }
@@ -539,6 +588,13 @@ impl Client {
     /// Lock the session over `output` (a lock screen client): returns the lock, the surface
     /// covering the output and its buffer.
     fn lock(&mut self, output: &wl_output::WlOutput) -> ext_session_lock_v1::ExtSessionLockV1 {
+        self.lock_with_surface(output).0
+    }
+
+    fn lock_with_surface(
+        &mut self,
+        output: &wl_output::WlOutput,
+    ) -> (ext_session_lock_v1::ExtSessionLockV1, wl_surface::WlSurface) {
         let qh = self.queue.handle();
         let manager = self
             .globals
@@ -563,7 +619,7 @@ impl Client {
         surface.attach(Some(&buf), 0, 0);
         surface.commit();
         self.sync();
-        lock
+        (lock, surface)
     }
 
     /// Roundtrips until the text input got a leave event.
@@ -704,8 +760,14 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
     ) {
         match e {
             xdg_toplevel::Event::Close => app.closed.push("close".into()),
-            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
-                app.asked = Some((width, height))
+            xdg_toplevel::Event::Configure { width, height, states } => {
+                let states = states.as_chunks::<4>().0.iter().map(|s| u32::from_ne_bytes(*s));
+                let was = app.fullscreen;
+                app.fullscreen = states.into_iter().any(|s| s == xdg_toplevel::State::Fullscreen as u32);
+                app.fullscreen_ends += (was && !app.fullscreen) as u32;
+                if width > 0 && height > 0 {
+                    app.asked = Some((width, height));
+                }
             }
             _ => {}
         }
@@ -970,16 +1032,89 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
         use wl_pointer::Event as E;
         let on = |s| matches!(s, wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed));
         app.pointer.push(match e {
-            E::Enter { surface_x, surface_y, .. } => format!("enter {surface_x},{surface_y}"),
+            E::Enter { serial, surface_x, surface_y, .. } => {
+                app.pointer_serial = serial;
+                format!("enter {surface_x},{surface_y}")
+            }
             E::Leave { .. } => "leave".into(),
             E::Motion { surface_x, surface_y, .. } => format!("motion {surface_x},{surface_y}"),
-            E::Button { button, state, .. } => format!("{} {button:#x}", if on(state) { "press" } else { "release" }),
+            E::Button { serial, button, state, .. } => {
+                app.button_serial = serial;
+                format!("{} {button:#x}", if on(state) { "press" } else { "release" })
+            }
+            _ => return,
+        });
+    }
+}
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        e: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wl_keyboard::Event as E;
+        let down = |s| matches!(s, wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed));
+        app.keys.push(match e {
+            E::Enter { serial, .. } => {
+                app.key_serial = serial;
+                "enter".into()
+            }
+            E::Leave { .. } => "leave".into(),
+            E::Key { key, state, .. } => format!("{} {key}", if down(state) { "down" } else { "up" }),
+            E::Modifiers { mods_depressed, mods_locked, .. } => {
+                app.locked_mods = mods_locked;
+                format!("mods {mods_depressed:#x}")
+            }
             _ => return,
         });
     }
 }
 noop!(export_manager::HyprlandToplevelExportManagerV1);
 noop!(sc_manager::ZwlrScreencopyManagerV1);
+noop!(wp_pointer_warp_v1::WpPointerWarpV1);
+noop!(wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer);
+noop!(xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1);
+
+impl Dispatch<wl_data_device::WlDataDevice, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        e: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match e {
+            wl_data_device::Event::Enter { surface, .. } => app.dnd.push(format!("enter {}", surface.id())),
+            wl_data_device::Event::Leave => app.dnd.push("leave".into()),
+            wl_data_device::Event::Drop => app.dnd.push("drop".into()),
+            _ => {}
+        }
+    }
+    wayland_client::event_created_child!(App, wl_data_device::WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (wl_data_offer::WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<wl_data_source::WlDataSource, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_data_source::WlDataSource,
+        e: wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match e {
+            wl_data_source::Event::DndDropPerformed => app.dnd.push("dropped".into()),
+            wl_data_source::Event::Cancelled => app.dnd.push("cancelled".into()),
+            _ => {}
+        }
+    }
+}
 noop!(xdg_activation_v1::XdgActivationV1);
 noop!(ext_idle_notifier_v1::ExtIdleNotifierV1);
 noop!(wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1);
@@ -1497,7 +1632,7 @@ fn focus_ms_is_an_option_and_focus_still_works() {
 fn dialogs_open_over_their_parent() {
     let mut uwc = Uwc::start("dialog", None);
     let mut c = uwc.connect();
-    let parent = c.window("parent", 400, 300);
+    let mut parent = c.window("parent", 400, 300);
     // Move the parent far from where a new window would open.
     let pid = win(&uwc.state(), "parent")["id"].as_u64().unwrap();
     uwc.cmd(&format!("move {pid} 3000 2500"));
@@ -1508,6 +1643,19 @@ fn dialogs_open_over_their_parent() {
     assert_eq!(num(&d["x"]) + 100.0, num(&p["x"]) + 200.0, "{d} {p}");
     assert_eq!(num(&d["y"]) + 50.0, num(&p["y"]) + 150.0, "{d} {p}");
     assert_eq!(d["tags"], p["tags"]);
+
+    // Of a fullscreen one: in the middle of the screen, wherever that looks.
+    uwc.ok(&format!("fullscreen {pid}"));
+    c.sync();
+    c.follow_configure("parent", &mut parent);
+    uwc.ok("set view-ms 0");
+    uwc.ok("panto -4000 700");
+    uwc.ok("zoom 0.5 0 0");
+    let _second = c.window_with_parent("second", 200, 100, Some(&parent));
+    let s = uwc.state();
+    let d = win(&s, "second");
+    assert_eq!((num(&d["x"]), num(&d["y"])), (-4000.0 + 1000.0 - 100.0, 700.0 + 600.0 - 50.0));
+    assert_eq!((num(&s["monitors"][0]["viewport"]["x"]), &d["focused"]), (-4000.0, &true.into()), "the view stays");
 }
 
 #[test]
@@ -2191,6 +2339,40 @@ fn the_keyboard_layout_is_reported_switched_and_remembered_per_window() {
 }
 
 #[test]
+fn num_lock_can_be_on_from_the_start_and_outlives_a_reload() {
+    let keyboard = |more: &str| format!("input {{ keyboard {{ xkb-layout \"us,de\"; {more} }} }}");
+    let mut uwc = Uwc::start("numlock", Some(&keyboard("numlock")));
+    let locks = |uwc: &mut Uwc| {
+        let k = uwc.state()["keyboard_layout"].clone();
+        (k["num_lock"].as_bool().unwrap(), k["caps_lock"].as_bool().unwrap(), k["index"].as_u64().unwrap())
+    };
+    assert_eq!(locks(&mut uwc), (true, false, 0));
+    let mut c = uwc.connect();
+    c.keyboard();
+    let _w = c.window("A", 200, 150);
+    c.sync();
+    assert_eq!(c.app.locked_mods, 0x10, "the app hears it");
+    uwc.tap(K_CAPS);
+    uwc.ok("layout next");
+    // The same keyboard section: nothing happens to the keyboard. Another keymap keeps the locks.
+    let path = uwc.dir.join("config.kdl");
+    std::fs::write(&path, keyboard("numlock") + "\noptions { border-width 7 }").unwrap();
+    uwc.ok("reload");
+    assert_eq!(locks(&mut uwc), (true, true, 1), "nothing changed there");
+    std::fs::write(&path, keyboard("xkb-options \"compose:ralt\"")).unwrap();
+    uwc.ok("reload");
+    assert_eq!(locks(&mut uwc), (true, true, 0));
+    c.sync();
+    assert_eq!(c.app.locked_mods, 0x12);
+    // Switched off by hand it stays off, also when the config is read again.
+    uwc.tap(K_NUM);
+    uwc.tap(K_CAPS);
+    std::fs::write(&path, keyboard("xkb-options \"compose:menu\"")).unwrap();
+    uwc.ok("reload");
+    assert_eq!(locks(&mut uwc), (false, false, 0));
+}
+
+#[test]
 fn hostile_ipc_input_is_refused_and_the_compositor_keeps_running() {
     use std::os::unix::fs::PermissionsExt;
     let mut uwc = Uwc::start("hostile", None);
@@ -2441,6 +2623,95 @@ fn tags_are_separate_workspaces() {
     assert!(s["monitors"][0]["tags"][0]["active"] == true && s["monitors"][0]["tags"][1]["active"] == true);
     assert!(uwc.cmd("view 10").get("error").is_some());
     assert!(uwc.cmd("view 0").get("error").is_some());
+}
+
+#[test]
+fn a_tap_of_a_modifier_and_keys_that_act_when_let_go() {
+    let cfg = r#"binds {
+        Mod { view-tag 3; }
+        Mod+W { view-tag 4; }
+        A { view-tag 5; }
+        A on-release=true { view-tag 6; }
+        Mod+L on-release=true { view-tag 7; }
+    }"#;
+    let mut uwc = Uwc::start("tap", Some(cfg));
+    let tag = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let tags = s["monitors"][0]["tags"].as_array().unwrap();
+        tags.iter().position(|t| t["active"] == true).unwrap() + 1
+    };
+    let mut p = Pointer::new(&uwc);
+    assert_eq!(tag(&mut uwc), 1);
+    uwc.ok(&format!("key down {K_SUPER}"));
+    assert_eq!(tag(&mut uwc), 1, "not yet");
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(tag(&mut uwc), 3, "Super alone, let go");
+
+    // Held for something else.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_W);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(tag(&mut uwc), 4, "another key");
+    uwc.ok(&format!("key down {K_SUPER}"));
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Pressed);
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Released);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(tag(&mut uwc), 4, "a click");
+    uwc.ok(&format!("key down {K_SHIFT}"));
+    uwc.tap(K_SUPER);
+    uwc.ok(&format!("key up {K_SHIFT}"));
+    assert_eq!(tag(&mut uwc), 4, "with Shift it is another bind");
+
+    // An ordinary key acts whatever happened meanwhile, also when its modifier went up first.
+    uwc.ok("view 1");
+    uwc.ok(&format!("key down {K_A}"));
+    assert_eq!(tag(&mut uwc), 5);
+    uwc.tap(K_H);
+    uwc.ok(&format!("key up {K_A}"));
+    assert_eq!(tag(&mut uwc), 6);
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_L}"));
+    assert_eq!(tag(&mut uwc), 6);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    uwc.ok(&format!("key up {K_L}"));
+    assert_eq!(tag(&mut uwc), 7);
+}
+
+#[test]
+fn a_moving_pointer_does_not_flood_subscribers() {
+    let mut uwc = Uwc::start("news", None);
+    let mut sub = UnixStream::connect(uwc.dir.join(format!("uwc-{}.sock", uwc.display))).unwrap();
+    writeln!(sub, "subscribe").unwrap();
+    sub.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    let mut lines = BufReader::new(sub);
+    let mut told = move || {
+        let (mut n, mut last) = (0, Value::Null);
+        let mut line = String::new();
+        while lines.read_line(&mut line).is_ok_and(|n| n > 0) {
+            (n, last) = (n + 1, serde_json::from_str(&line).unwrap());
+            line.clear();
+        }
+        (n, last)
+    };
+    told();
+    let mut p = Pointer::new(&uwc);
+    let start = Instant::now();
+    for _ in 0..200 {
+        p.p.motion(0, 1.0, 0.0);
+        p.p.frame();
+        p.c.sync();
+    }
+    let took = start.elapsed().as_millis() as u64;
+    let at = cursor(&uwc.state());
+    let (n, last) = told();
+    assert!((1..=3 + took / 100).contains(&n), "{n} snapshots in {took} ms");
+    assert_eq!(cursor(&last), at, "the last one says where it stopped");
+    // Something that did change is told at once, also right after that.
+    let start = Instant::now();
+    uwc.ok("view 2");
+    let (n, last) = told();
+    assert!(n >= 1 && start.elapsed() < Duration::from_millis(900));
+    assert_eq!(last["monitors"][0]["tags"][1]["active"], true);
 }
 
 #[test]
@@ -2797,6 +3068,57 @@ fn fullscreen_covers_the_output_and_gives_the_size_back() {
     uwc.wait("client left fullscreen", |s| win(s, "A")["fullscreen"] == false && win(s, "A")["width"] == 300);
 }
 
+#[test]
+fn windowed_fullscreen_is_between_uwc_and_the_program() {
+    let cfg = "rule { match title=\"Video\"; windowed-fullscreen true }";
+    let mut uwc = Uwc::start("windowed", Some(cfg));
+    let mut c = uwc.connect();
+    let mut a = c.window("Video", 300, 200);
+    let s = uwc.wait("Video", |s| !s["windows"].as_array().unwrap().is_empty());
+    let id = win(&s, "Video")["id"].as_u64().unwrap();
+    let place = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let w = win(&s, "Video").clone();
+        let size = (w["width"].as_i64().unwrap(), w["height"].as_i64().unwrap());
+        (w["x"].clone(), w["y"].clone(), size, w["fullscreen"] == true, w["windowed_fullscreen"] == true)
+    };
+    let (x, y, size, ..) = place(&mut uwc);
+    let top = a.toplevel.clone();
+    let mut told = |c: &mut Client, uwc: &mut Uwc| {
+        c.sync();
+        uwc.state();
+        c.sync();
+        if c.app.asked.is_some() {
+            c.follow_configure("Video", &mut a);
+        }
+        c.app.fullscreen
+    };
+
+    // Its own button: a rule keeps it in its window.
+    top.set_fullscreen(None);
+    assert!(told(&mut c, &mut uwc));
+    assert_eq!(place(&mut uwc), (x.clone(), y.clone(), size, false, true));
+    top.unset_fullscreen();
+    assert!(!told(&mut c, &mut uwc));
+    assert_eq!(place(&mut uwc), (x.clone(), y.clone(), size, false, false));
+
+    // By hand, then really fullscreen, then back in one step.
+    uwc.ok(&format!("windowed-fullscreen {id}"));
+    assert!(told(&mut c, &mut uwc));
+    uwc.ok(&format!("fullscreen {id}"));
+    assert!(told(&mut c, &mut uwc));
+    assert_eq!(place(&mut uwc).2, (1000, 600));
+    // From fullscreen into the window: the size it had, and the program never hears that it is over.
+    let ends = c.app.fullscreen_ends;
+    uwc.ok(&format!("windowed-fullscreen {id}"));
+    assert!(told(&mut c, &mut uwc));
+    assert_eq!(c.app.fullscreen_ends, ends);
+    assert_eq!(place(&mut uwc), (x.clone(), y.clone(), size, false, true));
+    uwc.ok(&format!("unfullscreen {id}"));
+    assert!(!told(&mut c, &mut uwc));
+    assert_eq!(place(&mut uwc), (x, y, size, false, false));
+}
+
 const RULES: &str = r#"
 rule {
     match title="Pip"
@@ -3129,6 +3451,362 @@ fn the_canvas_comes_back_after_a_restart() {
 }
 
 #[test]
+fn a_row_of_windows_goes_on_and_the_view_goes_along() {
+    let state = std::env::temp_dir().join(format!("uwc-test-{}-row-state", std::process::id()));
+    let cfg = r#"options { tile-gap 10; tile-inner-gap 10; view-ms 0; move-ms 0 }
+        binds {
+            MouseLeft { drag-move; }
+            MouseRight { drag-resize; }
+            H { move-window "left"; }
+            L { resize-window "right"; }
+            W { focus-direction "left"; }
+            R { close-window; }
+        }"#;
+    let mut uwc = Uwc::start_with_state("row1", Some(cfg), &state);
+    let mut apps = Apps(vec![]);
+    uwc.ok("tile row");
+    for t in ["A", "B", "C"] {
+        apps.open(&mut uwc, t);
+    }
+    // Two fit on the screen; the third is next to them, and the view goes there.
+    apps.wait_rect(&mut uwc, "A", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "B", (505, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "C", (1000, 10, 485, 580));
+    uwc.wait("the view to follow", |s| s["monitors"][0]["viewport"]["x"] == 495.0);
+    // Keyboard focus takes the view back, only as far as it has to.
+    uwc.tap(K_W);
+    assert_eq!(uwc.view_x(), 495.0, "B is in view already");
+    uwc.tap(K_W);
+    uwc.wait("A in view", |s| s["monitors"][0]["viewport"]["x"] == 0.0);
+    // A new window opens beside the focused one.
+    apps.open(&mut uwc, "D");
+    apps.wait_rect(&mut uwc, "D", (505, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "B", (1000, 10, 485, 580));
+    // Keys that move and resize windows stay within the row.
+    uwc.tap(K_H);
+    apps.wait_rect(&mut uwc, "D", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "A", (505, 10, 485, 580));
+    uwc.tap(K_H);
+    uwc.tap(K_L);
+    apps.wait_rect(&mut uwc, "D", (10, 10, 535, 580));
+    apps.wait_rect(&mut uwc, "A", (555, 10, 485, 580));
+    uwc.ok("tile ratio 1");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 980, 580));
+    uwc.ok("tile ratio 0.25");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 238, 580));
+    apps.wait_rect(&mut uwc, "A", (258, 10, 485, 580));
+    let s = uwc.state();
+    assert!(s["windows"].as_array().unwrap().iter().all(|w| w["floating"] == false));
+    settle(&mut uwc);
+
+    // Dropped between two others, and made wider by its edge.
+    pointer_drag(&mut apps.0[3].0, 0x110, (100, 300), (700, 300));
+    apps.wait_rect(&mut uwc, "A", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "D", (505, 10, 238, 580));
+    settle(&mut uwc);
+    pointer_drag(&mut apps.0[3].0, 0x111, (700, 300), (799, 300));
+    apps.wait_rect(&mut uwc, "D", (505, 10, 337, 580));
+    apps.wait_rect(&mut uwc, "B", (852, 10, 485, 580));
+
+    // Order and widths are there again after a restart, whatever comes first.
+    uwc.ok("session save");
+    uwc.ok("quit");
+    let start = Instant::now();
+    while uwc.child.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(apps);
+    let mut uwc = Uwc::start_with_state("row2", Some(cfg), &state);
+    let mut apps = Apps(vec![]);
+    for t in ["C", "D", "B", "A"] {
+        apps.open(&mut uwc, t);
+    }
+    apps.wait_rect(&mut uwc, "D", (505, 10, 337, 580));
+    apps.wait_rect(&mut uwc, "B", (852, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "C", (1347, 10, 485, 580));
+
+    // Closing the last one: the view does not stay on nothing.
+    let c = win(&uwc.state(), "C")["id"].as_u64().unwrap();
+    uwc.ok(&format!("focus {c}"));
+    uwc.wait("the end of the row", |s| s["monitors"][0]["viewport"]["x"] == 842.0);
+    drop(apps.0.remove(0));
+    let s = uwc.wait("C to close", |s| s["windows"].as_array().unwrap().iter().all(|w| w["title"] != "C"));
+    assert_eq!(win(&s, "B")["focused"], true, "its neighbour, though A was used last");
+    assert!(uwc.view_x() <= 842.0);
+    let a = win(&s, "A")["id"].as_u64().unwrap();
+    uwc.ok(&format!("focus {a}"));
+    uwc.wait("the start of the row", |s| s["monitors"][0]["viewport"]["x"] == 0.0);
+    let b = win(&s, "B")["id"].as_u64().unwrap();
+    uwc.ok(&format!("focus {b}"));
+    uwc.wait("B whole", |s| s["monitors"][0]["viewport"]["x"] == 347.0);
+    drop(apps);
+    drop(uwc);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_window_or_a_bar_can_be_picked_with_a_click() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("pick", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }"));
+    let mut c = uwc.connect();
+    let _a = c.window("say \"hi\"", 300, 200);
+    let mut b = uwc.connect();
+    let _bar = top_bar(&mut b, 40);
+    let id = win(&uwc.state(), "say \"hi\"")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok("home");
+    let mut p = Pointer::new(&uwc);
+    // Someone else asks; the answer comes with the click, and the click is nobody else's.
+    let path = uwc.dir.join(format!("uwc-{}.sock", uwc.display));
+    let mut ask = UnixStream::connect(path).unwrap();
+    ask.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answers = BufReader::new(ask.try_clone().unwrap());
+    let mut pick = |uwc: &mut Uwc| {
+        ask.write_all(b"pick-window\n").unwrap();
+        uwc.wait("a cross", |s| s["cursor"]["shape"] == "crosshair");
+    };
+    let mut answer = |uwc: &mut Uwc| -> Value {
+        uwc.wait("the usual pointer", |s| s["cursor"]["shape"] != "crosshair");
+        let mut l = String::new();
+        answers.read_line(&mut l).unwrap();
+        serde_json::from_str(&l).unwrap()
+    };
+    let mut click = |uwc: &mut Uwc, x: f64, y: f64, button: u32| {
+        p.to(uwc, x, y);
+        p.press(uwc, button, Pressed);
+        p.press(uwc, button, Released);
+    };
+    pick(&mut uwc);
+    click(&mut uwc, 200.0, 150.0, 0x110);
+    let got = answer(&mut uwc);
+    assert_eq!((got["window"]["id"].clone(), got["layer"].clone()), (id, Value::Null));
+    let matches = got["match"].as_str().unwrap().to_string();
+    uwc.ok(&format!("rule {{ match {matches}; opacity 0.25 }}"));
+    let id = got["window"]["id"].clone();
+    assert_eq!(uwc.cmd(&format!("get-window {id}"))["options"]["opacity"], 0.25, "{matches} matches it");
+    pick(&mut uwc);
+    click(&mut uwc, 500.0, 20.0, 0x110);
+    let got = answer(&mut uwc);
+    assert_eq!((got["window"].clone(), got["layer"]["namespace"].clone()), (Value::Null, "bar".into()));
+    assert_eq!(got["match"], "namespace=\"bar\" layer=\"top\"");
+    pick(&mut uwc);
+    click(&mut uwc, 800.0, 500.0, 0x110);
+    let got = answer(&mut uwc);
+    assert_eq!((got["event"].clone(), got["match"].clone()), ("picked".into(), Value::Null), "nothing there");
+    // Another button, or Escape: never mind.
+    pick(&mut uwc);
+    click(&mut uwc, 200.0, 150.0, 0x111);
+    assert_eq!(answer(&mut uwc)["error"], "nothing was picked");
+    pick(&mut uwc);
+    uwc.tap(K_ESC);
+    assert_eq!(answer(&mut uwc)["error"], "nothing was picked");
+    // Whoever asked is gone: so is the cross.
+    pick(&mut uwc);
+    ask.shutdown(std::net::Shutdown::Both).unwrap();
+    uwc.wait("the usual pointer", |s| s["cursor"]["shape"] != "crosshair");
+}
+
+#[test]
+fn a_widget_lies_under_the_windows_and_never_has_the_keyboard() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let config = "options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }\n\
+                  rule { match title=\"Clock\"; open { widget; position 100 100 } }\n\
+                  rule { match widget=true; opacity 0.5 }";
+    let mut uwc = Uwc::start("widget", Some(config));
+    let mut c = uwc.connect();
+    let _a = c.window("A", 300, 200);
+    let _clock = c.window("Clock", 400, 300);
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let s = uwc.state();
+    let (a, clock) = (id(&s, "A"), id(&s, "Clock"));
+    let focused = |uwc: &mut Uwc| -> Vec<u64> {
+        let s = uwc.state();
+        let all = s["windows"].as_array().unwrap().iter();
+        all.filter(|w| w["focused"] == true).map(|w| w["id"].as_u64().unwrap()).collect()
+    };
+    assert_eq!((win(&s, "Clock")["widget"].clone(), win(&s, "A")["widget"].clone()), (true.into(), false.into()));
+    assert_eq!(focused(&mut uwc), [a], "opening does not bring it the keyboard");
+    assert_eq!(uwc.cmd(&format!("get-window {clock}"))["options"]["opacity"], 0.5, "a rule sees it");
+    uwc.ok(&format!("move {a} 300 200"));
+    uwc.ok("home");
+    // Neither does the pointer, a click, or the keys; and it stays under the other one.
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 900.0, 550.0);
+    p.to(&mut uwc, 150.0, 150.0);
+    assert_eq!(uwc.state()["cursor"]["under"], format!("window:{clock}"), "the mouse works on it");
+    p.press(&mut uwc, 0x110, Pressed);
+    p.press(&mut uwc, 0x110, Released);
+    assert_eq!(focused(&mut uwc), [a]);
+    p.to(&mut uwc, 400.0, 300.0);
+    assert_eq!(uwc.state()["cursor"]["under"], format!("window:{a}"));
+    for action in ["focus-next-window", "focus-direction left", "switch-windows"] {
+        uwc.ok(&format!("action {action}"));
+        assert_eq!(focused(&mut uwc), [a], "{action}");
+    }
+    assert_eq!(uwc.cmd("jump Clock")["error"], "no window matches `Clock`");
+    // No slot in a layout, and no window to go to when the last one is gone.
+    uwc.ok("tile columns");
+    assert_eq!(rect4(&uwc.state(), "Clock"), (100, 100, 400, 300));
+    uwc.ok("tile off");
+    uwc.ok(&format!("send {a} 2"));
+    assert_eq!(focused(&mut uwc), [0u64; 0]);
+    assert_eq!(uwc.state()["monitors"][0]["tags"][0]["occupied"], false);
+}
+
+#[test]
+fn a_window_kept_above_stays_there_with_its_dialogs() {
+    let config = "options { open-ms 0; move-ms 0; view-ms 0 }\nbinds { W { toggle-above; } }\n\
+                  rule { match title=\"Note\"; open { above; position 100 100 } }\n\
+                  rule { match above=true; opacity 0.5 }";
+    let mut uwc = Uwc::start("above", Some(config));
+    let mut c = uwc.connect();
+    let note = c.window("Note", 300, 200);
+    let _big = c.window("Big", 800, 500);
+    let s = uwc.state();
+    assert_eq!((win(&s, "Note")["above"].clone(), win(&s, "Big")["above"].clone()), (true.into(), false.into()));
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let (note_id, big_id) = (id(&s, "Note"), id(&s, "Big"));
+    assert_eq!(uwc.cmd(&format!("get-window {note_id}"))["options"]["opacity"], 0.5, "a rule sees it");
+    // The one in use is under it: the pointer (which the keyboard follows, without raising) finds the note.
+    uwc.ok(&format!("move {big_id} 0 0"));
+    uwc.ok(&format!("focus {big_id}"));
+    let mut p = Pointer::new(&uwc);
+    let mut over = |uwc: &mut Uwc, x: f64, y: f64| {
+        uwc.ok("home");
+        p.to(uwc, 900.0, 550.0);
+        p.to(uwc, x, y);
+        uwc.state()["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true).unwrap()["title"].clone()
+    };
+    assert_eq!((over(&mut uwc, 200.0, 150.0), over(&mut uwc, 600.0, 400.0)), ("Note".into(), "Big".into()));
+    // So does a dialog of it, over the note itself.
+    let _ask = c.window_with_parent("Ask", 200, 100, Some(&note));
+    let ask_id = id(&uwc.state(), "Ask");
+    uwc.ok(&format!("move {ask_id} 150 120"));
+    uwc.ok(&format!("focus {big_id}"));
+    assert_eq!((over(&mut uwc, 200.0, 150.0), over(&mut uwc, 110.0, 110.0)), ("Ask".into(), "Note".into()));
+    // Off again with the key: then the one used last is on top.
+    uwc.ok(&format!("focus {note_id}"));
+    uwc.tap(K_W);
+    assert_eq!(win(&uwc.state(), "Note")["above"], false);
+    uwc.ok(&format!("focus {big_id}"));
+    assert_eq!(over(&mut uwc, 200.0, 150.0), "Big");
+}
+
+#[test]
+fn a_tag_has_a_name_and_a_layout_it_starts_with() {
+    let head = "options { tile-gap 10; tile-inner-gap 10; tile-ratio 0.5; view-ms 0; move-ms 0 }\n";
+    let config = format!("{head}tag 1 {{ layout \"columns\" }}\ntag 3 {{ name \"web\"; layout \"row\" }}");
+    let mut uwc = Uwc::start("tagname", Some(&config));
+    let mut bar = uwc.connect();
+    let _m = bar.bind_workspaces();
+    assert_eq!(bar.app.ws_info[&bar.ws("web").0.id()].id, "uwc-tag-3");
+    let s = uwc.state();
+    let tags = &s["monitors"][0]["tags"];
+    assert_eq!((tags[2]["name"].clone(), tags[0]["name"].clone()), ("web".into(), Value::Null));
+    assert!(tags[0]["tiling"].is_null(), "nothing to lay out yet");
+    let mut apps = Apps(vec![]);
+    apps.open(&mut uwc, "A");
+    apps.open(&mut uwc, "B");
+    apps.wait_rect(&mut uwc, "A", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "B", (505, 10, 485, 580));
+
+    // A bar takes its room from the tiles, and gives it back.
+    let mut b = uwc.connect();
+    let strip = top_bar(&mut b, 40);
+    apps.wait_rect(&mut uwc, "A", (10, 50, 485, 540));
+    drop(strip);
+    drop(b);
+    apps.wait_rect(&mut uwc, "B", (505, 10, 485, 580));
+
+    // Turned off by hand it stays off, whatever opens.
+    uwc.ok("tile off");
+    apps.open(&mut uwc, "C");
+    assert!(uwc.state()["monitors"][0]["tags"][0]["tiling"].is_null());
+    uwc.ok("view 3");
+    apps.open(&mut uwc, "D");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 485, 580));
+
+    // A changed config: a layout that is new there starts, the rest is left alone, bars hear the name.
+    let path = uwc.dir.join("config.kdl");
+    std::fs::write(
+        &path,
+        format!("{head}tag 1 {{ layout \"columns\" }}\ntag 3 {{ name \"www\"; layout \"dwindle\" }}"),
+    )
+    .unwrap();
+    uwc.ok("reload");
+    let s = uwc.state();
+    let tags = &s["monitors"][0]["tags"];
+    assert_eq!((tags[2]["name"].clone(), tags[2]["tiling"]["layout"].clone()), ("www".into(), "dwindle".into()));
+    assert!(tags[0]["tiling"].is_null());
+    std::thread::sleep(Duration::from_millis(50));
+    bar.sync();
+    assert_eq!(bar.app.ws_info[&bar.ws("www").0.id()].id, "uwc-tag-3");
+}
+
+#[test]
+fn a_script_can_do_what_a_key_bind_does() {
+    let cfg = "options { open-ms 0; move-ms 0; view-ms 0 }\nmode \"resize\" { Escape { leave-mode; } }";
+    let mut uwc = Uwc::start("action", Some(cfg));
+    let mut c = uwc.connect();
+    let (_a, _b) = (c.window("A", 200, 100), c.window("B", 200, 100));
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let s = uwc.state();
+    uwc.ok(&format!("move {} 100 100", id(&s, "A")));
+    uwc.ok(&format!("move {} 400 100", id(&s, "B")));
+    uwc.ok(&format!("focus {}", id(&s, "B")));
+    // As in the config, or as a shell leaves it: without the quotes.
+    uwc.ok("action focus-direction \"left\"");
+    assert_eq!(win(&uwc.state(), "A")["focused"], true);
+    uwc.ok("action focus-direction right");
+    assert_eq!(win(&uwc.state(), "B")["focused"], true);
+    uwc.ok("action send-to-tag 3");
+    assert_eq!(win(&uwc.state(), "B")["tags"], 4);
+    uwc.ok("action enter-mode resize");
+    assert_eq!(uwc.state()["key_mode"], "resize");
+    // Nothing that starts a program: the config is for that.
+    for bad in [
+        "spawn \"true\"",
+        "spawn-sh \"true\"",
+        "toggle-app foot foot",
+        "drag-move",
+        "enter-mode nope",
+        "frobnicate",
+        "",
+        "quit; quit",
+        "view-tag 2 { quit; }",
+    ] {
+        assert!(uwc.cmd(&format!("action {bad}"))["error"].is_string(), "{bad}");
+    }
+}
+
+#[test]
+fn in_monocle_every_window_has_the_whole_area() {
+    let cfg = "options { tile-gap 10; view-ms 0; move-ms 0 }\n\
+               binds { H { focus-direction \"left\"; }\n L { focus-direction \"right\"; } }\ninclude \"not-there.kdl\" optional=true";
+    let mut uwc = Uwc::start("monocle", Some(cfg));
+    assert_eq!(uwc.state()["config_error"], Value::Null);
+    let mut apps = Apps(vec![]);
+    uwc.ok("tile monocle");
+    for t in ["A", "B", "C"] {
+        apps.open(&mut uwc, t);
+    }
+    for t in ["A", "B", "C"] {
+        apps.wait_rect(&mut uwc, t, (10, 10, 980, 580));
+    }
+    let focused = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        s["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true).unwrap()["title"].clone()
+    };
+    let mut seen = vec![focused(&mut uwc)];
+    for key in [K_L, K_H, K_H, K_H, K_L] {
+        uwc.tap(key);
+        seen.push(focused(&mut uwc));
+    }
+    assert_eq!(seen, ["C", "C", "B", "A", "A", "B"]);
+}
+
+#[test]
 fn a_tags_tiling_layout_comes_back_after_a_restart() {
     let state = std::env::temp_dir().join(format!("uwc-test-{}-tiling-state", std::process::id()));
     {
@@ -3173,6 +3851,7 @@ fn a_tags_tiling_layout_comes_back_after_a_restart() {
 fn taskbars_list_and_control_windows() {
     const ACTIVATED: u32 = 2;
     const MINIMIZED: u32 = 1;
+    const MAXIMIZED: u32 = 0;
     const FULLSCREEN: u32 = 3;
     let mut uwc = Uwc::start("foreign-toplevel", None);
     let mut c = uwc.connect();
@@ -3209,6 +3888,18 @@ fn taskbars_list_and_control_windows() {
     ha.activate(&seat);
     c.sync();
     assert_eq!(win(&uwc.state(), "A")["minimized"], false, "activating a minimized window restores it");
+    uwc.ok("view 4");
+    ha.activate(&seat);
+    c.sync();
+    let s = uwc.state();
+    assert_eq!((&s["monitors"][0]["tags"][0]["active"], &win(&s, "A")["focused"]), (&true.into(), &true.into()));
+
+    hb.set_maximized();
+    c.sync();
+    assert_eq!(win(&uwc.state(), "B")["maximized"], true);
+    c.sync();
+    assert!(c.tl("B").1.states.contains(&MAXIMIZED));
+    hb.unset_maximized();
 
     hb.set_fullscreen(None);
     c.sync();
@@ -3293,13 +3984,14 @@ fn activation_focuses_a_window_and_flags_an_unseen_one_urgent() {
     let mut a = uwc.connect();
     let wa = a.window("A", 300, 200);
     let mut b = uwc.connect();
-    let _wb = b.window("B", 200, 100);
+    let wb = b.window("B", 200, 100);
     let s = uwc.wait("two windows", |s| s["windows"].as_array().unwrap().len() == 2);
     assert_eq!(win(&s, "B")["focused"], true, "the newest window takes focus");
 
     // B (a launcher) hands A a token; A activates itself with it and takes the focus.
+    b.keyboard();
     let act_b = b.activation();
-    let token = b.get_token(&act_b);
+    let token = b.get_token_for(&act_b, Some(b.app.key_serial));
     let act_a = a.activation();
     act_a.activate(token, &wa.surface);
     a.sync();
@@ -3313,7 +4005,7 @@ fn activation_focuses_a_window_and_flags_an_unseen_one_urgent() {
     uwc.ok("view 1");
     let s = uwc.state();
     assert_eq!(win(&s, "C")["urgent"], false);
-    let token = b.get_token(&act_b);
+    let token = b.get_token_for(&act_b, Some(b.app.key_serial));
     act_a.activate(token, &wc.surface);
     a.sync();
     let s = uwc.wait("C flagged urgent", |s| win(s, "C")["urgent"] == true);
@@ -3321,6 +4013,30 @@ fn activation_focuses_a_window_and_flags_an_unseen_one_urgent() {
     uwc.ok(&format!("focus {ic}"));
     let s = uwc.wait("C revealed and focused", |s| win(s, "C")["focused"] == true);
     assert_eq!(win(&s, "C")["urgent"], false, "focus answers the request");
+
+    // B asks for the keyboard without anyone having touched it: with no event to show for it, or with one from
+    // before another window was used. It is marked, and nothing moves.
+    uwc.ok("view 1");
+    let ia = win(&uwc.state(), "A")["id"].clone();
+    let ib = win(&uwc.state(), "B")["id"].clone();
+    uwc.ok(&format!("focus {ib}"));
+    b.sync();
+    let old = b.app.key_serial;
+    for serial in [None, Some(old)] {
+        uwc.ok(&format!("focus {ia}"));
+        let token = b.get_token_for(&act_b, serial);
+        act_b.activate(token, &wb.surface);
+        b.sync();
+        let s = uwc.state();
+        assert_eq!((&win(&s, "A")["focused"], &win(&s, "B")["urgent"]), (&true.into(), &true.into()), "{serial:?}");
+        uwc.ok(&format!("not-urgent {ib}"));
+        assert_eq!(win(&uwc.state(), "B")["urgent"], false);
+    }
+    uwc.ok("set focus-on-activation \"always\"");
+    let token = b.get_token(&act_b);
+    act_b.activate(token, &wb.surface);
+    b.sync();
+    assert_eq!(win(&uwc.state(), "B")["focused"], true);
 }
 
 #[test]
@@ -3348,12 +4064,36 @@ fn idle_notifications_fire_unless_inhibited() {
     c.sync();
     assert!(!c.app.idle_fired.contains(&2), "an inhibitor pauses the notifications");
 
+    // ...unless nobody sees it: on another tag it does not count, and it does again back here.
+    let inhibited = |uwc: &mut Uwc, on: bool| uwc.wait("idle_inhibited", |s| s["idle_inhibited"] == on);
+    inhibited(&mut uwc, true);
+    uwc.ok("view 2");
+    inhibited(&mut uwc, false);
+    uwc.ok("view 1");
+    inhibited(&mut uwc, true);
+    uwc.ok("set view-ms 0");
+    uwc.ok("pan 5000 0");
+    inhibited(&mut uwc, false);
+    uwc.ok("pan -5000 0");
+    inhibited(&mut uwc, true);
+
     // ...and when it goes, they fire again.
     inhibitor.destroy();
     c.sync();
     std::thread::sleep(Duration::from_millis(600));
     c.sync();
     assert!(c.app.idle_fired.contains(&2), "the notification fires once the inhibitor is gone");
+
+    // A rule can ask for it too, for a game played with a gamepad.
+    uwc.ok(r#"rule { match title="A" focused=true; inhibit-idle true }"#);
+    inhibited(&mut uwc, true);
+    uwc.ok("view 2");
+    inhibited(&mut uwc, false);
+    // A surface that is no window at all counts too: small programs exist just for this.
+    let bare = c.app.compositor.create_surface(&qh, ());
+    let _small = manager.create_inhibitor(&bare, &qh, ());
+    c.sync();
+    inhibited(&mut uwc, true);
 }
 
 #[test]
@@ -3421,6 +4161,7 @@ fn a_session_lock_covers_the_screen_and_unlocks() {
     let output = c.bind_output();
     let lock = c.lock(&output);
     c.wait_lock("locked");
+    assert_eq!(uwc.cmd("action quit")["error"], "the screen is locked");
     assert_eq!(uwc.state()["keyboard_focus"]["window"], serde_json::Value::Null);
 
     // Unlocking ends the lock: the window has the keyboard again.
@@ -3455,6 +4196,145 @@ fn pointer_constraints_activate_over_the_window() {
     // A lock takes over: the cursor is held still and the client reads the deltas.
     let _locked = manager.lock_pointer(&w.surface, &pointer, None, Lifetime::Oneshot, &qh, ());
     c.wait_constraint("locked");
+}
+
+#[test]
+fn a_program_can_put_the_pointer_elsewhere_on_its_window() {
+    let mut uwc = Uwc::start("pointerwarp", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }"));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let w = c.window("A", 300, 200);
+    // The window without the shadow its program draws around it.
+    w.xdg.set_window_geometry(10, 20, 280, 160);
+    w.surface.commit();
+    c.sync();
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok("home");
+    uwc.ok("zoom 0.5 0 0");
+    let seat = c.bind_seat();
+    let pointer = seat.get_pointer(&qh, ());
+    let warp: wp_pointer_warp_v1::WpPointerWarpV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    c.sync();
+    let mut other = uwc.connect();
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 100.0, 100.0);
+    c.sync();
+    let serial = c.app.pointer_serial;
+    c.app.pointer.clear();
+    // 50,60 on the surface is 40,40 on the window, which is at 50,50 on the screen at half its size.
+    warp.warp_pointer(&w.surface, &pointer, 50.0, 60.0, serial);
+    c.sync();
+    assert_eq!(cursor(&uwc.state()), (70.0, 70.0));
+    c.sync();
+    assert_eq!(c.app.pointer, ["motion 50,60"], "and hears of it like of any other move");
+    // Not with another serial, not off the surface, and not for a program that does not have the pointer.
+    warp.warp_pointer(&w.surface, &pointer, 80.0, 80.0, serial + 1);
+    warp.warp_pointer(&w.surface, &pointer, 300.0, 80.0, serial);
+    c.sync();
+    let (seat, oh) = (other.bind_seat(), other.queue.handle());
+    let own = seat.get_pointer(&oh, ());
+    let sneaky: wp_pointer_warp_v1::WpPointerWarpV1 = other.globals.bind(&oh, 1..=1, ()).unwrap();
+    let o = other.window("B", 100, 100);
+    let b = win(&uwc.state(), "B")["id"].clone();
+    uwc.ok(&format!("move {b} 1000 800"));
+    p.to(&mut uwc, 70.0, 70.0);
+    sneaky.warp_pointer(&o.surface, &own, 10.0, 10.0, serial);
+    other.sync();
+    assert_eq!(cursor(&uwc.state()), (70.0, 70.0));
+
+    // The other way a program does it: hold the pointer, say where it should be, let go.
+    use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1 as constraints;
+    let manager: constraints::ZwpPointerConstraintsV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let lock = manager.lock_pointer(&w.surface, &pointer, None, constraints::Lifetime::Oneshot, &qh, ());
+    c.wait_constraint("locked");
+    lock.set_cursor_position_hint(110.0, 120.0);
+    w.surface.commit();
+    lock.destroy();
+    c.sync();
+    assert_eq!(cursor(&uwc.state()), (100.0, 100.0));
+}
+
+#[test]
+fn a_torn_off_tab_goes_along_with_the_drag() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("tabs", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0; snap 0 }"));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let seat = c.bind_seat();
+    let _pointer = seat.get_pointer(&qh, ());
+    let manager: wl_data_device_manager::WlDataDeviceManager = c.globals.bind(&qh, 3..=3, ()).unwrap();
+    let device = manager.get_data_device(&seat, &qh, ());
+    let drags: xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let tabs = c.window("Tabs", 300, 200);
+    let dock = c.window("Dock", 300, 200);
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let s = uwc.state();
+    uwc.ok(&format!("move {} 50 50", id(&s, "Tabs")));
+    uwc.ok(&format!("move {} 600 50", id(&s, "Dock")));
+    uwc.ok("home");
+    let mut p = Pointer::new(&uwc);
+    let start = |uwc: &mut Uwc, p: &mut Pointer, c: &mut Client| {
+        p.press(uwc, 0x110, Pressed);
+        c.sync();
+        let source = manager.create_data_source(&qh, ());
+        source.offer("text/plain".into());
+        source.set_actions(wl_data_device_manager::DndAction::Move);
+        let drag = drags.get_xdg_toplevel_drag(&source, &qh, ());
+        (source, drag)
+    };
+
+    // The tab leaves its window, and gets one of its own under the pointer.
+    p.to(&mut uwc, 100.0, 60.0);
+    let (source, drag) = start(&mut uwc, &mut p, &mut c);
+    device.start_drag(Some(&source), &tabs.surface, None, c.app.button_serial);
+    c.sync();
+    p.to(&mut uwc, 200.0, 400.0);
+    let torn = c.window_asking("Torn", 200, 150, |t| drag.attach(t, 20, 10));
+    assert_eq!(rect4(&uwc.state(), "Torn"), (180, 390, 200, 150));
+    p.to(&mut uwc, 500.0, 300.0);
+    assert_eq!(rect4(&uwc.state(), "Torn"), (480, 290, 200, 150));
+    c.sync();
+    c.app.dnd.clear();
+    // What is behind it is what it could be dropped on.
+    p.to(&mut uwc, 700.0, 100.0);
+    c.sync();
+    assert_eq!(c.app.dnd, [format!("enter {}", dock.surface.id())]);
+    p.to(&mut uwc, 400.0, 400.0);
+    p.press(&mut uwc, 0x110, Released);
+    c.sync();
+    assert_eq!(c.app.dnd.last().map(String::as_str), Some("cancelled"), "let go over nothing: {:?}", c.app.dnd);
+    let at = rect4(&uwc.state(), "Torn");
+    assert_eq!(at, (380, 390, 200, 150), "its window stays there");
+    p.by(&mut uwc, 30.0, 30.0);
+    assert_eq!(rect4(&uwc.state(), "Torn"), at, "for good");
+    let s = uwc.state();
+    assert_eq!(win(&s, "Torn")["focused"], true, "and takes the pointer again");
+    drag.destroy();
+    source.destroy();
+
+    // The only tab of a window: the window itself goes along. Its program takes it away over the other one.
+    let (source, drag) = start(&mut uwc, &mut p, &mut c);
+    drag.attach(&torn.toplevel, 0, 0);
+    device.start_drag(Some(&source), &torn.surface, None, c.app.button_serial);
+    c.sync();
+    p.to(&mut uwc, 750.0, 100.0);
+    let s = uwc.state();
+    assert_eq!(rect4(&s, "Torn"), (700, 60, 200, 150), "held where it was taken: {}", win(&s, "Torn"));
+    c.sync();
+    assert_eq!(c.app.dnd.last(), Some(&format!("enter {}", dock.surface.id())));
+    torn.surface.attach(None, 0, 0);
+    torn.surface.commit();
+    c.sync();
+    p.by(&mut uwc, 10.0, 0.0);
+    p.press(&mut uwc, 0x110, Released);
+    c.sync();
+    assert!(uwc.state()["windows"].as_array().unwrap().iter().all(|w| w["title"] != "Torn"));
+    // Nothing is held any more: the pointer goes about as before.
+    c.app.pointer.clear();
+    p.by(&mut uwc, 10.0, 0.0);
+    c.sync();
+    assert!(c.app.pointer.last().is_some_and(|e| e.starts_with("motion")), "{:?}", c.app.pointer);
 }
 
 #[test]
@@ -3609,12 +4489,13 @@ fn tiling_lays_windows_out_and_keeps_them_there() {
     // Stepping through the layouts ends in off, which leaves the windows where they are.
     uwc.ok("tile ratio 0.5");
     let mut seen = vec![];
-    for _ in 0..5 {
+    for _ in 0..7 {
         uwc.ok("tile cycle");
         seen.push(uwc.state()["monitors"][0]["tags"][0]["tiling"]["layout"].clone());
     }
-    let want: Vec<Value> =
-        vec!["dwindle".into(), "spiral".into(), "columns".into(), Value::Null, "master-stack".into()];
+    let want: Vec<Value> = ["dwindle", "spiral", "columns", "row", "monocle", "", "master-stack"]
+        .map(|l| if l.is_empty() { Value::Null } else { l.into() })
+        .to_vec();
     assert_eq!(seen, want);
     uwc.ok("tile off");
     apps.follow();
@@ -3624,6 +4505,54 @@ fn tiling_lays_windows_out_and_keeps_them_there() {
     let before = rect4(&s, "C");
     apps.open(&mut uwc, "E");
     assert_eq!(rect4(&uwc.state(), "C"), before, "nothing is tiled any more");
+}
+
+#[test]
+fn keys_swap_promote_and_widen_tiles() {
+    let mut uwc = tiling_uwc("tile-keys");
+    let mut apps = Apps(vec![]);
+    uwc.ok("tile master-stack");
+    for t in ["A", "B", "C", "D"] {
+        apps.open(&mut uwc, t);
+    }
+    // A at the left, B, C and D under each other at the right.
+    apps.wait_rect(&mut uwc, "D", (505, 404, 485, 186));
+    apps.wait_rect(&mut uwc, "A", (10, 10, 485, 580));
+    // Up past C, and no further than there are windows on that side.
+    uwc.ok("action move-window up");
+    apps.wait_rect(&mut uwc, "C", (505, 404, 485, 186));
+    uwc.ok("action move-window right");
+    uwc.ok("action move-window left");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "A", (505, 207, 485, 187));
+    // To the front, with the others in their order after it; the one that is there already lets the next one be it.
+    let s = uwc.state();
+    uwc.ok(&format!("focus {}", win(&s, "C")["id"]));
+    uwc.ok("home");
+    uwc.ok("action tile-promote");
+    apps.wait_rect(&mut uwc, "C", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "D", (505, 10, 485, 187));
+    uwc.ok("action tile-promote");
+    apps.wait_rect(&mut uwc, "C", (505, 10, 485, 187));
+    let s = apps.wait_rect(&mut uwc, "D", (10, 10, 485, 580));
+    assert_eq!(win(&s, "D")["focused"], true);
+    // Wider: by 50 px (`move-step`), whichever side of the split it is on.
+    uwc.ok("action resize-window right");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 535, 580));
+    uwc.ok("action focus-direction right");
+    uwc.ok("action resize-window right");
+    uwc.ok("action resize-window right");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 435, 580));
+    let s = uwc.state();
+    assert!(s["windows"].as_array().unwrap().iter().all(|w| w["floating"] == false), "none left the layout");
+    // From list to list, coming in at the front.
+    let mut layouts = Vec::new();
+    for _ in 0..4 {
+        uwc.ok("action tile-cycle columns row off");
+        layouts.push(uwc.state()["monitors"][0]["tags"][0]["tiling"]["layout"].clone());
+    }
+    assert_eq!(layouts, [Value::from("columns"), "row".into(), Value::Null, "columns".into()]);
+    assert!(uwc.cmd("action tile-cycle columns nope")["error"].is_string());
 }
 
 #[test]
@@ -3821,6 +4750,99 @@ fn commit_and_wait_for_frame(c: &mut Client, w: &Window, name: &str, size: (i32,
     true
 }
 
+/// How long a commit on `surface` waits for its frame callback.
+fn frame_wait(c: &mut Client, surface: &wl_surface::WlSurface) -> Duration {
+    let qh = c.queue.handle();
+    let before = c.app.frames_done;
+    surface.frame(&qh, ());
+    surface.commit();
+    let start = Instant::now();
+    while c.app.frames_done == before {
+        assert!(start.elapsed() < Duration::from_secs(5), "no frame callback at all");
+        c.dispatch_pending();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    start.elapsed()
+}
+
+#[test]
+fn only_windows_in_view_draw_at_full_speed() {
+    let mut uwc = Uwc::start("frames", Some("options { view-ms 0; open-ms 0; }"));
+    let mut c = uwc.connect();
+    let w = c.window("A", 300, 200);
+    let mut other = uwc.connect();
+    let o = other.window("B", 200, 100);
+    uwc.wait("both", |s| s["windows"].as_array().unwrap().len() == 2);
+    let (a, b) = (win(&uwc.state(), "A")["id"].clone(), win(&uwc.state(), "B")["id"].clone());
+    let (fast, slow) = (Duration::from_millis(500), Duration::from_millis(700));
+    assert!(frame_wait(&mut c, &w.surface) < fast);
+    // The other window keeps the screen busy, which is no reason to draw what is not on it.
+    std::thread::spawn(move || {
+        for _ in 0..1000 {
+            o.surface.commit();
+            other.sync();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    // Each way of not being on a screen: out of view, another tag, under a fullscreen window, the monitor off.
+    for (hide, show) in [
+        ("pan 5000 0".to_string(), "pan -5000 0".to_string()),
+        ("view 2".into(), "view 1".into()),
+        (format!("fullscreen {b}"), format!("unfullscreen {b}")),
+        ("dpms off".into(), "dpms on".into()),
+    ] {
+        uwc.ok(&hide);
+        let t = frame_wait(&mut c, &w.surface);
+        assert!(t > slow, "{hide}: still told after {t:?}");
+        uwc.ok(&show);
+        let t = frame_wait(&mut c, &w.surface);
+        assert!(t < fast, "{show}: only told after {t:?}");
+    }
+    // Partly in view is in view.
+    uwc.ok(&format!("move {a} -299 0"));
+    uwc.ok("panto 0 0");
+    assert!(frame_wait(&mut c, &w.surface) < fast);
+
+    // The lock screen draws, what is behind it does not.
+    let mut l = uwc.connect();
+    let output = l.bind_output();
+    let (lock, surface) = l.lock_with_surface(&output);
+    l.wait_lock("locked");
+    for _ in 0..3 {
+        assert!(frame_wait(&mut l, &surface) < fast, "a lock screen has to be able to move");
+    }
+    assert!(frame_wait(&mut c, &w.surface) > slow);
+    lock.unlock_and_destroy();
+    l.sync();
+    assert!(frame_wait(&mut c, &w.surface) < fast);
+}
+
+#[test]
+fn a_frame_asked_for_just_before_the_window_leaves_the_view_still_comes() {
+    let mut uwc = Uwc::start("frames-late", Some("options { view-ms 0; open-ms 0; }"));
+    let mut c = uwc.connect();
+    let w = c.window("A", 300, 200);
+    uwc.wait("A", |s| s["windows"].as_array().unwrap().len() == 1);
+    for (hide, show) in [("pan 5000 0", "pan -5000 0"), ("dpms off", "dpms on"), ("view 2", "view 1")] {
+        c.sync();
+        let qh = c.queue.handle();
+        let before = c.app.frames_done;
+        // The screen has just drawn something, so the answer is a refresh away and hiding is sooner.
+        uwc.ok("move 1 10 10");
+        w.surface.frame(&qh, ());
+        w.surface.commit();
+        c.conn.flush().unwrap();
+        uwc.ok(hide);
+        let start = Instant::now();
+        while c.app.frames_done == before {
+            assert!(start.elapsed() < Duration::from_secs(4), "{hide}: the program waits for ever");
+            c.dispatch_pending();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        uwc.ok(show);
+    }
+}
+
 #[test]
 fn presentation_feedback_is_answered_with_a_monotonic_time() {
     let uwc = Uwc::start("presentation", None);
@@ -3968,6 +4990,7 @@ fn sandboxed_clients_do_not_see_the_privileged_globals() {
         "ext_session_lock_manager_v1",
         "zwlr_output_manager_v1",
         "zwlr_output_power_manager_v1",
+        "zwlr_gamma_control_manager_v1",
         "ext_image_copy_capture_manager_v1",
         "ext_output_image_capture_source_manager_v1",
         "ext_foreign_toplevel_image_capture_source_manager_v1",
@@ -3983,7 +5006,15 @@ fn sandboxed_clients_do_not_see_the_privileged_globals() {
         assert!(!inside.iter().any(|i| i == g), "a sandboxed client must not see {g}");
     }
     // What an app needs is still there.
-    for g in ["wl_compositor", "wl_shm", "xdg_wm_base", "wl_seat", "wl_data_device_manager", "wl_output"] {
+    for g in [
+        "wl_compositor",
+        "wl_shm",
+        "xdg_wm_base",
+        "wl_seat",
+        "wl_data_device_manager",
+        "wl_output",
+        "ext_background_effect_manager_v1",
+    ] {
         assert!(inside.iter().any(|i| i == g), "a sandboxed client sees {g}: {inside:?}");
     }
 }
@@ -4209,6 +5240,8 @@ fn tiles_and_floats_come_back_in_place_whatever_order_the_apps_start_in() {
         let d = win(&uwc.state(), "D")["id"].as_u64().unwrap();
         uwc.ok(&format!("float {d}"));
         uwc.ok(&format!("move {d} 1200 50"));
+        // The last ones did not fit on the screen any more, so the view went after them.
+        uwc.ok("home");
         uwc.ok("tile master-stack");
         apps.wait_rect(&mut uwc, "C", (505, 305, 485, 285));
         settle(&mut uwc);
@@ -4268,6 +5301,7 @@ mod outputs {
         pub scale: f64,
         pub finished: bool,
         pub modes: Vec<mode::ZwlrOutputModeV1>,
+        pub adaptive_sync: bool,
     }
 
     #[derive(Default)]
@@ -4288,6 +5322,7 @@ mod outputs {
         pub off: bool,
         pub at: Option<(i32, i32)>,
         pub scale: Option<f64>,
+        pub vrr: Option<bool>,
     }
 
     pub struct Arranger {
@@ -4344,6 +5379,10 @@ mod outputs {
                 }
                 if let Some(s) = w.scale {
                     ch.set_scale(s);
+                }
+                if let Some(on) = w.vrr {
+                    use head::AdaptiveSyncState::{Disabled, Enabled};
+                    ch.set_adaptive_sync(if on { Enabled } else { Disabled });
                 }
             }
             self.state.result = None;
@@ -4418,6 +5457,9 @@ mod outputs {
                 head::Event::Scale { scale } => h.scale = scale,
                 head::Event::Mode { mode } => h.modes.push(mode),
                 head::Event::Finished => h.finished = true,
+                head::Event::AdaptiveSync { state } => {
+                    h.adaptive_sync = state == wayland_client::WEnum::Value(head::AdaptiveSyncState::Enabled)
+                }
                 _ => {}
             }
         }
@@ -4501,6 +5543,19 @@ impl Client {
         let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
         seat.get_pointer(&qh, ());
         self.sync();
+    }
+
+    /// Log what the keyboard does (`app.keys`).
+    fn keyboard(&mut self) {
+        let qh = self.queue.handle();
+        let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
+        seat.get_keyboard(&qh, ());
+        self.sync();
+    }
+
+    fn key_log(&mut self) -> Vec<String> {
+        self.sync();
+        std::mem::take(&mut self.app.keys)
     }
 
     /// Log what pens do (`app.pen`): a client that knows tablets.
@@ -4815,6 +5870,18 @@ impl Pointer {
         Pointer { c, p }
     }
 
+    fn to(&mut self, uwc: &mut Uwc, x: f64, y: f64) {
+        let at = cursor(&uwc.state());
+        assert_eq!(self.by(uwc, x - at.0, y - at.1), (x, y));
+    }
+
+    fn press(&mut self, uwc: &mut Uwc, button: u32, state: wl_pointer::ButtonState) {
+        self.p.button(0, button, state);
+        self.p.frame();
+        self.c.sync();
+        uwc.state();
+    }
+
     /// Move by; where the cursor is then.
     fn by(&mut self, uwc: &mut Uwc, dx: f64, dy: f64) -> (f64, f64) {
         self.p.motion(0, dx, dy);
@@ -5027,4 +6094,1207 @@ fn a_bar_goes_on_the_monitor_it_asks_for() {
     c.sync();
     let s = uwc.wait("the bar", |s| num(&s["monitors"][1]["work_area"]["y"]) == 24.0);
     assert_eq!(num(&s["monitors"][0]["work_area"]["y"]), 0.0);
+}
+
+// ---- keys -------------------------------------------------------------------------------
+
+// evdev codes
+const K_ESC: u32 = 1;
+const K_TAB: u32 = 15;
+const K_SHIFT: u32 = 42;
+const K_ALT: u32 = 56;
+const K_LEFT: u32 = 105;
+const K_W: u32 = 17;
+const K_R: u32 = 19;
+const K_A: u32 = 30;
+const K_H: u32 = 35;
+const K_L: u32 = 38;
+const K_SLASH: u32 = 53;
+const K_MUTE: u32 = 113;
+const K_SUPER: u32 = 125;
+const K_CAPS: u32 = 58;
+const K_NUM: u32 = 69;
+
+impl Uwc {
+    fn tap(&mut self, code: u32) {
+        self.ok(&format!("key down {code}"));
+        self.ok(&format!("key up {code}"));
+    }
+
+    fn view_x(&mut self) -> f64 {
+        self.state()["monitors"][0]["viewport"]["x"].as_f64().unwrap()
+    }
+
+    /// The tags in view, 1 to 9.
+    fn viewed(&mut self) -> Vec<u64> {
+        let s = self.state();
+        let tags = s["monitors"][0]["tags"].as_array().unwrap();
+        tags.iter().filter(|t| t["active"] == true).map(|t| t["n"].as_u64().unwrap()).collect()
+    }
+}
+
+#[test]
+fn a_held_key_repeats_its_bind_until_it_is_let_go() {
+    let mut uwc = Uwc::start(
+        "repeat",
+        Some(
+            "options { view-ms 0 }\ninput { keyboard { repeat-rate 100\n repeat-delay 60 } }\nbinds {
+                Mod+H { pan-view \"left\"; }\n Mod+L repeat=false { pan-view \"right\"; }\n Mod+W { view-tag 2; } }",
+        ),
+    );
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_H}"));
+    uwc.wait("a few repeats", |s| s["monitors"][0]["viewport"]["x"].as_f64().unwrap() <= -800.0);
+    uwc.ok(&format!("key up {K_H}"));
+    let x = uwc.view_x();
+    let settle = || std::thread::sleep(Duration::from_millis(150));
+    settle();
+    assert_eq!(uwc.view_x(), x, "it stops with the key");
+    // Letting go of the modifier ends it as well: H alone is not the bind.
+    uwc.ok(&format!("key down {K_H}"));
+    uwc.ok(&format!("key up {K_SUPER}"));
+    let x = uwc.view_x();
+    settle();
+    assert_eq!(uwc.view_x(), x);
+    uwc.ok(&format!("key up {K_H}"));
+    // One that says not to repeat, and an action that does not by itself.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_L}"));
+    settle();
+    assert_eq!(uwc.view_x(), x + 200.0);
+    uwc.ok(&format!("key up {K_L}"));
+    uwc.ok(&format!("key down {K_W}"));
+    uwc.ok("view 1");
+    settle();
+    assert_eq!(uwc.viewed(), [1], "view-tag ran once");
+}
+
+#[test]
+fn marked_binds_work_on_a_locked_screen() {
+    let log = std::env::temp_dir().join(format!("uwc-test-{}-locked-binds.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let bind = |key: &str, prop: &str| format!("{key} {prop} {{ spawn-sh \"echo {key} >> {}\"; }}\n", log.display());
+    let config = format!("binds {{ {}{} }}", bind("XF86AudioMute", "allow-when-locked=true"), bind("A", ""));
+    let mut uwc = Uwc::start("locked-binds", Some(&config));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    let output = c.bind_output();
+    let _lock = c.lock(&output);
+    c.wait_lock("locked");
+    uwc.tap(K_A);
+    uwc.tap(K_MUTE);
+    let start = Instant::now();
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    while read().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let got = read();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(got, "XF86AudioMute\n", "and the other bind does not");
+}
+
+#[test]
+fn the_pointer_goes_into_the_window_the_keyboard_picked() {
+    let mut uwc = Uwc::start_full(
+        "warp",
+        Some("options { view-ms 200; open-ms 0; move-ms 0; hot-zone-delay-ms 0; }"),
+        &std::env::temp_dir().join(format!("uwc-test-{}-warp/state", std::process::id())),
+        "1000x600,800x600",
+    );
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let id = win(&uwc.state(), "A")["id"].clone();
+    let over = |uwc: &mut Uwc, what: &str| {
+        let s = uwc.wait(what, |s| s["cursor"]["under"] == format!("window:{id}"));
+        let (c, w) = (cursor(&s), &win(&s, "A"));
+        let m = s["monitors"].as_array().unwrap().iter().find(|m| m["name"] == s["selmon"]).unwrap().clone();
+        let (z, v) = (num(&m["viewport"]["zoom"]), &m["viewport"]);
+        // Its middle, on the monitor in use.
+        let mid = |p: &str, l: &str| num(&m[p]) + (num(&w[p]) + num(&w[l]) / 2.0 - num(&v[p])) * z;
+        let off = (c.0 - mid("x", "width")).hypot(c.1 - mid("y", "height"));
+        assert!(off < 2.0, "{what}: {c:?} {w} {m}");
+    };
+    // The view glides there, so the window is not where it will be yet.
+    uwc.ok("panto 5000 3000");
+    uwc.ok(&format!("focus {id}"));
+    over(&mut uwc, "out of view");
+    // The second monitor has a view and a place of its own.
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 1400.0, 300.0);
+    uwc.ok("panto -4000 700");
+    uwc.ok(&format!("move {id} 9000 9000"));
+    uwc.ok(&format!("focus {id}"));
+    over(&mut uwc, "on the second monitor");
+    assert!(cursor(&uwc.state()).0 >= 1000.0);
+}
+
+#[test]
+fn alt_tab_goes_through_the_windows_as_they_were_used() {
+    let config = "binds { Alt+Tab { switch-windows; }\n Mod+Tab { view-previous; }\n Alt+Shift+Q { close-window; } }";
+    let mut uwc = Uwc::start("switcher", Some(config));
+    let mut c = uwc.connect();
+    c.keyboard();
+    uwc.ok("view 3");
+    let _d = c.window("D", 200, 100);
+    uwc.wait("D", |s| s["windows"].as_array().unwrap().len() == 1);
+    uwc.ok("view 1");
+    let w: Vec<Window> = ["A", "B", "C"].iter().map(|t| c.window(t, 200, 100)).collect();
+    let s = uwc.wait("four", |s| s["windows"].as_array().unwrap().len() == 4);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    // Last used first: B, A, C, and D on tag 3.
+    for t in ["C", "A", "B"] {
+        uwc.ok(&format!("focus {}", id(t)));
+    }
+    let focused = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let w = s["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true);
+        w.map(|w| w["title"].as_str().unwrap().to_string()).unwrap_or_default()
+    };
+    let up = |uwc: &mut Uwc| uwc.state()["switcher"].clone();
+    let picked = |uwc: &mut Uwc| up(uwc)["selected"].as_u64().unwrap_or(0);
+    let alt = |uwc: &mut Uwc, down: bool| uwc.ok(&format!("key {} {K_ALT}", if down { "down" } else { "up" }));
+
+    // A tap: the one before, and back again.
+    for want in ["A", "B"] {
+        alt(&mut uwc, true);
+        uwc.tap(K_TAB);
+        assert_eq!(focused(&mut uwc), if want == "A" { "B" } else { "A" }, "nothing moves while Alt is held");
+        alt(&mut uwc, false);
+        assert_eq!((focused(&mut uwc).as_str(), up(&mut uwc)), (want, Value::Null));
+    }
+
+    // Through them all and round, with Shift the other way, and the arrows.
+    alt(&mut uwc, true);
+    uwc.tap(K_TAB);
+    let order = [id("B"), id("A"), id("C"), id("D")];
+    assert_eq!(up(&mut uwc)["windows"], serde_json::json!(order));
+    for want in [2, 3, 0, 1] {
+        uwc.tap(K_TAB);
+        assert_eq!(picked(&mut uwc), order[want]);
+    }
+    uwc.ok(&format!("key down {K_SHIFT}"));
+    uwc.tap(K_TAB);
+    uwc.ok(&format!("key up {K_SHIFT}"));
+    assert_eq!(picked(&mut uwc), order[0]);
+    uwc.tap(K_LEFT);
+    assert_eq!(picked(&mut uwc), order[3]);
+    // Other keys do nothing, not even their binds; a window that goes away is taken out.
+    uwc.tap(K_W);
+    w[2].toplevel.destroy();
+    w[2].xdg.destroy();
+    w[2].surface.destroy();
+    c.sync();
+    uwc.wait("C gone", |s| s["windows"].as_array().unwrap().len() == 3);
+    assert_eq!(up(&mut uwc)["windows"], serde_json::json!([id("B"), id("A"), id("D")]));
+    assert_eq!(picked(&mut uwc), id("D"));
+    // To a window on another tag.
+    alt(&mut uwc, false);
+    assert_eq!(focused(&mut uwc), "D");
+    assert_eq!(uwc.state()["monitors"][0]["tags"][2]["active"], true);
+
+    // Escape stays; also when Alt is let go after it.
+    alt(&mut uwc, true);
+    uwc.tap(K_TAB);
+    uwc.tap(K_ESC);
+    assert_eq!(up(&mut uwc), Value::Null);
+    alt(&mut uwc, false);
+    assert_eq!(focused(&mut uwc), "D");
+
+    // Only this tag: there is nowhere to go.
+    uwc.ok("set switcher-windows \"tag\"");
+    alt(&mut uwc, true);
+    uwc.tap(K_TAB);
+    assert_eq!(up(&mut uwc), Value::Null);
+    alt(&mut uwc, false);
+}
+
+#[test]
+fn one_key_starts_a_program_and_brings_and_hides_its_window() {
+    let log = std::env::temp_dir().join(format!("uwc-test-{}-toggle-app.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let config = format!(
+        "options {{ view-ms 0; move-ms 0; open-ms 0; }}\nbinds {{ A {{ toggle-app \"no*s\" \"sh\" \"-c\" \"echo go >> {}\"; }} }}",
+        log.display()
+    );
+    let mut uwc = Uwc::start("toggle-app", Some(&config));
+    let mut c = uwc.connect();
+    let _o = c.window("other", 300, 200);
+    uwc.wait("other", |s| s["windows"].as_array().unwrap().len() == 1);
+    // Twice while it is still starting is once.
+    uwc.tap(K_A);
+    uwc.tap(K_A);
+    let start = Instant::now();
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    while read().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let w = c.window("Notes", 400, 200);
+    w.toplevel.set_app_id("notes".into());
+    c.sync();
+    uwc.wait("notes", |s| s["windows"].as_array().unwrap().iter().any(|w| w["app_id"] == "notes"));
+    let notes = |uwc: &mut Uwc| win(&uwc.state(), "Notes").clone();
+    let id = notes(&mut uwc)["id"].as_u64().unwrap();
+    let hidden = |uwc: &mut Uwc| (notes(uwc)["minimized"] == true, notes(uwc)["focused"] == true);
+    assert_eq!(hidden(&mut uwc), (false, true));
+    uwc.tap(K_A);
+    assert_eq!(hidden(&mut uwc), (true, false));
+    // Back on another tag, with the view somewhere else: it comes there, the view stays.
+    uwc.ok("view 2");
+    uwc.ok("panto 7000 -3000");
+    uwc.ok("zoom 0.5 0 0");
+    uwc.tap(K_A);
+    let n = notes(&mut uwc);
+    assert_eq!((hidden(&mut uwc), &n["tags"]), ((false, true), &2.into()));
+    let v = uwc.state()["monitors"][0]["viewport"].clone();
+    assert_eq!((num(&v["x"]), num(&v["y"])), (7000.0, -3000.0));
+    // 2000x1200 of canvas is in view.
+    assert_eq!((num(&n["x"]), num(&n["y"])), (7000.0 + 1000.0 - 200.0, -3000.0 + 600.0 - 100.0));
+    // In view but without the keyboard, it only gets that. (`focus` goes to the other one's tag.)
+    uwc.ok(&format!("move {id} 7100 -2900"));
+    let other = win(&uwc.state(), "other")["id"].as_u64().unwrap();
+    uwc.ok(&format!("focus {other}"));
+    assert_eq!(uwc.state()["monitors"][0]["tags"][0]["active"], true);
+    uwc.ok("toggleview 2");
+    uwc.ok("panto 7000 -3000");
+    assert_eq!(hidden(&mut uwc), (false, false));
+    uwc.tap(K_A);
+    let n = notes(&mut uwc);
+    assert_eq!((hidden(&mut uwc), num(&n["x"])), ((false, true), 7100.0));
+
+    // The same over IPC for any window, and to a tag.
+    uwc.ok("view 2");
+    uwc.ok(&format!("summon {other}"));
+    let o = win(&uwc.state(), "other").clone();
+    assert_eq!((&o["focused"], &o["tags"]), (&true.into(), &2.into()));
+    uwc.ok(&format!("send {other} 5"));
+    let s = uwc.state();
+    assert_eq!(win(&s, "other")["tags"], 16);
+    assert_eq!(win(&s, "Notes")["focused"], true, "the next one has the keyboard");
+    let got = read();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(got, "go\n");
+}
+
+#[test]
+fn windows_that_lie_together_are_dragged_together() {
+    let config = "options { view-ms 0; move-ms 0; open-ms 0; snap-distance 8; }\nbinds { MouseLeft { drag-move-group; }\n MouseMiddle { drag-move; }\n A { move-group \"right\"; } }";
+    let mut uwc = Uwc::start("group", Some(config));
+    let mut c = uwc.connect();
+    let _w: Vec<Window> = ["A", "B", "C", "D"].iter().map(|t| c.window(t, 100, 100)).collect();
+    let s = uwc.wait("four", |s| s["windows"].as_array().unwrap().len() == 4);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    uwc.ok("panto 0 0");
+    let lay = |uwc: &mut Uwc| {
+        // A, B next to it, C below B, D on its own.
+        for (t, x, y) in [("A", 100, 100), ("B", 212, 100), ("C", 212, 212), ("D", 600, 400)] {
+            uwc.ok(&format!("move {} {x} {y}", id(t)));
+        }
+    };
+    let at = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        ["A", "B", "C", "D"].map(|t| (num(&win(&s, t)["x"]) as i32, num(&win(&s, t)["y"]) as i32))
+    };
+    lay(&mut uwc);
+    pointer_drag(&mut c, 0x110, (150, 150), (190, 250));
+    assert_eq!(at(&mut uwc), [(140, 200), (252, 200), (252, 312), (600, 400)]);
+    // Just the one, with the other bind.
+    lay(&mut uwc);
+    pointer_drag(&mut c, 0x112, (150, 150), (150, 450));
+    assert_eq!(at(&mut uwc), [(100, 400), (212, 100), (212, 212), (600, 400)]);
+    // With keys.
+    lay(&mut uwc);
+    uwc.ok(&format!("focus {}", id("C")));
+    uwc.tap(K_A);
+    assert_eq!(at(&mut uwc), [(150, 100), (262, 100), (262, 212), (600, 400)]);
+}
+
+#[test]
+fn scrolling_runs_binds_and_zooms_with_mod() {
+    use wayland_client::protocol::wl_pointer::{Axis, AxisSource};
+    let config = "options { view-ms 0; zoom-scroll 1.5; }\nbinds { Mod+Shift+WheelDown { cycle-tag \"next\"; }\n Mod+Shift+WheelUp { cycle-tag \"previous\" \"used\"; } }";
+    let mut uwc = Uwc::start("wheel", Some(config));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 200, 200);
+    let mut p = Pointer::new(&uwc);
+    let mut scroll = |source: AxisSource, axis: Axis, values: &[f64]| {
+        for v in values {
+            p.p.axis_source(source);
+            p.p.axis(1, axis, *v);
+            p.p.frame();
+        }
+        p.c.sync();
+    };
+    let tag = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let tags = s["monitors"][0]["tags"].as_array().unwrap().clone();
+        tags.iter().position(|t| t["active"] == true).unwrap() + 1
+    };
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_SHIFT}"));
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[15.0]);
+    assert_eq!(tag(&mut uwc), 2);
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[15.0, 15.0]);
+    assert_eq!(tag(&mut uwc), 4);
+    // Fingers: slower, and a slanted line still counts.
+    scroll(AxisSource::Finger, Axis::VerticalScroll, &[20.0, 20.0]);
+    assert_eq!(tag(&mut uwc), 4);
+    scroll(AxisSource::Finger, Axis::VerticalScroll, &[20.0]);
+    assert_eq!(tag(&mut uwc), 5);
+    // Back past the tags without windows, and no further when there is no other.
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[-15.0]);
+    assert_eq!(tag(&mut uwc), 1);
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[-15.0]);
+    assert_eq!(tag(&mut uwc), 1);
+    let zoom = |uwc: &mut Uwc| num(&uwc.state()["monitors"][0]["viewport"]["zoom"]);
+    assert_eq!(zoom(&mut uwc), 1.0, "none of it zoomed");
+    // Mod alone has no bind: it zooms.
+    uwc.ok(&format!("key up {K_SHIFT}"));
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[-15.0]);
+    assert!((zoom(&mut uwc) - 1.5).abs() < 1e-6);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[-15.0]);
+    assert!((zoom(&mut uwc) - 1.5).abs() < 1e-6, "without Mod it is the app's");
+}
+
+#[test]
+fn startup_commands_and_lid_hooks_run_with_the_environment_of_the_config() {
+    let log = std::env::temp_dir().join(format!("uwc-test-{}-startup.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let l = log.display();
+    let config = format!(
+        "startup {{\n view-tag 3\n spawn-sh \"echo start $MY_VAR ${{SHLVL_GONE-none}} >> {l}\"\n}}
+         environment {{\n MY_VAR \"some value\"\n SHLVL_GONE null\n}}
+         hooks {{\n lid-close \"echo $UWC_EVENT $MY_VAR >> {l}\"\n tablet-mode-off \"echo $UWC_EVENT >> {l}\"\n}}"
+    );
+    let mut uwc = Uwc::start("startup", Some(&config));
+    let s = uwc.state();
+    assert!(s["config_error"].is_null(), "{}", s["config_error"]);
+    assert_eq!(s["monitors"][0]["tags"][2]["active"], true);
+    let wait_for = |want: &str| {
+        let start = Instant::now();
+        loop {
+            let have = std::fs::read_to_string(&log).unwrap_or_default();
+            if have.lines().any(|l| l == want) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "waiting for {want:?}, have:\n{have}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for("start some value none");
+    uwc.ok("switch lid on");
+    wait_for("lid-close some value");
+    uwc.ok("switch lid off"); // no hook for it
+    uwc.ok("switch tablet-mode off");
+    wait_for("tablet-mode-off");
+    let _ = std::fs::remove_file(&log);
+    assert!(uwc.cmd("switch lid").to_string().contains("on|off"));
+}
+
+/// Not a test: the program that `a_program_takes_the_place_of_its_terminal` starts, so that it is a process of its
+/// own with that test above it. Its window stays until stdin closes.
+#[test]
+#[ignore = "a helper of another test"]
+fn helper_program() {
+    let Some(dir) = std::env::var_os("UWC_TEST_HELPER") else { return };
+    let mut c = Client::new(std::path::Path::new(&dir), &std::env::var("WAYLAND_DISPLAY").unwrap());
+    let _w = c.window("Program", 300, 100);
+    let _ = std::io::Read::read(&mut std::io::stdin(), &mut [0]);
+}
+
+#[test]
+fn a_program_takes_the_place_of_its_terminal() {
+    let config = "options { view-ms 0; move-ms 0; open-ms 0; close-ms 0; tile-gap 0 }
+        rule { match title=\"Term*\"; swallow true }";
+    let mut uwc = Uwc::start("swallow", Some(config));
+    let mut c = uwc.connect();
+    let _w: Vec<Window> = ["Other", "Term 1", "Term 2"].iter().map(|t| c.window(t, 500, 300)).collect();
+    let s = uwc.wait("three", |s| s["windows"].as_array().unwrap().len() == 3);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    let (dir, display) = (uwc.dir.clone(), uwc.display.clone());
+    let program = |uwc: &mut Uwc| {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "helper_program"])
+            .env("UWC_TEST_HELPER", &dir)
+            .env("WAYLAND_DISPLAY", &display)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        uwc.wait("the program", |s| {
+            s["windows"].as_array().unwrap().iter().any(|w| w["title"] == "Program" && w["focused"] == true)
+        });
+        child
+    };
+    let end = |uwc: &mut Uwc, mut child: Child| {
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        uwc.wait("its end", |s| s["windows"].as_array().unwrap().iter().all(|w| w["title"] != "Program"));
+    };
+    let at = |s: &Value, t: &str| (num(&win(s, t)["x"]), num(&win(s, t)["y"]));
+
+    // Both terminals are of this process: the one used last is it.
+    uwc.ok(&format!("move {} 3000 2000", id("Term 1")));
+    uwc.ok(&format!("focus {}", id("Term 1")));
+    let p = program(&mut uwc);
+    let s = uwc.state();
+    let its = win(&s, "Program")["id"].clone();
+    assert_eq!((&win(&s, "Term 1")["minimized"], &win(&s, "Term 1")["swallowed_by"]), (&true.into(), &its));
+    assert_eq!((&win(&s, "Term 2")["minimized"], &win(&s, "Other")["minimized"]), (&false.into(), &false.into()));
+    assert_eq!(at(&s, "Program"), (3000.0 + 100.0, 2000.0 + 100.0), "in the middle of it");
+    // It comes back where the program was last, with the keyboard.
+    uwc.ok(&format!("move {its} 4100 100"));
+    end(&mut uwc, p);
+    let s = uwc.state();
+    assert_eq!((&win(&s, "Term 1")["minimized"], &win(&s, "Term 1")["focused"]), (&false.into(), &true.into()));
+    assert!(win(&s, "Term 1")["swallowed_by"].is_null());
+    assert_eq!(at(&s, "Term 1"), (4000.0, 0.0));
+
+    // In a layout it takes the slot, and gives it back.
+    uwc.ok("panto 0 0");
+    uwc.ok(&format!("focus {}", id("Term 2")));
+    uwc.ok("tile columns");
+    let before = uwc.state();
+    let p = program(&mut uwc);
+    assert_eq!(at(&uwc.state(), "Program"), at(&before, "Term 2"));
+    assert_eq!(at(&uwc.state(), "Term 1"), at(&before, "Term 1"));
+    // Bringing the terminal back early ends it: both are there then.
+    uwc.ok(&format!("restore {}", id("Term 2")));
+    let s = uwc.state();
+    assert!(win(&s, "Term 2")["swallowed_by"].is_null() && win(&s, "Program")["minimized"] == false);
+    end(&mut uwc, p);
+    assert_eq!(win(&uwc.state(), "Term 2")["minimized"], false);
+
+    // Not when its own rule says so.
+    uwc.ok("rule { match title=\"Program\"; open { swallow false } }");
+    let p = program(&mut uwc);
+    assert_eq!(uwc.state()["windows"].as_array().unwrap().iter().filter(|w| w["minimized"] == true).count(), 0);
+    end(&mut uwc, p);
+}
+
+#[test]
+fn the_binds_can_be_listed() {
+    let config = r#"options { mod-key "Alt" }
+binds {
+    Mod+T title="Terminal" { spawn "foot" "-e" "htop"; }
+    Mod+MouseLeft title="Drag" { drag-move; }
+    Mod+X { nonsense; }
+}
+mode "resize" { H { resize-window "left"; } }"#;
+    let mut uwc = Uwc::start("binds", Some(config));
+    let got = uwc.cmd("binds")["binds"].clone();
+    let line = |mode: Value, keys: &str, action: &str, title: Value| serde_json::json!({"mode": mode, "keys": keys, "on_release": false, "action": action, "title": title});
+    assert_eq!(
+        got,
+        serde_json::json!([
+            line(Value::Null, "Alt+T", "spawn foot -e htop", "Terminal".into()),
+            line(Value::Null, "Alt+MouseLeft", "drag-move", "Drag".into()),
+            line("resize".into(), "H", "resize-window left", Value::Null),
+        ]),
+        "the ones that work"
+    );
+}
+
+#[test]
+fn the_pointer_gets_out_of_the_way() {
+    let config = "options { cursor-hide-typing true; }\nbinds { Mod+W { view-tag 1; } }";
+    let mut uwc = Uwc::start("cursor-hide", Some(config));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let mut p = Pointer::new(&uwc);
+    let hidden = |uwc: &mut Uwc| uwc.state()["cursor"]["hidden"] == true;
+    p.by(&mut uwc, 5.0, 0.0);
+    assert!(!hidden(&mut uwc));
+    // uwc's own keys and modifiers are not typing.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_W);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert!(!hidden(&mut uwc));
+    uwc.tap(K_A);
+    assert!(hidden(&mut uwc));
+    assert_eq!(uwc.state()["cursor"].get("shape"), None);
+    p.by(&mut uwc, 5.0, 0.0);
+    assert!(!hidden(&mut uwc), "using the pointer brings it back");
+    uwc.ok("touch down 0 100 100");
+    uwc.ok("touch up 0");
+    assert!(hidden(&mut uwc), "a finger is a pointer of its own");
+
+    // After a while without use, but not while something is being dragged.
+    uwc.ok("set cursor-hide-ms 200");
+    p.by(&mut uwc, 5.0, 0.0);
+    assert!(!hidden(&mut uwc));
+    uwc.wait("the pointer to go", |s| s["cursor"]["hidden"] == true);
+    p.by(&mut uwc, 5.0, 0.0);
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Pressed);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!hidden(&mut uwc));
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Released);
+    uwc.wait("the pointer to go", |s| s["cursor"]["hidden"] == true);
+}
+
+#[test]
+fn a_key_mode_takes_plain_keys_until_it_is_left() {
+    let config =
+        "options { open-ms 0\n move-ms 0 }\nbinds { Mod+R { enter-mode \"resize\"; }\n Mod+W { view-tag 2; } }";
+    let mut uwc = Uwc::start("modes", Some(config));
+    let mut c = uwc.connect();
+    c.keyboard();
+    let mut w = c.window("A", 300, 200);
+    c.key_log();
+    let mode = |uwc: &mut Uwc| uwc.state()["key_mode"].clone();
+    let enter = |uwc: &mut Uwc| {
+        uwc.ok(&format!("key down {K_SUPER}"));
+        uwc.tap(K_R);
+        uwc.ok(&format!("key up {K_SUPER}"));
+    };
+    enter(&mut uwc);
+    assert_eq!(mode(&mut uwc), "resize");
+    // The modifier is the client's business, or it would think Super is still down later.
+    assert_eq!(c.key_log(), ["down 125", "mods 0x40", "up 125", "mods 0x0"]);
+    uwc.tap(K_L);
+    uwc.tap(K_A);
+    c.follow_configure("A", &mut w);
+    uwc.wait("a wider window", |s| rect4(s, "A").2 == 350);
+    assert_eq!(c.key_log(), [""; 0], "no key reaches the client, bound or not");
+    // The usual binds go on working, and leave the mode alone.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_W);
+    assert_eq!(uwc.viewed(), [2]);
+    uwc.ok("view 1");
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(mode(&mut uwc), "resize");
+    c.key_log();
+    uwc.tap(K_ESC);
+    assert_eq!(mode(&mut uwc), Value::Null);
+    uwc.tap(K_A);
+    assert_eq!(c.key_log(), ["down 30", "up 30"], "Escape was the mode's, A is the client's again");
+    // The same bind again leaves it too.
+    enter(&mut uwc);
+    enter(&mut uwc);
+    assert_eq!(mode(&mut uwc), Value::Null);
+}
+
+#[test]
+fn a_client_learns_of_every_key_it_saw_pressed_being_released() {
+    let mut uwc = Uwc::start("key-releases", None);
+    let mut c = uwc.connect();
+    c.keyboard();
+    let _w = c.window("A", 300, 200);
+    c.key_log();
+    // Super+slash opens the window labels; Super is let go while they take the keys.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_SLASH);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(uwc.state()["hints"], true);
+    uwc.tap(K_ESC);
+    assert_eq!(uwc.state()["hints"], false);
+    assert_eq!(c.key_log(), ["down 125", "mods 0x40", "up 125", "mods 0x0"]);
+}
+
+// ---- resizing by a corner -----------------------------------------------------------------
+
+#[test]
+fn a_window_is_resized_from_the_corner_or_edge_that_is_dragged() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start(
+        "resize-corners",
+        Some("options { open-ms 0\n move-ms 0\n view-ms 0 }\nbinds { MouseRight { drag-resize; } }"),
+    );
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    let shape = |uwc: &mut Uwc| uwc.state()["cursor"]["shape"].clone();
+    let mut mouse = Pointer::new(&uwc);
+    // By the top left corner: the bottom right one (400,300) stays.
+    mouse.to(&mut uwc, 120.0, 120.0);
+    mouse.press(&mut uwc, 0x111, Pressed);
+    assert_eq!(shape(&mut uwc), "nw-resize");
+    mouse.by(&mut uwc, -50.0, -30.0);
+    assert_eq!(rect4(&uwc.state(), "A"), (100, 100, 300, 200), "nothing moves before the client draws");
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (50, 70, 350, 230));
+    // The client draws smaller than it was asked to (a terminal: whole cells only).
+    mouse.by(&mut uwc, -20.0, -20.0);
+    mouse.press(&mut uwc, 0x111, Released);
+    assert_eq!(shape(&mut uwc), "default");
+    c.sync();
+    assert_eq!(c.app.asked.take(), Some((370, 250)));
+    c.redraw("A", &mut w, 365, 245);
+    assert_eq!(rect4(&uwc.state(), "A"), (35, 55, 365, 245), "drawn after the button was let go");
+    // The resize is over: from now on a size the client picks itself grows to the right and down.
+    c.redraw("A", &mut w, 300, 200);
+    assert_eq!(rect4(&uwc.state(), "A"), (35, 55, 300, 200));
+
+    // Zoomed and scaled, by the top right corner: 10 screen px are 10 of the window's at 2 x 0.5.
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok(&format!("window-scale {id} 0.5"));
+    uwc.ok("zoom 2 0 0");
+    let r = rect4(&uwc.state(), "A");
+    assert_eq!(r, (175, 150, 300, 200), "150x100 on the canvas");
+    mouse.to(&mut uwc, 640.0, 310.0);
+    mouse.press(&mut uwc, 0x111, Pressed);
+    assert_eq!(shape(&mut uwc), "ne-resize");
+    mouse.by(&mut uwc, 40.0, -20.0);
+    mouse.press(&mut uwc, 0x111, Released);
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (175, 140, 340, 220), "the bottom stays at 250");
+}
+
+#[test]
+fn a_client_that_asks_to_be_resized_gets_the_edge_it_named() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("resize-asked", Some("options { open-ms 0\n move-ms 0\n view-ms 0 }"));
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    let seat = c.bind_seat();
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok(&format!("pin {id}"));
+    let mut mouse = Pointer::new(&uwc);
+    mouse.to(&mut uwc, 102.0, 250.0);
+    mouse.press(&mut uwc, 0x110, Pressed);
+    c.sync();
+    w.toplevel.resize(&seat, 1, xdg_toplevel::ResizeEdge::Left);
+    c.sync();
+    assert_eq!(uwc.state()["cursor"]["shape"], "w-resize");
+    mouse.by(&mut uwc, -30.0, 40.0);
+    c.follow_configure("A", &mut w);
+    mouse.press(&mut uwc, 0x110, Released);
+    c.sync();
+    // Only the left side moved, and a pinned window keeps its other side on the screen.
+    assert_eq!(rect4(&uwc.state(), "A"), (70, 100, 330, 200));
+}
+
+// ---- maximizing ---------------------------------------------------------------------------
+
+const STILL: &str = "options { open-ms 0\n move-ms 0\n view-ms 0 }\n";
+
+fn top_bar(c: &mut Client, height: u32) -> Layer {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let anchor = Anchor::Top | Anchor::Left | Anchor::Right;
+    c.layer("bar", zwlr_layer_shell_v1::Layer::Top, anchor, (0, height), height as i32, KeyboardInteractivity::None)
+}
+
+#[test]
+fn a_maximized_window_fills_the_view_under_the_bar_and_goes_back() {
+    let mut uwc = Uwc::start("maximize", Some(STILL));
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    let maximized = |uwc: &mut Uwc| win(&uwc.state(), "A")["maximized"] == true;
+    // 1000x600, minus its own 2 px border on every side.
+    w.toplevel.set_maximized();
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (2, 2, 996, 596));
+    assert!(maximized(&mut uwc));
+    // A bar comes: there is less room now.
+    let mut b = uwc.connect();
+    let bar = top_bar(&mut b, 40);
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (2, 42, 996, 556));
+    // The view goes elsewhere: the window is on the canvas and stays there, whatever the bar does.
+    uwc.ok("pan 500 0");
+    drop(bar);
+    drop(b);
+    uwc.wait("the bar to go", |s| s["monitors"][0]["work_area"]["height"] == 600);
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (2, 42, 996, 556));
+    uwc.ok("home");
+    w.toplevel.unset_maximized();
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (100, 100, 300, 200), "back where it was");
+    assert!(!maximized(&mut uwc));
+
+    // Zoomed out, what the screen shows is bigger. And a gap around it.
+    uwc.ok("set maximize-gap 8");
+    uwc.ok("zoom 0.5 0 0");
+    uwc.ok(&format!("maximize {id}"));
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (10, 10, 1980, 1180));
+    // A script (or a key) that moves it makes it an ordinary window, as big as it is.
+    uwc.ok(&format!("move {id} 50 60"));
+    assert!(!maximized(&mut uwc));
+    assert_eq!(rect4(&uwc.state(), "A"), (50, 60, 1980, 1180));
+    // Pinned ones fill the screen, whatever the zoom (10,10 on it is 20,20 on the canvas now).
+    uwc.ok(&format!("pin {id}"));
+    uwc.ok(&format!("maximize {id}"));
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (20, 20, 980, 580));
+}
+
+#[test]
+fn a_maximized_window_comes_loose_when_it_is_dragged() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("maximize-drag", Some(&format!("{STILL}binds {{ MouseRight {{ drag-move; }} }}")));
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("maximize {id}"));
+    c.follow_configure("A", &mut w);
+    let mut mouse = Pointer::new(&uwc);
+    mouse.to(&mut uwc, 500.0, 2.0);
+    mouse.press(&mut uwc, 0x111, Pressed);
+    mouse.by(&mut uwc, 3.0, 3.0);
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (2, 2, 996, 596), "a shaky click does not");
+    mouse.by(&mut uwc, 97.0, 97.0);
+    c.follow_configure("A", &mut w);
+    mouse.press(&mut uwc, 0x111, Released);
+    // It was held at its top centre and still is: 600 - 150, 102 - 2 + 2.
+    assert_eq!(rect4(&uwc.state(), "A"), (450, 102, 300, 200));
+    assert_eq!(win(&uwc.state(), "A")["maximized"], false);
+}
+
+#[test]
+fn windows_can_open_maximized() {
+    let rules = "rule { match title=\"no\"; open { maximized false } }
+        rule { match title=\"rule\"; open { maximized; size 400 300 } }
+        rule { match maximized=true; border-width 0 }";
+    let state = std::env::temp_dir().join(format!("uwc-test-{}-maximize-state", std::process::id()));
+    {
+        let mut uwc = Uwc::start_with_state("maximize-open", Some(&format!("{STILL}{rules}")), &state);
+        let mut c = uwc.connect();
+        // The client asks, as one does that was maximized when it was closed. (No border: the last rule.)
+        let mut w = c.window_asking("A", 300, 200, |t| t.set_maximized());
+        assert_eq!(rect4(&uwc.state(), "A"), (0, 0, 1000, 600));
+        // It has no other size to go back to: it picks one, and is put in the middle.
+        w.toplevel.unset_maximized();
+        c.redraw("A", &mut w, 320, 240);
+        assert_eq!(rect4(&uwc.state(), "A"), (340, 180, 320, 240));
+        let _no = c.window_asking("no", 300, 200, |t| t.set_maximized());
+        assert_eq!(rect4(&uwc.state(), "no").2, 300, "the rule refuses it");
+        let mut w = c.window("rule", 100, 100);
+        assert_eq!(rect4(&uwc.state(), "rule"), (0, 0, 1000, 600));
+        w.toplevel.unset_maximized();
+        c.follow_configure("rule", &mut w);
+        assert_eq!(rect4(&uwc.state(), "rule"), (300, 150, 400, 300));
+        // Over a restart it stays maximized, and still knows where it was.
+        w.toplevel.set_maximized();
+        c.follow_configure("rule", &mut w);
+        uwc.ok("session save");
+        uwc.ok("quit");
+        let _ = uwc.child.wait();
+    }
+    let mut uwc = Uwc::start_with_state("maximize-again", Some(STILL), &state);
+    let mut c = uwc.connect();
+    let mut w = c.window("rule", 100, 100);
+    let s = uwc.state();
+    assert_eq!((rect4(&s, "rule"), &win(&s, "rule")["maximized"]), ((0, 0, 1000, 600), &Value::Bool(true)));
+    w.toplevel.unset_maximized();
+    c.follow_configure("rule", &mut w);
+    assert_eq!(rect4(&uwc.state(), "rule"), (300, 150, 400, 300));
+    drop(uwc);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_maximized_tile_goes_back_to_its_slot() {
+    let mut uwc = tiling_uwc("maximize-tile");
+    let mut apps = Apps(Vec::new());
+    apps.open(&mut uwc, "A");
+    apps.open(&mut uwc, "B");
+    uwc.ok("set move-ms 0");
+    uwc.ok("tile master-stack");
+    apps.follow();
+    let slot = rect4(&uwc.state(), "B");
+    let id = win(&uwc.state(), "B")["id"].clone();
+    uwc.ok(&format!("maximize {id}"));
+    apps.wait_rect(&mut uwc, "B", (2, 2, 996, 596));
+    uwc.ok(&format!("unmaximize {id}"));
+    apps.wait_rect(&mut uwc, "B", slot);
+}
+
+// ---- a config with mistakes ----------------------------------------------------------------
+
+#[test]
+fn a_session_starts_with_what_is_right_in_a_broken_config() {
+    let config = "options { border-width 5; nonsense 1; corner-radius \"wide\" }
+        input { keyboard { xkb-layout \"xx-no-such\" } }
+        include \"missing.kdl\"
+        binds { Mod+T { frobnicate; }; Mod+Y { view-tag 2; } }";
+    let mut uwc = Uwc::start("broken", Some(config));
+    let error = uwc.state()["config_error"].as_str().unwrap().to_string();
+    for what in ["nonsense", "corner-radius", "keyboard", "missing.kdl", "frobnicate"] {
+        assert!(error.contains(what), "{what} is reported: {error}");
+    }
+    assert_eq!(error.lines().count(), 5, "one line each: {error}");
+    assert_eq!(uwc.cmd("get border-width")["value"], 5, "the good lines count");
+    uwc.ok("key down 125");
+    uwc.tap(21);
+    uwc.ok("key up 125");
+    assert_eq!(uwc.state()["monitors"][0]["tags"][1]["active"], true, "and the good binds");
+    // While it runs, a config with a mistake is refused as a whole; every mistake is named.
+    let r = uwc.cmd("reload");
+    assert!(r["error"].as_str().unwrap().contains("nonsense") && r["error"].as_str().unwrap().contains("frobnicate"));
+}
+
+#[test]
+fn a_config_that_is_not_kdl_gives_the_defaults_and_is_still_watched() {
+    let mut uwc = Uwc::start("not-kdl", Some("options { border-width 5"));
+    let s = uwc.state();
+    assert!(s["config_error"].is_string());
+    assert_eq!(uwc.cmd("get border-width")["value"], 2);
+    // Saving a good one is all it takes.
+    std::fs::write(uwc.dir.join("config.kdl"), "options { border-width 7 }").unwrap();
+    uwc.wait("the fixed config", |s| s["config_error"].is_null());
+    assert_eq!(uwc.cmd("get border-width")["value"], 7);
+}
+
+// ---- where new windows open ----------------------------------------------------------------
+
+#[test]
+fn new_windows_open_in_a_free_spot() {
+    let mut uwc =
+        Uwc::start("free-spot", Some(&format!("{STILL}rule {{ match title=\"quiet\"; open {{ focus false }} }}")));
+    let mut c = uwc.connect();
+    let view = |uwc: &mut Uwc| num(&uwc.state()["monitors"][0]["viewport"]["x"]);
+    let _a = c.window("A", 300, 200);
+    assert_eq!(rect4(&uwc.state(), "A"), (350, 200, 300, 200), "the first one in the middle");
+    let _b = c.window("B", 300, 200);
+    // Beside it, 16 px and both borders (2 px) away.
+    assert_eq!(rect4(&uwc.state(), "B"), (30, 200, 300, 200));
+    let _c = c.window("C", 300, 200);
+    assert_eq!(rect4(&uwc.state(), "C"), (670, 200, 300, 200));
+    assert_eq!(view(&mut uwc), 0.0, "all on the screen");
+    // No room on the screen for this one. It does not take the keyboard, so the view stays.
+    let _q = c.window("quiet", 400, 250);
+    let (x, y, ..) = rect4(&uwc.state(), "quiet");
+    assert!((x, y) == (300, -70) || (x, y) == (300, 420), "right above or below A: {x},{y}");
+    assert_eq!(uwc.state()["monitors"][0]["viewport"]["y"], 0.0);
+    // This one does: the view goes there.
+    let _big = c.window("big", 900, 500);
+    let s = uwc.state();
+    let (x, y, w, h) = rect4(&s, "big");
+    let v = &s["monitors"][0]["viewport"];
+    assert_eq!((num(&v["x"]) as i64, num(&v["y"]) as i64), (x + w / 2 - 500, y + h / 2 - 300), "in the middle of it");
+    // A dialog still opens over its window, and "center" is what it was.
+    uwc.ok("home");
+    let _d = c.window_with_parent("dialog", 100, 100, Some(&_a));
+    assert_eq!(rect4(&uwc.state(), "dialog"), (450, 250, 100, 100));
+    uwc.ok("set new-window-placement \"center\"");
+    let _e = c.window("E", 100, 100);
+    let off = 6 * 32;
+    assert_eq!(rect4(&uwc.state(), "E"), (450 + off, 250 + off, 100, 100));
+    assert!(uwc.cmd("set new-window-placement \"left\"")["error"].as_str().unwrap().contains("\"free\""));
+}
+
+// ---- back and forward ------------------------------------------------------------------------
+
+#[test]
+fn the_view_goes_back_and_forward() {
+    let config = "options { view-history-ms 0 }
+        binds { Mod+MouseBack { view-back; }; Mod+MouseForward { view-forward; }; Mod+O { overview; } }";
+    let mut uwc = Uwc::start("history", Some(config));
+    let at = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let m = &s["monitors"][0];
+        let tag = m["tags"].as_array().unwrap().iter().position(|t| t["active"] == true).unwrap() + 1;
+        (tag, num(&m["viewport"]["x"]), num(&m["viewport"]["zoom"]))
+    };
+    assert!(uwc.cmd("back")["error"].as_str().unwrap().contains("no view"));
+    uwc.ok("pan 3000 0");
+    uwc.ok("view 2");
+    uwc.ok("zoom 0.5 0 0");
+    uwc.ok("back");
+    assert_eq!(at(&mut uwc), (2, 0.0, 1.0));
+    uwc.ok("back");
+    assert_eq!(at(&mut uwc), (1, 3000.0, 1.0), "another tag is a step like any other");
+    uwc.ok("back");
+    assert_eq!(at(&mut uwc), (1, 0.0, 1.0));
+    assert!(uwc.cmd("back").get("error").is_some());
+    uwc.ok("forward");
+    assert_eq!(at(&mut uwc), (1, 3000.0, 1.0));
+    // With the side buttons of a mouse.
+    let mut c = uwc.connect();
+    let _w = c.window("A", 100, 100);
+    let mut mouse = Pointer::new(&uwc);
+    mouse.to(&mut uwc, 10.0, 10.0);
+    uwc.ok("key down 125");
+    let mut click = |uwc: &mut Uwc, button| {
+        mouse.press(uwc, button, wl_pointer::ButtonState::Pressed);
+        mouse.press(uwc, button, wl_pointer::ButtonState::Released);
+    };
+    click(&mut uwc, 0x113);
+    assert_eq!(at(&mut uwc), (1, 0.0, 1.0));
+    click(&mut uwc, 0x114);
+    assert_eq!(at(&mut uwc), (1, 3000.0, 1.0));
+    uwc.ok("key up 125");
+    // Looking at the overview is not going anywhere.
+    uwc.ok("overview");
+    uwc.ok("overview");
+    assert_eq!(at(&mut uwc), (1, 3000.0, 1.0));
+    uwc.ok("back");
+    assert_eq!(at(&mut uwc), (1, 0.0, 1.0));
+}
+
+// ---- night lights and turning monitors off ---------------------------------------------------
+
+/// A client that sets color ramps (gammastep) and turns outputs off and on (swayidle's wlopm).
+mod lights {
+    use super::*;
+    use wayland_client::protocol::wl_output;
+    use wayland_protocols_wlr::{
+        gamma_control::v1::client::{zwlr_gamma_control_manager_v1 as gammas, zwlr_gamma_control_v1 as gamma},
+        output_power_management::v1::client::{zwlr_output_power_manager_v1 as powers, zwlr_output_power_v1 as power},
+    };
+
+    #[derive(Default)]
+    pub struct State {
+        pub size: Option<u32>,
+        pub failed: usize,
+        pub power: Vec<bool>,
+        pub power_failed: usize,
+    }
+
+    pub struct Lights {
+        pub queue: EventQueue<State>,
+        pub state: State,
+        pub outputs: Vec<wl_output::WlOutput>,
+        gammas: gammas::ZwlrGammaControlManagerV1,
+        powers: powers::ZwlrOutputPowerManagerV1,
+    }
+
+    impl Lights {
+        pub fn new(uwc: &Uwc) -> Lights {
+            let conn = Connection::from_socket(UnixStream::connect(uwc.dir.join(&uwc.display)).unwrap()).unwrap();
+            let (globals, queue) = registry_queue_init::<State>(&conn).unwrap();
+            let qh = queue.handle();
+            let outputs = globals.contents().clone_list().into_iter().filter(|g| g.interface == "wl_output");
+            let outputs = outputs.map(|g| globals.registry().bind(g.name, 4, &qh, ())).collect();
+            let (gammas, powers) = (globals.bind(&qh, 1..=1, ()).unwrap(), globals.bind(&qh, 1..=1, ()).unwrap());
+            Lights { queue, state: State::default(), outputs, gammas, powers }
+        }
+
+        pub fn sync(&mut self) {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
+
+        pub fn gamma(&mut self, output: usize) -> gamma::ZwlrGammaControlV1 {
+            let g = self.gammas.get_gamma_control(&self.outputs[output], &self.queue.handle(), ());
+            self.sync();
+            g
+        }
+
+        pub fn power(&mut self, output: usize) -> power::ZwlrOutputPowerV1 {
+            let p = self.powers.get_output_power(&self.outputs[output], &self.queue.handle(), ());
+            self.sync();
+            p
+        }
+    }
+
+    /// Ramps of 256 entries that end at these parts of full red, green and blue.
+    pub fn ramps(white: [f64; 3]) -> Vec<u8> {
+        let one = |w: f64| (0..256).map(move |i| (i as f64 / 255.0 * w * 65535.0) as u16);
+        white.into_iter().flat_map(one).flat_map(u16::to_ne_bytes).collect()
+    }
+
+    pub fn file(uwc: &Uwc, bytes: &[u8]) -> std::fs::File {
+        let path = uwc.dir.join("ramps");
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::File::open(path).unwrap()
+    }
+
+    pub use power::Mode;
+
+    macro_rules! on {
+        ($t:ty, |$s:ident, $e:ident| $body:expr) => {
+            impl Dispatch<$t, ()> for State {
+                fn event(
+                    $s: &mut Self,
+                    _: &$t,
+                    $e: <$t as Proxy>::Event,
+                    _: &(),
+                    _: &Connection,
+                    _: &QueueHandle<Self>,
+                ) {
+                    $body
+                }
+            }
+        };
+    }
+    on!(wl_output::WlOutput, |_s, _e| {});
+    on!(gammas::ZwlrGammaControlManagerV1, |_s, _e| {});
+    on!(powers::ZwlrOutputPowerManagerV1, |_s, _e| {});
+    on!(gamma::ZwlrGammaControlV1, |s, e| match e {
+        gamma::Event::GammaSize { size } => s.size = Some(size),
+        gamma::Event::Failed => s.failed += 1,
+        _ => {}
+    });
+    on!(power::ZwlrOutputPowerV1, |s, e| match e {
+        power::Event::Mode { mode } => s.power.push(mode == wayland_client::WEnum::Value(Mode::On)),
+        power::Event::Failed => s.power_failed += 1,
+        _ => {}
+    });
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+}
+use lights::Lights;
+
+#[test]
+fn a_night_light_sets_the_color_ramps_of_a_monitor() {
+    let mut uwc = Uwc::start_screens("gamma", "1000x600,800x600");
+    let white = |uwc: &mut Uwc| -> Vec<Option<Vec<i64>>> {
+        let s = uwc.state();
+        let percent = |v: &Value| v.as_array().unwrap().iter().map(|x| (num(x) * 100.0).round() as i64).collect();
+        let of = |m: &Value| m["white_point"].is_array().then(|| percent(&m["white_point"]));
+        s["monitors"].as_array().unwrap().iter().map(of).collect()
+    };
+    let mut l = Lights::new(&uwc);
+    let one = l.gamma(0);
+    assert_eq!((l.state.size, l.state.failed), (Some(256), 0));
+    assert_eq!(white(&mut uwc), [None, None], "nothing set yet");
+    one.set_gamma(lights::file(&uwc, &lights::ramps([1.0, 0.8, 0.6])).as_fd());
+    l.sync();
+    assert_eq!(white(&mut uwc), [Some(vec![100, 80, 60]), None]);
+    // One at a time.
+    let mut other = Lights::new(&uwc);
+    let second = other.gamma(0);
+    assert_eq!((other.state.size, other.state.failed), (None, 1));
+    second.set_gamma(lights::file(&uwc, &lights::ramps([0.1, 0.1, 0.1])).as_fd());
+    other.sync();
+    assert_eq!(white(&mut uwc), [Some(vec![100, 80, 60]), None], "the one that failed changes nothing");
+    // It stays when the monitor is set up differently, and is over when the client goes.
+    uwc.ok("scale HEADLESS-1 2");
+    assert_eq!(white(&mut uwc)[0], Some(vec![100, 80, 60]));
+    one.destroy();
+    l.sync();
+    assert_eq!(white(&mut uwc), [None, None]);
+    let again = other.gamma(1);
+    again.set_gamma(lights::file(&uwc, &lights::ramps([1.0, 0.5, 0.2])).as_fd());
+    other.sync();
+    assert_eq!(white(&mut uwc), [None, Some(vec![100, 50, 20])]);
+    drop(other);
+    uwc.wait("normal colors when the client died", |s| s["monitors"][1]["white_point"].is_null());
+    // What is not three ramps is an error, a pipe too (reading one could take forever).
+    let bad = l.gamma(0);
+    bad.set_gamma(lights::file(&uwc, &[0; 100]).as_fd());
+    assert!(l.queue.roundtrip(&mut l.state).is_err());
+    let mut l = Lights::new(&uwc);
+    let (pipe, _keep) = std::io::pipe().unwrap();
+    l.gamma(0).set_gamma(pipe.as_fd());
+    assert!(l.queue.roundtrip(&mut l.state).is_err());
+    uwc.state();
+}
+
+#[test]
+fn clients_can_turn_a_monitor_off_and_on() {
+    let mut uwc = Uwc::start_screens("power", "1000x600,800x600");
+    let powered = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        (s["monitors"][0]["powered"].as_bool().unwrap(), s["monitors"][1]["powered"].as_bool().unwrap())
+    };
+    let mut l = Lights::new(&uwc);
+    let second = l.power(1);
+    assert_eq!(l.state.power, [true], "it is told how things are");
+    second.set_mode(lights::Mode::Off);
+    l.sync();
+    assert_eq!((powered(&mut uwc), l.state.power.clone()), ((true, false), vec![true, false]));
+    // Another client, and IPC, change it: everyone who asked hears of it, once.
+    let mut other = Lights::new(&uwc);
+    let same = other.power(1);
+    assert_eq!(other.state.power, [false]);
+    same.set_mode(lights::Mode::On);
+    other.sync();
+    uwc.ok("dpms off");
+    uwc.ok("dpms off");
+    l.sync();
+    other.sync();
+    assert_eq!(l.state.power, [true, false, true, false]);
+    assert_eq!(other.state.power, [false, true, false]);
+    assert_eq!(powered(&mut uwc), (false, false));
+    // Input wakes them, but not letting go of a key.
+    uwc.ok("key up 30");
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (true, true));
+    // One that is off next to one that is on is meant to be.
+    uwc.ok("dpms off HEADLESS-2");
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (true, false));
+    // By a key, on the lock screen too; the key's own release does not wake them.
+    uwc.ok("key down 125");
+    uwc.ok("key down 42");
+    uwc.tap(25);
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("key up 42");
+    uwc.ok("key up 125");
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("set wake-on-input false");
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("dpms on");
+    // The output goes away.
+    let mut a = Arranger::new(&uwc);
+    assert!(a.configure(
+        false,
+        &[Want { name: "HEADLESS-1", ..Want::default() }, Want { name: "HEADLESS-2", off: true, ..Want::default() }]
+    ));
+    l.sync();
+    assert_eq!(l.state.power_failed, 1);
+    let _third = l.power(1);
+    assert_eq!(l.state.power_failed, 2, "an output that is not there any more");
+}
+
+#[test]
+fn a_monitor_has_a_variable_refresh_rate_when_asked() {
+    let mut uwc = Uwc::start_full(
+        "vrr",
+        Some("monitor \"HEADLESS-1\" { vrr \"fullscreen\" }"),
+        &std::env::temp_dir().join(format!("uwc-test-{}-vrr/state", std::process::id())),
+        "1000x600,800x600",
+    );
+    let vrr = |uwc: &mut Uwc| -> Vec<(String, bool)> {
+        let s = uwc.state();
+        let of = |m: &Value| (m["vrr"].as_str().unwrap().to_string(), m["vrr_active"].as_bool().unwrap());
+        s["monitors"].as_array().unwrap().iter().map(of).collect()
+    };
+    let (fullscreen, on, off) = ("fullscreen".to_string(), "on".to_string(), "off".to_string());
+    let mut c = uwc.connect();
+    let _w = c.window("game", 300, 200);
+    let id = win(&uwc.wait("game", |s| s["windows"][0]["title"] == "game"), "game")["id"].clone();
+    assert_eq!(vrr(&mut uwc), [(fullscreen.clone(), false), (off.clone(), false)]);
+    uwc.ok(&format!("fullscreen {id}"));
+    uwc.wait("on with a fullscreen window", |s| s["monitors"][0]["vrr_active"] == true);
+    uwc.ok("view 2");
+    uwc.wait("off when it is not in view", |s| s["monitors"][0]["vrr_active"] == false);
+    uwc.ok("vrr HEADLESS-2 on");
+    uwc.wait("always on", |s| s["monitors"][1]["vrr_active"] == true);
+    // Monitor settings programs see "on" and can change it; "fullscreen" is not theirs to lose.
+    let mut a = Arranger::new(&uwc);
+    assert_eq!((a.head("HEADLESS-1").adaptive_sync, a.head("HEADLESS-2").adaptive_sync), (false, true));
+    let want = |name, vrr| Want { name, vrr: Some(vrr), ..Want::default() };
+    assert!(a.configure(false, &[want("HEADLESS-1", false), want("HEADLESS-2", false)]));
+    uwc.wait("off again", |s| s["monitors"][1]["vrr_active"] == false);
+    assert_eq!(vrr(&mut uwc), [(fullscreen, false), (off, false)]);
+    a.sync();
+    assert!(!a.head("HEADLESS-2").adaptive_sync);
+    assert!(a.configure(false, &[want("HEADLESS-1", true)]));
+    uwc.wait("on", |s| s["monitors"][0]["vrr_active"] == true);
+    assert_eq!(vrr(&mut uwc)[0].0, on);
+}
+
+#[test]
+fn hacking_md_knows_every_module() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join("docs/HACKING.md")).unwrap();
+    let missing: Vec<String> = std::fs::read_dir(root.join("src"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|f| f.ends_with(".rs") && !text.contains(&format!("src/{f} ")))
+        .collect();
+    assert_eq!(missing, [""; 0], "a line in the layout of docs/HACKING.md, please");
 }

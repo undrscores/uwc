@@ -5,7 +5,7 @@
 //!     match app-id="org.gnome.*"           // several `match` lines are alternatives
 //!     match title="*YouTube*" focused=true // the properties of one match must all hold
 //!     exclude app-id="org.gnome.Nautilus"  // a matching `exclude` takes the window back out
-//!     open { tag 3; size 900 600; position 3000 0; pinned; fullscreen; minimized; float; focus false }
+//!     open { tag 3; size 900 600; position 3000 0; pinned; fullscreen; maximized; minimized; above; widget; float; focus false }
 //!     opacity 0.9                          // any decoration option, for these windows
 //!     focus-gradient "#00aaff" "#aa00ff" angle=45
 //! }
@@ -14,7 +14,7 @@
 //! Differences from uwm, on purpose: app-id / title are exact strings or globs (`*`, `?`), not
 //! unanchored regexes; what happens once when a window opens is in an explicit `open { }` block,
 //! while decoration settings apply live and follow the window's state (`focused`, `tag`, `pinned`,
-//! `fullscreen`, `urgent` matchers are re-checked whenever drawing); `exclude` exists.
+//! `fullscreen`, `maximized`, `above`, `widget`, `urgent` matchers are re-checked whenever drawing); `exclude` exists.
 
 use std::collections::HashMap;
 
@@ -49,6 +49,12 @@ pub struct Deco {
     pub inactive_dim: f64,
     /// Physical-ish px of canvas the background blur reaches; 0 = no blur (blur.rs).
     pub blur_radius: f64,
+    /// The same for the parts of a window, menu or bar that ask for blur (background_effect.rs).
+    pub requested_blur_radius: f64,
+    /// How its menus look (menus.rs).
+    pub menu_opacity: f64,
+    pub menu_blur_radius: f64,
+    pub menu_corner_radius: f64,
     /// What the blur does to the light behind: brightness and saturation multipliers, and how
     /// much noise to add (0-1). Defaults leave the backdrop as it is.
     pub blur_brightness: f64,
@@ -60,6 +66,14 @@ pub struct Deco {
     pub border_spin_ms: f64,
     /// A GLSL file drawing the border ("" = the built-in one).
     pub border_shader: String,
+    /// Not a look, but it follows the same rules: the screen stays on while the window is in view (idle.rs).
+    pub inhibit_idle: bool,
+    /// Nor is this one: screenshots, recordings and shared screens show a black box in its place.
+    pub hide_from_capture: bool,
+    /// This is a terminal, and a program started from it takes its place (swallow.rs).
+    pub swallow: bool,
+    /// When it asks to be fullscreen, it gets that inside its window (windowed.rs).
+    pub windowed_fullscreen: bool,
 }
 
 impl Default for Deco {
@@ -82,6 +96,10 @@ impl Default for Deco {
             inactive_opacity: 1.0,
             inactive_dim: 0.0,
             blur_radius: 0.0,
+            requested_blur_radius: 12.0,
+            menu_opacity: 1.0,
+            menu_blur_radius: 0.0,
+            menu_corner_radius: 0.0,
             blur_brightness: 1.0,
             blur_saturation: 1.0,
             blur_noise: 0.0,
@@ -90,6 +108,10 @@ impl Default for Deco {
             urgent_gradient: None,
             border_spin_ms: 0.0,
             border_shader: String::new(),
+            inhibit_idle: false,
+            hide_from_capture: false,
+            swallow: false,
+            windowed_fullscreen: false,
         }
     }
 }
@@ -162,6 +184,10 @@ pub struct Facts<'a> {
     pub focused: bool,
     pub pinned: bool,
     pub fullscreen: bool,
+    pub maximized: bool,
+    pub above: bool,
+    /// Part of the canvas rather than a window on it (widgets.rs).
+    pub widget: bool,
     pub urgent: bool,
 }
 
@@ -173,8 +199,38 @@ pub struct Matcher {
     focused: Option<bool>,
     pinned: Option<bool>,
     fullscreen: Option<bool>,
+    maximized: Option<bool>,
+    above: Option<bool>,
+    widget: Option<bool>,
     urgent: Option<bool>,
+    /// These two are about bars, menus and other layer surfaces.
+    namespace: Option<String>,
+    layer: Option<String>,
 }
+
+/// The options a rule can set for a layer surface.
+const LAYER_OPTIONS: &[&str] = &[
+    "opacity",
+    "corner-radius",
+    "border-width",
+    "border-color",
+    "border-gradient",
+    "shadow-size",
+    "shadow-offset-x",
+    "shadow-offset-y",
+    "shadow-color",
+    "shadow-spread",
+    "backdrop-color",
+    "blur-radius",
+    "requested-blur-radius",
+    "menu-opacity",
+    "menu-blur-radius",
+    "menu-corner-radius",
+    "blur-brightness",
+    "blur-saturation",
+    "blur-noise",
+    "hide-from-capture",
+];
 
 impl Matcher {
     fn parse(n: &Node) -> Result<Matcher> {
@@ -198,13 +254,37 @@ impl Matcher {
                 "focused" => m.focused = Some(b()?),
                 "pinned" => m.pinned = Some(b()?),
                 "fullscreen" => m.fullscreen = Some(b()?),
+                "maximized" => m.maximized = Some(b()?),
+                "above" => m.above = Some(b()?),
+                "widget" => m.widget = Some(b()?),
                 "urgent" => m.urgent = Some(b()?),
+                "namespace" => m.namespace = Some(s()?),
+                "layer" => {
+                    let l = s()?;
+                    if !["background", "bottom", "top", "overlay"].contains(&l.as_str()) {
+                        bail!("layer must be background, bottom, top or overlay");
+                    }
+                    m.layer = Some(l);
+                }
                 other => {
-                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, urgent)")
+                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, maximized, above, widget, urgent; namespace, layer)")
                 }
             }
         }
+        if m.for_layers()
+            && m != (Matcher { namespace: m.namespace.clone(), layer: m.layer.clone(), ..Default::default() })
+        {
+            bail!("namespace and layer are for bars and menus, the rest is for windows: not both");
+        }
         Ok(m)
+    }
+
+    fn for_layers(&self) -> bool {
+        self.namespace.is_some() || self.layer.is_some()
+    }
+
+    fn fits_layer(&self, namespace: &str, layer: &str) -> bool {
+        self.namespace.as_ref().is_none_or(|p| glob(p, namespace)) && self.layer.as_ref().is_none_or(|l| l == layer)
     }
 
     fn fits(&self, f: &Facts) -> bool {
@@ -214,6 +294,9 @@ impl Matcher {
             && self.focused.is_none_or(|v| v == f.focused)
             && self.pinned.is_none_or(|v| v == f.pinned)
             && self.fullscreen.is_none_or(|v| v == f.fullscreen)
+            && self.maximized.is_none_or(|v| v == f.maximized)
+            && self.above.is_none_or(|v| v == f.above)
+            && self.widget.is_none_or(|v| v == f.widget)
             && self.urgent.is_none_or(|v| v == f.urgent)
     }
 }
@@ -227,11 +310,21 @@ pub struct Open {
     pub position: Option<(f64, f64)>,
     pub pinned: bool,
     pub fullscreen: bool,
+    /// `maximized`, or `maximized false` to refuse the client's own wish.
+    pub maximized: Option<bool>,
+    /// What a restored maximized window goes back to; `position` and `size` are its maximized ones then.
+    pub before: Option<crate::maximize::Maximized>,
     pub minimized: bool,
+    /// Drawn over the other windows, whichever is used.
+    pub above: bool,
+    /// Part of the canvas rather than a window on it (widgets.rs).
+    pub widget: bool,
     /// Keep it out of the tiling layouts (tiling.rs).
     pub float: bool,
     /// `focus false`: open without taking the keyboard.
     pub focus: Option<bool>,
+    /// `swallow false`: do not take the place of the terminal it was started from (swallow.rs).
+    pub swallow: Option<bool>,
     /// The window's own scale on the canvas.
     pub scale: Option<f64>,
     /// The monitor a pinned spot is on, and the one a fullscreen window covers (session restore).
@@ -247,9 +340,13 @@ impl Open {
         self.position = o.position.or(self.position);
         self.pinned |= o.pinned;
         self.fullscreen |= o.fullscreen;
+        self.maximized = o.maximized.or(self.maximized);
         self.minimized |= o.minimized;
+        self.above |= o.above;
+        self.widget |= o.widget;
         self.float |= o.float;
         self.focus = o.focus.or(self.focus);
+        self.swallow = o.swallow.or(self.swallow);
         self.scale = o.scale.or(self.scale);
         self.pin_mon = o.pin_mon;
         self.fs_mon = o.fs_mon;
@@ -292,15 +389,19 @@ impl Open {
                 }
                 "pinned" => o.pinned = flag()?,
                 "fullscreen" => o.fullscreen = flag()?,
+                "maximized" => o.maximized = Some(flag()?),
                 "minimized" => o.minimized = flag()?,
+                "above" => o.above = flag()?,
+                "widget" => o.widget = flag()?,
                 "float" => o.float = flag()?,
                 "focus" => o.focus = Some(flag()?),
+                "swallow" => o.swallow = Some(flag()?),
                 "scale" => {
                     let [s] = nums()?[..] else { bail!("scale needs one number") };
                     o.scale = Some(range(s, 0.1, 4.0)?);
                 }
                 other => {
-                    bail!("unknown open setting `{other}` (tag, size, position, pinned, fullscreen, minimized, float, focus, scale)")
+                    bail!("unknown open setting `{other}` (tag, size, position, pinned, fullscreen, maximized, minimized, above, widget, float, focus, swallow, scale)")
                 }
             }
         }
@@ -329,21 +430,63 @@ impl Rule {
                 "open" => r.open = Some(Open::parse(s).with_context(at)?),
                 _ => {
                     if !probe.set(s, vars).with_context(at)? {
+                        let known = crate::options::DECO.iter().map(|o| o.name).chain(["match", "exclude", "open"]);
                         bail!(
-                            "{}: not a decoration setting (rules take match, exclude, open {{ }} and decoration options)",
-                            at()
+                            "{}: not a decoration setting (rules take match, exclude, open {{ }} and decoration options){}",
+                            at(),
+                            crate::completions::did_you_mean(&s.name, known)
                         );
                     }
                     r.deco.push(s.clone());
                 }
             }
         }
+        let all: Vec<&Matcher> = r.matches.iter().chain(&r.excludes).collect();
+        if r.for_layers() {
+            if !all.iter().all(|m| m.for_layers()) {
+                bail!("a rule is for windows or for bars and menus (namespace, layer), not both");
+            }
+            if r.open.is_some() {
+                bail!("open {{ }} is for windows");
+            }
+            if let Some(n) = r.deco.iter().find(|n| !LAYER_OPTIONS.contains(&n.name.as_str())) {
+                bail!(
+                    "`{}` (line {}) is for windows; bars and menus have: {}",
+                    n.name,
+                    n.line,
+                    LAYER_OPTIONS.join(", ")
+                );
+            }
+        } else if all.iter().any(|m| m.for_layers()) {
+            bail!("a rule for bars and menus says which with `match namespace=\"...\"` or `match layer=\"...\"`");
+        }
         Ok(r)
+    }
+
+    fn for_layers(&self) -> bool {
+        self.matches.iter().any(Matcher::for_layers)
+    }
+
+    /// Whether it is about this layer surface.
+    fn fits_layer(&self, namespace: &str, layer: &str) -> bool {
+        self.for_layers()
+            && self.matches.iter().any(|m| m.fits_layer(namespace, layer))
+            && !self.excludes.iter().any(|m| m.fits_layer(namespace, layer))
     }
 
     /// No `match` line matches every window.
     pub fn fits(&self, f: &Facts) -> bool {
+        if self.for_layers() {
+            return false;
+        }
         (self.matches.is_empty() || self.matches.iter().any(|m| m.fits(f))) && !self.excludes.iter().any(|m| m.fits(f))
+    }
+}
+
+impl Rule {
+    /// Whether it changes this option.
+    pub fn sets(&self, option: &str) -> bool {
+        self.deco.iter().any(|n| n.name == option)
     }
 }
 
@@ -356,6 +499,40 @@ pub fn resolve_deco(base: &Deco, rules: &[&Rule], f: &Facts, vars: &HashMap<Stri
             let _ = d.set(n, vars);
         }
     }
+    d
+}
+
+/// The decoration of a layer surface: nothing of its own, but the style of the shadow, border and blur is that of the
+/// windows, for the rules that want them.
+pub fn resolve_layer(
+    base: &Deco,
+    rules: &[&Rule],
+    namespace: &str,
+    layer: &str,
+    vars: &HashMap<String, String>,
+) -> Deco {
+    let mut d = Deco {
+        border_width: 0,
+        corner_radius: 0.0,
+        shadow_size: 0.0,
+        backdrop_color: [0.0; 4],
+        opacity: 1.0,
+        blur_radius: 0.0,
+        // What it asks for itself reaches as far as that of the windows does.
+        requested_blur_radius: if base.blur_radius > 0.0 { base.blur_radius } else { base.requested_blur_radius },
+        hide_from_capture: false,
+        border_spin_ms: 0.0,
+        border_shader: String::new(),
+        ..base.clone()
+    };
+    for r in rules.iter().filter(|r| r.fits_layer(namespace, layer)) {
+        for n in &r.deco {
+            let _ = d.set(n, vars);
+        }
+    }
+    // It has no focus to look different for.
+    d.inactive_opacity = d.opacity;
+    d.inactive_dim = 0.0;
     d
 }
 
@@ -376,12 +553,58 @@ mod tests {
     use crate::kdl;
 
     fn facts<'a>(app_id: &'a str, title: &'a str) -> Facts<'a> {
-        Facts { app_id, title, tags: 1, focused: false, pinned: false, fullscreen: false, urgent: false }
+        Facts {
+            app_id,
+            title,
+            tags: 1,
+            focused: false,
+            pinned: false,
+            fullscreen: false,
+            maximized: false,
+            above: false,
+            widget: false,
+            urgent: false,
+        }
     }
 
     fn rule(src: &str) -> Result<Rule> {
         let n = kdl::parse(src).unwrap();
         Rule::parse(&n[0], &HashMap::new())
+    }
+
+    #[test]
+    fn rules_for_bars_and_menus() {
+        let vars = HashMap::new();
+        let rule = |src: &str| Rule::parse(&kdl::parse(src).unwrap()[0], &vars);
+        let bars = "rule {
+            match namespace=\"way*\"
+            match layer=\"overlay\"
+            exclude namespace=\"waylock\"
+            corner-radius 9
+        }";
+        let bars = rule(bars).unwrap();
+        let windows = rule("rule { corner-radius 3; opacity 0.5; shadow-size 40 }").unwrap();
+        let rules = [&windows, &bars];
+        let base = Deco { border_width: 2, blur_radius: 20.0, ..Default::default() };
+        let layer = |ns, l| resolve_layer(&base, &rules, ns, l, &vars);
+        let bar = layer("waybar", "top");
+        assert_eq!((bar.corner_radius, bar.border_width, bar.shadow_size, bar.opacity), (9.0, 0, 0.0, 1.0));
+        assert_eq!((bar.blur_radius, bar.requested_blur_radius), (0.0, 20.0), "only where it asks for it");
+        assert_eq!(layer("rofi", "overlay").corner_radius, 9.0);
+        assert_eq!(layer("rofi", "top").corner_radius, 0.0);
+        assert_eq!(layer("waylock", "overlay").corner_radius, 0.0);
+        let f = facts("waybar", "");
+        assert_eq!(resolve_deco(&base, &rules, &f, &vars).corner_radius, 3.0, "windows have their own");
+        for bad in [
+            "rule { match namespace=\"a\"; match app-id=\"b\" }",
+            "rule { match namespace=\"a\" title=\"b\" }",
+            "rule { exclude namespace=\"a\"; opacity 0.5 }",
+            "rule { match layer=\"middle\" }",
+            "rule { match namespace=\"a\"; focus-color \"#ffffff\" }",
+            "rule { match namespace=\"a\"; open { pinned } }",
+        ] {
+            assert!(rule(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
