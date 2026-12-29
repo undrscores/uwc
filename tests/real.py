@@ -8,8 +8,8 @@ what programs really do. It runs like nested.py (uwc in Xvfb, one per section, i
     python3 tests/real.py lock bar     # only these
 
 On Ubuntu: apt install foot waybar swaylock swayidle swaybg grim slurp wl-clipboard fuzzel mako-notifier libnotify-bin
-mpv fcitx5 fcitx5-chinese-addons zenity gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm xclip ffmpeg dbus-x11 fonts-dejavu-core
-(and xvfb, xwayland, xdotool, python3-pil); for `java`: default-jdk; for `browser`: Chromium or Chrome.
+mpv fcitx5 fcitx5-chinese-addons zenity gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm
+xclip ffmpeg dbus-x11 fonts-dejavu-core (and xvfb, xwayland, xdotool, python3-pil); for `java`: default-jdk; for `browser`: Chromium or Chrome.
 """
 import os, shutil, signal, subprocess, sys
 

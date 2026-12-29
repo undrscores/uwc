@@ -7,6 +7,7 @@ dir="${XDG_STATE_HOME:-$HOME/.local/state}"
 # The log names your windows: create it for you alone (in a subshell, so the apps started from this session
 # keep the umask they had).
 (umask 077; mkdir -p "$dir"; [ -f "$dir/uwc.log" ] && mv -f "$dir/uwc.log" "$dir/uwc.log.old"; chmod 600 "$dir/uwc.log.old" 2>/dev/null; : > "$dir/uwc.log")
+# shellcheck disable=SC2016 # the shell that uwc starts it with fills these in
 startup='vars="WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE UWC_SOCKET XCURSOR_THEME XCURSOR_SIZE"
 if command -v dbus-update-activation-environment >/dev/null; then
     dbus-update-activation-environment --systemd $vars

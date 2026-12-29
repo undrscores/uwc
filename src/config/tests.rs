@@ -417,3 +417,33 @@ fn mod_key_option_changes_mod() {
         Config::parse("options { mod-key \"Alt\" }\nbinds { Mod+T { quit; } }", Some(Path::new("/x/c.kdl"))).unwrap();
     assert!(c.keys[0].mods.alt && !c.keys[0].mods.logo);
 }
+
+#[test]
+fn the_examples_in_the_default_config_work() {
+    // The sections in comments, taken out of them: from `// name ... {` to `// }`.
+    let sections = ["monitor", "input", "rule", "hot-zones", "tag", "hooks", "startup", "environment"];
+    let mut lines = DEFAULT_CONFIG.lines();
+    let mut found = Vec::new();
+    while let Some(line) = lines.next() {
+        let Some(mut line) = line.strip_prefix("// ") else { continue };
+        let word = line.split([' ', '{']).next().unwrap();
+        if !sections.contains(&word) || !line.contains('{') {
+            continue;
+        }
+        let mut text = String::new();
+        let whole = line.ends_with('}');
+        loop {
+            text += line;
+            text.push('\n');
+            if whole || line == "}" {
+                break;
+            }
+            line = lines.next().and_then(|l| l.strip_prefix("// ")).expect("the example goes on");
+        }
+        Config::parse(&text, Some(Path::new("/x/c.kdl"))).unwrap_or_else(|e| panic!("{e:#}\n{text}"));
+        found.push(word);
+    }
+    for s in sections {
+        assert!(found.contains(&s), "no example of `{s}`");
+    }
+}

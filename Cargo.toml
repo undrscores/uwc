@@ -2,8 +2,13 @@
 name = "uwc"
 version = "0.1.0"
 edition = "2021"
+# The oldest Rust that builds it (INSTALL.md says so too); resolver 3 makes `cargo update` keep to that.
+rust-version = "1.88"
+resolver = "3"
 description = "uwc: a Wayland compositor with an infinite canvas and dwm-style workspaces (Rust, smithay)"
 license = "MIT"
+repository = "https://github.com/undrscores/uwc"
+publish = false
 
 [dependencies]
 smithay = { version = "0.7", default-features = false, features = [

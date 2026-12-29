@@ -8,8 +8,15 @@ all:
 	$(CARGO) build --release
 
 check:
+	$(CARGO) fmt --check
 	$(CARGO) clippy --all-targets -- -D warnings
 	$(CARGO) test
+
+# What CI runs besides: drawing and real programs, in Xvfb (what to install is at the top of the two scripts).
+check-all: check
+	$(CARGO) build --bins --examples
+	python3 tests/nested.py
+	python3 tests/real.py
 
 install:
 	test -x target/release/uwc || { echo "run 'make' first (as your user, not root)"; exit 1; }
@@ -37,4 +44,4 @@ uninstall:
 		$(DESTDIR)$(DATADIR)/fish/vendor_completions.d/uwc.fish
 	rm -rf $(DESTDIR)$(DATADIR)/uwc
 
-.PHONY: all check install uninstall
+.PHONY: all check check-all install uninstall

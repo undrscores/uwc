@@ -47,7 +47,8 @@ sudo xbps-install base-devel pkg-config wayland-devel libxkbcommon-devel libinpu
 ```
 
 Build and install. The Makefile builds with cargo and installs the binary, the session script, the display-manager
-entry, the portal config, and `config.def.kdl` plus the example shaders under `share/uwc`:
+entry, the portal config, completions for bash, zsh and fish, and `config.def.kdl`, the themes and the example
+shaders under `share/uwc`:
 
 ```sh
 git clone https://github.com/undrscores/uwc
@@ -76,8 +77,9 @@ it exits non-zero if something would stop a session from starting.
 
 1. Switch to a free TTY (Ctrl+Alt+F3), log in and run `uwc-session`, or choose "uwc" in your display manager.
 2. You get an empty canvas with no bar. Mod is the Super key; Mod+Return (or Mod+T) opens `foot`, so have a terminal
-   installed or change the bind. The other default binds are listed in `config.def.kdl`
-   (installed as `share/uwc/config.def.kdl`, e.g. `/usr/share/uwc/config.def.kdl`). Ctrl+Alt+Backspace quits, Ctrl+Alt+F1..F12 switch VTs.
+   installed or change the bind. Mod+F1 shows the other binds; they are in `config.def.kdl` (installed as
+   `share/uwc/config.def.kdl`, e.g. `/usr/share/uwc/config.def.kdl`). Ctrl+Alt+Backspace quits, Ctrl+Alt+F1..F12
+   switch VTs.
 3. If the screen stays black or it exits at once, the reason is in `~/.local/state/uwc.log` (the run before is in
    `uwc.log.old`).
 
@@ -108,16 +110,16 @@ Browsers, OBS and video-call apps share the screen through xdg-desktop-portal. I
 `xdg-desktop-portal-wlr` and `xdg-desktop-portal-gtk`; `uwc-portals.conf` (installed with uwc, to
 `share/xdg-desktop-portal/`) selects the wlr backend for ScreenCast and Screenshot. The session script imports
 `WAYLAND_DISPLAY` and `XDG_CURRENT_DESKTOP=uwc` into D-Bus and systemd so the portals see the session. `grim` works
-with no portal. Sharing goes through shared-memory buffers (no dmabuf path yet): fine for a window or one monitor,
-heavier at high resolutions.
+with no portal. Sharing goes through shared memory: fine for a window or one monitor, heavier at high resolutions.
+`capture-dmabuf true` lets whole monitors stay on the GPU instead; it is off because nobody has tried it on a real one.
 
 ## Troubleshooting
 
-- **Anything else:** run `uwc doctor` first and include its output in a bug report.
+- **Whatever it is:** start with `uwc doctor`.
 - **Black screen or exits at once:** read `~/.local/state/uwc.log`; `RUST_LOG=debug uwc-session` logs more.
 - **Cannot open a session or seat:** you are not on a logind or seatd session. Log in on a real TTY (not over ssh) and,
   with seatd, join its group.
 - **NVIDIA:** the driver needs `nvidia_drm.modeset=1`; uwc refuses to start without it and says how to fix it. Driver 560
   or newer for explicit sync. docs/NVIDIA.md has the details.
-- **Reporting a failure:** attach `~/.local/state/uwc.log` and `uwc.log.old`, your GPU and driver, and whether it was
-  started from a TTY or a display manager.
+- **Reporting a failure:** attach what `uwc doctor` says, `~/.local/state/uwc.log` and `uwc.log.old`, your GPU and
+  driver, and whether it was started from a TTY or a display manager.
