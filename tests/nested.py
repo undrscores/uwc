@@ -1334,6 +1334,10 @@ def icc():
     cmd(f"move {win('photo')['id']} 450 50")
     is_like("a photo with a profile", 600, 150, lcms(photo, "p3", "ours"))
     is_like("a window without one", 200, 150, plain, 0)
+    move(500, 100)
+    is_like("the pointer over it, with the same profile", 520, 120, lcms(tuple(255 - v for v in photo), "p3", "ours"))
+    is_like("which is that large", 545, 120, lcms(photo, "p3", "ours"))
+    move(1000, 600)
 
     config = open(SP + "/scen.kdl").read()
     def monitor(file):

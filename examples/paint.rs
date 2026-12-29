@@ -26,7 +26,8 @@
 //!                                                     # that without uwc drawing it, and "direct: false" when not
 //!     cargo run --example paint -- --colors pq "title" 300 200 949494   # a window whose color is in HDR10's numbers
 //!                                                     # (or `p3`, Display P3's, or `linear`, amounts of light, or
-//!                                                     # those of an ICC profile, `file.icc`)
+//!                                                     # those of an ICC profile, `file.icc`); over it the pointer is
+//!                                                     # a square of 40 px, in those too, and of the opposite color
 
 use std::{io::Write, os::fd::AsFd};
 
@@ -160,6 +161,14 @@ fn main() {
         };
         queue.roundtrip(&mut app).unwrap();
         manager.get_surface(&surface, &qh, ()).set_image_description(&description, RenderIntent::Perceptual);
+        let seat: wayland_client::protocol::wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
+        std::mem::forget(seat.get_pointer(&qh, ()));
+        let square = compositor.create_surface(&qh, ());
+        manager.get_surface(&square, &qh, ()).set_image_description(&description, RenderIntent::Perceptual);
+        let [blue, green, red, _] = (!rgb).to_le_bytes();
+        square.attach(Some(&buffer(&shm, &qh, 40, 40, &[blue, green, red, 255].repeat(40 * 40))), 0, 0);
+        square.commit();
+        *POINTER.lock().unwrap() = Some(square);
     }
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
@@ -629,7 +638,7 @@ impl Dispatch<wayland_protocols::wp::fractional_scale::v1::client::wp_fractional
 impl Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for App {
     fn event(
         _: &mut Self,
-        _: &wayland_client::protocol::wl_pointer::WlPointer,
+        pointer: &wayland_client::protocol::wl_pointer::WlPointer,
         e: wayland_client::protocol::wl_pointer::Event,
         _: &(),
         _: &Connection,
@@ -658,8 +667,11 @@ impl Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for App {
             }
         } else if let Event::Axis { value, .. } = e {
             println!("scroll {value}");
-        } else if let Event::Enter { surface, .. } = e {
+        } else if let Event::Enter { serial, surface, .. } = e {
             *ENTERED.lock().unwrap() = Some(surface);
+            if let Some(square) = POINTER.lock().unwrap().as_ref() {
+                pointer.set_cursor(serial, Some(square), 0, 0);
+            }
         }
     }
 }
@@ -671,6 +683,8 @@ struct Dragger {
     buf: wl_buffer::WlBuffer,
 }
 static DRAGGER: std::sync::Mutex<Option<Dragger>> = std::sync::Mutex::new(None);
+/// The picture of the pointer, if it is not the usual one.
+static POINTER: std::sync::Mutex<Option<wl_surface::WlSurface>> = std::sync::Mutex::new(None);
 /// The surface the pointer is on.
 static ENTERED: std::sync::Mutex<Option<wl_surface::WlSurface>> = std::sync::Mutex::new(None);
 

@@ -2,16 +2,10 @@
 //! (The offers and the drop itself are smithay's.)
 
 use smithay::{
-    backend::renderer::{
-        element::{
-            surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            Kind,
-        },
-        gles::GlesRenderer,
-    },
+    backend::renderer::{element::Kind, gles::GlesRenderer},
     input::Seat,
     reexports::wayland_server::protocol::{wl_data_source::WlDataSource, wl_surface::WlSurface},
-    utils::{IsAlive, Logical, Physical, Point, Scale},
+    utils::{IsAlive, Logical, Physical, Point},
     wayland::{
         compositor::{with_states, SurfaceAttributes},
         selection::data_device::{ClientDndGrabHandler, ServerDndGrabHandler},
@@ -77,16 +71,6 @@ impl Uwc {
         }
         let at = at - self.origin_of(m) + icon.offset.to_f64();
         let at: Point<i32, Physical> = at.to_physical(scale).to_i32_round();
-        render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-            renderer,
-            &icon.surface,
-            at,
-            Scale::from(scale),
-            1.0,
-            Kind::Unspecified,
-        )
-        .into_iter()
-        .map(UwcElement::Layer)
-        .collect()
+        self.bare_surface(renderer, m, &icon.surface, at, scale, 1.0, Kind::Unspecified)
     }
 }

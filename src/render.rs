@@ -19,6 +19,7 @@ use smithay::{
         gles::{GlesPixelProgram, GlesRenderer},
         utils::CommitCounter,
     },
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Physical, Point, Rectangle, Scale, Size},
 };
 
@@ -83,6 +84,31 @@ impl Client {
     ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
         let Some(surface) = self.surface() else { return Vec::new() };
         render_elements_from_surface_tree(renderer, &surface, origin, Scale::from(scale), alpha, Kind::Unspecified)
+    }
+}
+
+impl Uwc {
+    /// A surface with nothing around it (a pointer, the lock screen, a menu) on monitor `m`, `zoom` times as large.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bare_surface(
+        &self,
+        renderer: &mut GlesRenderer,
+        m: usize,
+        surface: &WlSurface,
+        at: Point<i32, Physical>,
+        scale: f64,
+        zoom: f64,
+        kind: Kind,
+    ) -> Vec<UwcElement> {
+        let (scale, shaders) = (Scale::from(scale), Shaders::get(renderer));
+        let colors = self.colors_on(renderer, m, surface);
+        let parts: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(renderer, surface, at, scale, 1.0, kind);
+        parts
+            .into_iter()
+            .map(|e| RescaleRenderElement::from_element(e, at, zoom))
+            .map(|e| RoundedElement::wrap(e, shaders.as_ref(), &colors, Rectangle::default(), 0.0, scale))
+            .collect()
     }
 }
 
@@ -245,7 +271,7 @@ impl Uwc {
         // A session lock covers everything: only the lock surface and the pointer are drawn.
         if self.is_locked() {
             let mut out = if with_cursor && self.mon_at(self.cursor) == m {
-                self.cursor_elements_at(renderer, scale, self.cursor - self.origin_of(m))
+                self.cursor_elements_at(renderer, m, scale, self.cursor - self.origin_of(m))
             } else {
                 Vec::new()
             };
@@ -307,7 +333,7 @@ impl Uwc {
         }
         // The pointer is drawn by the monitor it is on, in that monitor's coordinates.
         let mut out = if with_cursor && self.mon_at(self.cursor) == m {
-            self.cursor_elements_at(renderer, scale, self.cursor - self.origin_of(m))
+            self.cursor_elements_at(renderer, m, scale, self.cursor - self.origin_of(m))
         } else {
             Vec::new()
         };
@@ -319,15 +345,7 @@ impl Uwc {
         for w in self.x11.menus.iter().rev() {
             let (Some(pl), Some(surface)) = (self.or_place(m, w), w.surface.wl_surface()) else { continue };
             let at = Point::<f64, Physical>::from((pl.origin.x * scale, pl.origin.y * scale)).to_i32_round();
-            let els = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                renderer,
-                &surface,
-                at,
-                Scale::from(scale),
-                1.0,
-                Kind::Unspecified,
-            );
-            out.extend(els.into_iter().map(|e| RescaleRenderElement::from_element(e, at, pl.zoom).into()));
+            out.extend(self.bare_surface(renderer, m, &surface, at, scale, pl.zoom, Kind::Unspecified));
         }
         out.extend(self.switcher_elements(renderer, shaders.as_ref(), m, scale));
         out.extend(self.notice_elements(renderer, m, scale));
