@@ -1,12 +1,7 @@
 //! Compositor state: the window list, tags, viewport, focus. Protocol handlers live in `handlers.rs`,
 //! input in `input.rs`, drawing in `render.rs`, the control socket in `ipc.rs`.
 
-use std::{
-    ffi::OsString,
-    process::{Command, Stdio},
-    sync::Arc,
-    time::Instant,
-};
+use std::{ffi::OsString, sync::Arc, time::Instant};
 
 use smithay::{
     backend::renderer::element::Id,
@@ -19,6 +14,7 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{LoopHandle, LoopSignal},
+        wayland_protocols_wlr::output_power_management::v1::server::zwlr_output_power_v1::ZwlrOutputPowerV1,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -67,6 +63,9 @@ pub struct Fx {
     pub alpha: f64,
     pub scale: f64,
     pub off: (f64, f64),
+    /// How fast `scale` and `off` change, per second (`bounce`: a spring does not stop when it gets there).
+    pub scale_v: f64,
+    pub off_v: (f64, f64),
     /// How long the fade/grow and the glide take, as configured when they started.
     pub fade_ms: f64,
     pub move_ms: f64,
@@ -77,8 +76,17 @@ pub struct Fx {
 }
 
 impl Fx {
-    pub const REST: Fx =
-        Fx { alpha: 1.0, scale: 1.0, off: (0.0, 0.0), fade_ms: 0.0, move_ms: 0.0, focus_fade: 1.0, focus_ms: 0.0 };
+    pub const REST: Fx = Fx {
+        alpha: 1.0,
+        scale: 1.0,
+        off: (0.0, 0.0),
+        scale_v: 0.0,
+        off_v: (0.0, 0.0),
+        fade_ms: 0.0,
+        move_ms: 0.0,
+        focus_fade: 1.0,
+        focus_ms: 0.0,
+    };
 
     pub fn at_rest(&self) -> bool {
         self.alpha == 1.0 && self.scale == 1.0 && self.off == (0.0, 0.0) && self.focus_fade == 1.0
@@ -101,17 +109,20 @@ pub struct Ghost {
     pub scale: f64,
     pub fullscreen: bool,
     pub fs_mon: usize,
+    /// Between what it is drawn.
+    pub plane: Plane,
     /// The options with its rules applied, and whether it had focus, when it closed.
     pub deco: crate::rules::Deco,
     pub focused: bool,
-    /// Fade-out state: opacity heads to 0, size to `open_scale` (the open animation reversed).
+    /// Fade-out state: opacity heads to 0, size to `shrink_to` (a window's `open_scale`, the open animation reversed).
     pub alpha: f64,
     pub scale_fx: f64,
+    pub shrink_to: f64,
     pub fade_ms: f64,
     /// Ids for the dim, backdrop, border and shadow shader elements.
     pub deco_ids: [Id; 4],
-    /// The closed window's id, kept as the key for its blur textures (blur.rs).
-    pub key: u32,
+    /// What was blurred behind it.
+    pub blur: Option<crate::blur::WindowBlur>,
 }
 
 impl Ghost {
@@ -173,16 +184,31 @@ pub struct Client {
     pub pin: Option<Point<f64, Logical>>,
     pub pin_mon: usize,
     pub fullscreen: bool,
+    /// It thinks it is fullscreen, in its window (windowed.rs).
+    pub windowed: bool,
+    /// Kept above the other windows.
+    pub above: bool,
+    /// Part of the canvas rather than a window on it (widgets.rs).
+    pub widget: bool,
+    pub title_drawn: crate::titles::Title,
     /// Which monitor a fullscreen window covers (its own screen).
     pub fs_mon: usize,
     /// The size to go back to when leaving fullscreen.
     pub prev_size: Option<Size<i32, Logical>>,
     /// Minimized (the scratchpad): 0 = no, else the order it was hidden in (newest highest).
     pub minimized: u32,
+    /// Minimized because this window, of a program started from it, has its place (swallow.rs).
+    pub swallowed_by: Option<u32>,
+    /// It drew something and was not told yet that it was shown (frames.rs).
+    pub waiting: bool,
     /// Kept out of the tiling layouts (tiling.rs): by a rule, `toggle-float`, or being moved by hand.
     pub floating: bool,
     /// Its announced (min, max) size, 0 = none; read at every commit.
     pub limits: crate::tiling::Limits,
+    /// What a resize by its left or top side keeps in place (resize.rs).
+    pub anchor: Option<crate::resize::Anchor>,
+    /// Maximized, and what it goes back to (maximize.rs).
+    pub maximized: Option<crate::maximize::Maximized>,
     /// The size it showed it needs when it drew bigger than the slot it was told.
     pub tile_min: (i32, i32),
     /// The size its layout last asked for.
@@ -193,6 +219,8 @@ pub struct Client {
     pub scale: f64,
     /// Open, move and tag-switch animation state (drawing only).
     pub fx: Fx,
+    /// When it last got the keyboard, as a number that counts up (`Uwc::uses`); 0 = never.
+    pub used: u64,
     /// Counts the window's commits (new content), for captures that wait for damage.
     pub commits: u64,
     /// The render scale it was last told (fractional scale / preferred buffer scale).
@@ -216,6 +244,13 @@ impl Client {
         }
     }
 
+    pub fn toplevel(&self) -> Option<&smithay::wayland::shell::xdg::ToplevelSurface> {
+        match &self.shell {
+            Shell::Wayland(w) => w.toplevel(),
+            Shell::X11(_) => None,
+        }
+    }
+
     /// The X11 window, when this client is one.
     pub fn x11(&self) -> Option<&smithay::xwayland::xwm::X11Surface> {
         match &self.shell {
@@ -236,6 +271,48 @@ impl Client {
         match &self.shell {
             Shell::Wayland(w) => Some(w.toplevel().expect("wayland window").wl_surface().clone()),
             Shell::X11(s) => s.wl_surface(),
+        }
+    }
+
+    /// A window that is not on the screen yet.
+    pub fn new(id: u32, shell: Shell, tags: u32) -> Client {
+        Client {
+            id,
+            shell,
+            canvas: (0.0, 0.0).into(),
+            tags,
+            mapped: false,
+            ever_mapped: false,
+            floating: false,
+            limits: ((0, 0), (0, 0)),
+            anchor: None,
+            maximized: None,
+            tile_min: (0, 0),
+            tile_want: None,
+            urgent: false,
+            pin: None,
+            pin_mon: 0,
+            fullscreen: false,
+            windowed: false,
+            above: false,
+            widget: false,
+            title_drawn: Default::default(),
+            fs_mon: 0,
+            prev_size: None,
+            minimized: 0,
+            swallowed_by: None,
+            waiting: false,
+            open: Default::default(),
+            scale: 1.0,
+            fx: Fx::REST,
+            sent_scale: None,
+            commits: 0,
+            used: 0,
+            border_ids: std::array::from_fn(|_| Id::new()),
+            deco_ids: std::array::from_fn(|_| Id::new()),
+            icon_name: None,
+            icon_path: None,
+            icon_hash: 0,
         }
     }
 
@@ -325,10 +402,13 @@ pub enum Drag {
         id: u32,
         start: Point<f64, Logical>,
         orig: Size<i32, Logical>,
+        edges: crate::resize::Edges,
     },
     Pan,
-    /// Resizing a tile moves its region's main split: `ratio0` is the ratio when the drag began.
+    /// Resizing a tile moves its region's main split, or changes its own share of a row: `ratio0` is what that was
+    /// when the drag began.
     TileResize {
+        id: u32,
         region: crate::tiling::Region,
         start: Point<f64, Logical>,
         ratio0: f64,
@@ -357,6 +437,57 @@ pub struct WindowHit {
     pub location: Point<f64, Logical>,
 }
 
+/// Screen px the pointer moves before it is dragging: less is a shaky click.
+pub const DRAG_THRESHOLD: f64 = 8.0;
+
+/// When windows are drawn, front to back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    /// The ones over a fullscreen window.
+    Over,
+    Fullscreen,
+    Canvas,
+}
+
+/// The one of `others` that is next to `r` on that side: the nearest and straightest within 45 degrees, else the
+/// nearest that `r` would run into going that way (a tall window beside a stack of small ones).
+pub fn neighbour(
+    r: Rectangle<f64, Logical>,
+    dir: Dir,
+    others: impl Iterator<Item = (u32, Rectangle<f64, Logical>)> + Clone,
+) -> Option<u32> {
+    let d = dir.vec();
+    let centre = |r: Rectangle<f64, Logical>| (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
+    let from = centre(r);
+    let to = |o: Rectangle<f64, Logical>| {
+        let c = centre(o);
+        let to = (c.0 - from.0, c.1 - from.1);
+        (to.0 * d.0 + to.1 * d.1, (to.0 * d.1 - to.1 * d.0).abs())
+    };
+    let nearest = |it: &mut dyn Iterator<Item = (u32, f64)>| it.min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| b.0);
+    let straight = others.clone().filter_map(|(id, o)| {
+        let (along, across) = to(o);
+        (along > 0.0 && across <= along).then_some((id, along + 2.0 * across))
+    });
+    let ahead = others.filter_map(|(id, o)| {
+        let level = if d.0 != 0.0 {
+            r.loc.y < o.loc.y + o.size.h && o.loc.y < r.loc.y + r.size.h
+        } else {
+            r.loc.x < o.loc.x + o.size.w && o.loc.x < r.loc.x + r.size.w
+        };
+        let (along, across) = to(o);
+        (level && along > 0.0).then_some((id, along + 0.01 * across))
+    });
+    nearest(&mut { straight }).or_else(|| nearest(&mut { ahead }))
+}
+
+/// Where a ghost is in the stack: with the windows of a pass, or in a layer of the layer shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plane {
+    Pass(Pass),
+    Layer(smithay::wayland::shell::wlr_layer::Layer),
+}
+
 pub struct Monitor {
     pub output: Output,
     /// Logical size in px (this monitor's screen).
@@ -372,8 +503,13 @@ pub struct Monitor {
     /// An eased move in progress: the view `vp[tag]` is heading for.
     /// The eased move in progress, and the tag it belongs to.
     pub target: Option<(usize, Viewport)>,
+    /// The views before this one (history.rs).
+    pub history: crate::history::History,
     /// Sharp zoom: the zoom this monitor's windows are told, once it has settled.
     pub settled_zoom: f64,
+    /// Whether it has a variable refresh rate now, and what the output was last told to do (vrr.rs).
+    pub vrr: bool,
+    pub vrr_wanted: bool,
     /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
     pub powered: bool,
     /// The zoom seen last turn, and a counter so only the last zoom change of a burst settles.
@@ -460,8 +596,12 @@ pub struct Uwc {
     /// Keeps the Xwayland server source in the loop (dropping it would stop the server).
     #[allow(dead_code)]
     pub xwayland: Option<smithay::reexports::calloop::RegistrationToken>,
+    /// `DISPLAY` for the programs uwc starts, once it has an X server.
+    pub x11_display: Option<String>,
     /// Override-redirect X11 windows (menus, tooltips): drawn on top, not managed.
-    pub or_windows: Vec<smithay::xwayland::X11Surface>,
+    pub or_windows: Vec<crate::xwayland::OrWindow>,
+    /// X11 windows get to know their place on the screen soon (`x11_sync`).
+    pub x11_armed: bool,
     /// zwp-pointer-gestures-v1 (clients that want touchpad gestures); held so the global stays
     /// alive.
     #[allow(dead_code)]
@@ -478,11 +618,17 @@ pub struct Uwc {
     pub output_management: crate::output_management::OutputManagement,
     /// zwlr-output-power-management-v1 (swayidle): held so the global stays alive.
     #[allow(dead_code)]
-    pub output_power: crate::output_power::OutputPower,
+    /// The `zwlr_output_power_v1`s there are, with the name of the output each is about.
+    pub output_powers: Vec<(ZwlrOutputPowerV1, String)>,
+    /// The color ramps clients set (gamma.rs).
+    pub gamma: Vec<crate::gamma::Control>,
     #[allow(dead_code)] // held so the global stays alive
     pub idle_inhibit: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
-    /// Live zwp-idle-inhibitor-v1 objects; any one pauses the idle notifications.
-    pub idle_inhibitors: u32,
+    /// The surfaces with a live zwp-idle-inhibitor-v1 object (one each); one that is in view pauses the idle
+    /// notifications.
+    pub idle_inhibitors: Vec<WlSurface>,
+    /// The idle notifications are paused now.
+    pub idle_inhibited: bool,
     /// Frames the output has drawn (with damage), for screencopy's copy_with_damage.
     pub frames_drawn: u64,
     /// The layer surface that has the keyboard (a launcher, a lock screen), over any window focus.
@@ -498,6 +644,8 @@ pub struct Uwc {
     pub config: Config,
     pub config_path: Option<std::path::PathBuf>,
     pub config_error: Option<String>,
+    pub notices: crate::notice::Notices,
+    pub marks: crate::marks::Marks,
     pub config_rev: u32,
 
     /// Bottom to top.
@@ -527,6 +675,21 @@ pub struct Uwc {
     pub cursor_status: CursorImageStatus,
     /// The xcursor theme, loaded lazily per image.
     pub cursor_theme: crate::cursor::CursorTheme,
+    pub cursor_presence: crate::cursor::Presence,
+    /// The window switcher, while it is up.
+    pub switcher: Option<crate::switcher::Switcher>,
+    /// The app-id `toggle-app` last started a program for.
+    pub app_started: Option<(String, std::time::Instant)>,
+    /// The windows that move along with the one being dragged.
+    pub drag_along: crate::group::Along,
+    /// The picture being drawn is for a capture, not for the screen.
+    pub capturing: bool,
+    /// Scrolling that has not come to a whole notch yet (wheel.rs).
+    pub scrolled: crate::wheel::Scrolled,
+    /// See `turn_changed`.
+    pub touched: bool,
+    /// How often a window got the keyboard.
+    pub uses: u64,
     pub drag: Option<Drag>,
     /// The touchpad gesture in progress, when it is ours.
     pub gesture: Option<Gesture>,
@@ -535,6 +698,9 @@ pub struct Uwc {
     pub window_layouts: std::collections::HashMap<u32, usize>,
     /// The active keyboard layout: (index, name, count).
     pub layout: (usize, String, usize),
+    /// Caps Lock and Num Lock as IPC last heard, and the keyboard lights as they were last set.
+    pub locks: smithay::input::keyboard::ModifiersState,
+    leds: smithay::input::keyboard::LedState,
     pub hot: crate::hotzones::HotState,
     /// Each tag's tiling layout (tiling.rs).
     pub tiling: crate::tiling::Tiling,
@@ -551,12 +717,20 @@ pub struct Uwc {
     /// What the pointer's pressed button holds (held.rs), and the pen near a tablet (tablet.rs).
     pub press: Option<crate::held::Held>,
     pub pen: Option<crate::tablet::Pen>,
+    /// What a drag-and-drop shows under the pointer.
+    pub dnd_icon: Option<crate::dnd::DndIcon>,
+    /// Windows that go along with a drag-and-drop (toplevel_drag.rs).
+    pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
+    /// Which keys uwc took, what repeats, and the key mode (keys.rs).
+    pub keys: crate::keys::Keys,
     pub selection_owner: [SelectionOwner; 2],
     pub primary_selection: smithay::wayland::selection::primary_selection::PrimarySelectionState,
     /// Pointer position at the previous step of a pan drag.
     pub drag_last: Point<f64, Logical>,
     /// A mouse bind took the press, so the matching release is swallowed too.
     pub consumed_press: bool,
+    /// Whoever waits for `pick-window`: an IPC connection (pick.rs).
+    pub picking: Option<u32>,
     /// The running drag was asked for by a client (xdg move/resize request): its press already reached
     /// the client, so the release must too, or the client's implicit grab never ends.
     pub drag_from_client: bool,
@@ -596,7 +770,7 @@ pub struct Uwc {
     pub alpha_modifier: smithay::wayland::alpha_modifier::AlphaModifierState,
     #[allow(dead_code)] // held so the global stays alive
     pub toplevel_icon: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager,
-    pub pace_idle: bool,
+    pub slow_armed: bool,
     /// Counts minimize calls, so the newest minimized window comes back first.
     pub minimize_stamp: u32,
     /// Compiled user shaders by kind and file (None: it failed), and why the failed ones failed
@@ -607,6 +781,7 @@ pub struct Uwc {
     >,
     pub shader_errors: std::collections::BTreeMap<String, String>,
     pub background_id: Id,
+    pub pictures: crate::picture::Pictures,
     /// Remembered windows no window has claimed yet (session restore), and the last text written.
     pub session_pool: Vec<crate::session::SavedWindow>,
     pub session_written: Option<String>,
@@ -656,6 +831,10 @@ impl Uwc {
         let ipc = Ipc::new(&loop_handle, &socket_name)?;
         crate::virtual_pointer::create_global(&dh);
         Uwc::bg_effect_new(&dh);
+        Uwc::gamma_new(&dh);
+        Uwc::output_power_new(&dh);
+        Uwc::pointer_warp_new(&dh);
+        Uwc::toplevel_drag_new(&dh);
         let primary_selection = smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Uwc>(&dh);
         let extras = crate::extras::Extras::new(&dh, &primary_selection);
 
@@ -688,7 +867,9 @@ impl Uwc {
             xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Uwc>(&dh),
             xwm: None,
             xwayland: None,
+            x11_display: None,
             or_windows: Vec::new(),
+            x11_armed: false,
             pointer_gestures: smithay::wayland::pointer_gestures::PointerGesturesState::new::<Uwc>(&dh),
             text_input: smithay::wayland::text_input::TextInputManagerState::new::<Uwc>(&dh),
             input_method: smithay::wayland::input_method::InputMethodManagerState::new::<Uwc, _>(&dh, |c| {
@@ -696,9 +877,11 @@ impl Uwc {
             }),
             ime_popups: Vec::new(),
             output_management: Default::default(),
-            output_power: crate::output_power::OutputPower::new(&dh),
+            output_powers: Vec::new(),
+            gamma: Vec::new(),
             idle_inhibit: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Uwc>(&dh),
-            idle_inhibitors: 0,
+            idle_inhibitors: Vec::new(),
+            idle_inhibited: false,
             frames_drawn: 0,
             layer_focus: None,
             dmabuf_state: DmabufState::new(),
@@ -708,6 +891,14 @@ impl Uwc {
             backend: Backend::None,
             cursor_status: CursorImageStatus::default_named(),
             cursor_theme: crate::cursor::CursorTheme::new(&config.cursor_theme, config.cursor_size),
+            cursor_presence: Default::default(),
+            switcher: None,
+            uses: 0,
+            app_started: None,
+            touched: true,
+            scrolled: Default::default(),
+            capturing: false,
+            drag_along: Default::default(),
             seat_state,
             seat,
             display_handle: dh.clone(),
@@ -717,6 +908,8 @@ impl Uwc {
             config,
             config_path,
             config_error: None,
+            notices: Default::default(),
+            marks: Default::default(),
             config_rev: 1,
             clients: Vec::new(),
             ghosts: Vec::new(),
@@ -735,6 +928,8 @@ impl Uwc {
             fling: None,
             window_layouts: Default::default(),
             layout: (0, String::new(), 1),
+            locks: Default::default(),
+            leds: Default::default(),
             hot: Default::default(),
             tiling: Default::default(),
             guides: Default::default(),
@@ -745,9 +940,13 @@ impl Uwc {
             touch: Default::default(),
             press: None,
             pen: None,
+            dnd_icon: None,
+            toplevel_drags: Default::default(),
+            keys: Default::default(),
             selection_owner: [SelectionOwner::None; 2],
             drag_last: (0.0, 0.0).into(),
             consumed_press: false,
+            picking: None,
             drag_from_client: false,
             buttons_down: Vec::new(),
             deco_commit: Default::default(),
@@ -770,11 +969,12 @@ impl Uwc {
             next_blur_key: 0x4000_0000,
             alpha_modifier: smithay::wayland::alpha_modifier::AlphaModifierState::new::<Uwc>(&dh),
             toplevel_icon: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager::new::<Uwc>(&dh),
-            pace_idle: false,
+            slow_armed: false,
             fullscreen_bg_id: Id::new(),
             user_shaders: Default::default(),
             shader_errors: Default::default(),
             background_id: Id::new(),
+            pictures: Default::default(),
             session_pool: Vec::new(),
             session_written: None,
             animating: false,
@@ -807,6 +1007,13 @@ impl Uwc {
     pub fn damage(&mut self) {
         self.redraw = true;
         self.ipc.dirty = true;
+    }
+
+    /// Whether anything happened this turn of the event loop that the lists other programs keep, the scales and the
+    /// idle state could follow from: a request, a change, a frame. A pointer that only moves is not worth going
+    /// through every window for, a thousand times a second.
+    pub fn turn_changed(&mut self) -> bool {
+        std::mem::take(&mut self.touched) || self.ipc.dirty
     }
 
     // ---- monitor / viewport -------------------------------------------------------------
@@ -848,7 +1055,17 @@ impl Uwc {
 
     /// The cursor monitor's size: the screen view actions and window placements work with.
     pub fn screen_size(&self) -> (f64, f64) {
-        self.monitors.get(self.cur).map(|m| (m.size.w as f64, m.size.h as f64)).unwrap_or((1280.0, 720.0))
+        self.screen_size_of(self.cur)
+    }
+
+    pub fn screen_size_of(&self, m: usize) -> (f64, f64) {
+        self.monitors.get(m).map(|m| (m.size.w as f64, m.size.h as f64)).unwrap_or((1280.0, 720.0))
+    }
+
+    /// The part of the canvas monitor `m` shows.
+    pub fn shown_on(&self, m: usize) -> Rectangle<f64, Logical> {
+        let ((w, h), v) = (self.screen_size_of(m), self.viewport_of(m));
+        Rectangle::new(v.screen_to_canvas((0.0, 0.0)).into(), (w / v.zoom, h / v.zoom).into())
     }
 
     /// Where monitor `m` sits in the global input space.
@@ -866,18 +1083,77 @@ impl Uwc {
         c.mapped && c.minimized == 0 && (c.pin.is_some() || c.tags & self.tagset != 0)
     }
 
+    /// The topmost fullscreen window on monitor `m`. It covers the windows below it in the stack; the ones above
+    /// it (used after it, or its own dialogs) are drawn over it.
+    fn cover_of(&self, m: usize) -> Option<usize> {
+        self.clients.iter().rposition(|c| c.fullscreen && self.visible_on(m, c))
+    }
+
+    /// A fullscreen window has monitor `m` to itself: no bars, no marks, no other windows.
+    pub fn covered(&self, m: usize) -> bool {
+        self.cover_of(m).is_some_and(|f| !self.clients[f + 1..].iter().any(|c| self.visible_on(m, c)))
+    }
+
+    /// The visible windows of one pass on monitor `m`, topmost first.
+    pub fn in_pass(&self, m: usize, pass: Pass) -> impl Iterator<Item = &Client> {
+        let cover = self.cover_of(m);
+        let its = move |i: usize, c: &Client| match cover {
+            _ if c.fullscreen => Pass::Fullscreen,
+            _ if c.widget => Pass::Canvas,
+            Some(f) if i > f => Pass::Over,
+            _ => Pass::Canvas,
+        };
+        // The ones kept above come first, widgets last. (Mostly there are none of either.)
+        let level = |i: usize| match &self.clients[i] {
+            c if c.widget => 0,
+            _ if self.is_above(i) => 2,
+            _ => 1,
+        };
+        let kept = self.clients.iter().any(|c| c.above || c.widget);
+        let rounds: &[u8] = if kept { &[2, 1, 0] } else { &[1] };
+        rounds.iter().flat_map(move |&round| {
+            let here = move |(i, c): &(usize, &Client)| {
+                its(*i, c) == pass && self.visible_on(m, c) && (!kept || level(*i) == round)
+            };
+            self.clients.iter().enumerate().rev().filter(here).map(|(_, c)| c)
+        })
+    }
+
+    /// Kept above the other windows, or a dialog of one that is.
+    fn is_above(&self, i: usize) -> bool {
+        // (Parents that go round in a circle are a client's joke; no real chain is this long.)
+        let mut chain = std::iter::successors(Some(i), |&i| self.parent_of(i)).take(8);
+        chain.any(|i| self.clients[i].above)
+    }
+
+    pub fn set_above(&mut self, id: u32, on: bool) {
+        let Some(i) = self.client_index(id) else { return };
+        if self.clients[i].above != on {
+            self.clients[i].above = on;
+            self.refresh_pointer();
+            self.damage();
+        }
+    }
+
+    /// A window that does not get the keyboard does not come before the fullscreen one either.
+    pub fn tuck_under_fullscreen(&mut self, id: u32) {
+        let Some(i) = self.client_index(id) else { return };
+        let m = self.mon_of(&self.clients[i]);
+        if let Some(f) = self.cover_of(m).filter(|f| *f < i) {
+            let c = self.clients.remove(i);
+            self.clients.insert(f, c);
+        }
+    }
+
     /// Whether the window is drawn on monitor `m`.
     pub fn visible_on(&self, m: usize, c: &Client) -> bool {
-        if !c.mapped || c.minimized != 0 {
+        if !self.visible(c) {
             return false;
         }
         if c.fullscreen {
             return m == c.fs_mon;
         }
-        if c.pin.is_some() {
-            return m == c.pin_mon;
-        }
-        c.tags & self.tagset != 0
+        c.pin.is_none() || m == c.pin_mon
     }
 
     /// Where a window is drawn and hit right now (on the cursor monitor): its placement with the
@@ -927,6 +1203,8 @@ impl Uwc {
             return;
         }
         let new = scale.clamp(0.1, 4.0);
+        self.forget_maximized(id);
+        self.clients[i].anchor = None;
         let old = self.clients[i].scale;
         let pl = self.place_at_rest(&self.clients[i]);
         let size = self.clients[i].size();
@@ -1051,6 +1329,8 @@ impl Uwc {
             || self.monitors.iter().any(|m| m.target.is_some())
             || self.clients.iter().any(|c| !c.fx.at_rest())
             || !self.ghosts.is_empty()
+            || self.layers_fading()
+            || self.picture_fading()
     }
 
     /// Call before starting an animation when none was running: time counts from now, not from the
@@ -1067,14 +1347,19 @@ impl Uwc {
         let view = self.step_view(dt) | self.step_fling(dt) | self.step_edge_pan(dt);
         let fx = self.step_fx(dt);
         let ghosts = self.step_ghosts(dt);
-        view || fx || ghosts
+        let layers = self.step_layers(dt);
+        let picture = self.step_picture(dt);
+        view || fx || ghosts || layers || picture
     }
 
     /// While a canvas window is dragged with the pointer against a screen edge: the view's velocity.
     fn edge_pan_velocity(&self) -> Option<(f64, f64)> {
-        let Some(Drag::Move { id, .. }) = self.drag else { return None };
+        let Some(Drag::Move { id, start, .. }) = self.drag else { return None };
         let i = self.client_index(id)?;
-        if self.clients[i].pin.is_some() || self.clients[i].fullscreen {
+        let c = &self.clients[i];
+        // Taking hold of a window by its title bar at the edge is not pushing against it yet.
+        let moved = self.cursor - start;
+        if c.pin.is_some() || c.fullscreen || c.maximized.is_some() || moved.x.hypot(moved.y) < DRAG_THRESHOLD {
             return None;
         }
         let v = crate::canvas::edge_pan_velocity(
@@ -1153,26 +1438,33 @@ impl Uwc {
         true
     }
 
-    /// Windows' open, move and tag fades close in on rest, each by the same fraction per time.
+    /// Windows' open, move and tag fades close in on rest, each by the same fraction per time, or (`bounce`) as if
+    /// on a spring.
     fn step_fx(&mut self, dt: f64) -> bool {
+        let bounce = self.config.bounce;
         let mut moving = false;
         let mut finished = false;
         for c in self.clients.iter_mut().filter(|c| !c.fx.at_rest()) {
             let f = &mut c.fx;
             let k = |ms: f64| 1.0 - (-dt / (ms / 1000.0 / 4.0).max(1e-4)).exp();
-            let (kf, km) = (k(f.fade_ms), k(f.move_ms));
-            f.alpha += (1.0 - f.alpha) * kf;
-            f.scale += (1.0 - f.scale) * kf;
-            f.off = (f.off.0 - f.off.0 * km, f.off.1 - f.off.1 * km);
+            f.alpha += (1.0 - f.alpha) * k(f.fade_ms);
+            let ease = |x: f64, v: f64, ms: f64| crate::canvas::spring(x, v, dt, ms, bounce);
+            let grown = ease(f.scale - 1.0, f.scale_v, f.fade_ms);
+            (f.scale, f.scale_v) = (1.0 + grown.0, grown.1);
+            let (x, y) = (ease(f.off.0, f.off_v.0, f.move_ms), ease(f.off.1, f.off_v.1, f.move_ms));
+            (f.off, f.off_v) = ((x.0, y.0), (x.1, y.1));
             f.focus_fade += (1.0 - f.focus_fade) * k(f.focus_ms);
             if (1.0 - f.alpha) < 0.01 {
                 f.alpha = 1.0;
             }
-            if (1.0 - f.scale).abs() < 0.002 {
-                f.scale = 1.0;
+            // There, and not about to swing on past it.
+            let still = |v: f64, ms: f64, by: f64| (v * ms / 4000.0).abs() < by;
+            if (1.0 - f.scale).abs() < 0.002 && still(f.scale_v, f.fade_ms, 0.002) {
+                (f.scale, f.scale_v) = (1.0, 0.0);
             }
-            if f.off.0.abs() < 0.25 && f.off.1.abs() < 0.25 {
-                f.off = (0.0, 0.0);
+            let slow = still(f.off_v.0, f.move_ms, 0.25) && still(f.off_v.1, f.move_ms, 0.25);
+            if f.off.0.abs() < 0.25 && f.off.1.abs() < 0.25 && slow {
+                (f.off, f.off_v) = ((0.0, 0.0), (0.0, 0.0));
             }
             if (1.0 - f.focus_fade) < 0.01 {
                 f.focus_fade = 1.0;
@@ -1196,18 +1488,17 @@ impl Uwc {
         moving
     }
 
-    /// Closing windows fade out, each by the same fraction per time as the other eases, towards
-    /// `open_scale` (the open animation reversed). Gone once fully transparent.
+    /// Closing windows and layer surfaces fade out, each by the same fraction per time as the other eases, windows
+    /// shrinking towards `open_scale` (the open animation reversed). Gone once fully transparent.
     fn step_ghosts(&mut self, dt: f64) -> bool {
         if self.ghosts.is_empty() {
             return false;
         }
-        let target = self.config.open_scale;
         let mut moving = false;
         for g in &mut self.ghosts {
             let k = 1.0 - (-dt / (g.fade_ms / 1000.0 / 4.0).max(1e-4)).exp();
             g.alpha -= g.alpha * k;
-            g.scale_fx += (target - g.scale_fx) * k;
+            g.scale_fx += (g.shrink_to - g.scale_fx) * k;
             if g.alpha < 0.01 {
                 g.alpha = 0.0;
             } else {
@@ -1244,13 +1535,10 @@ impl Uwc {
         self.clients.iter().position(|c| c.surface().as_ref() == Some(s))
     }
 
-    /// Topmost visible client under a screen point and the surface within it.
-    /// Topmost visible window surface under screen point `p`, among fullscreen windows or the others.
-    pub fn window_under(&self, m: usize, p: Point<f64, Logical>, fullscreen: bool) -> Option<WindowHit> {
-        for (idx, c) in self.clients.iter().enumerate().rev() {
-            if !self.visible_on(m, c) || c.fullscreen != fullscreen {
-                continue;
-            }
+    /// Topmost window surface under screen point `p`, among the windows of one pass.
+    pub fn window_under(&self, m: usize, p: Point<f64, Logical>, pass: Pass) -> Option<WindowHit> {
+        for c in self.in_pass(m, pass).filter(|c| self.carried() != Some(c.id)) {
+            let idx = self.client_index(c.id)?;
             let pl = self.place_on(m, c, &c.fx);
             // The point relative to the window geometry, in window px.
             let local: Point<f64, Logical> = ((p.x - pl.origin.x) / pl.zoom, (p.y - pl.origin.y) / pl.zoom).into();
@@ -1269,19 +1557,13 @@ impl Uwc {
                 }
                 // An X11 window has no subsurfaces: the whole geometry is the hit rect.
                 Shell::X11(s) => {
-                    let g = s.geometry();
-                    let in_rect = local.x >= g.loc.x as f64
-                        && local.y >= g.loc.y as f64
-                        && local.x < (g.loc.x + g.size.w) as f64
-                        && local.y < (g.loc.y + g.size.h) as f64;
-                    if in_rect {
+                    if Rectangle::from_size(s.geometry().size.to_f64()).contains(local) {
                         if let Some(surface) = s.wl_surface() {
-                            let g = g.loc.to_f64();
                             let space = if pl.on_canvas { c.canvas } else { pl.origin };
                             return Some(WindowHit {
                                 idx,
                                 surface: surface.clone(),
-                                origin: space - g,
+                                origin: space,
                                 location: space + local,
                             });
                         }
@@ -1297,7 +1579,6 @@ impl Uwc {
         self.set_focus(id, true);
     }
 
-    /// Give a client keyboard focus, optionally raising it (sloppy focus does not).
     /// Read the keyboard layout in use from xkb into the cache IPC reports: (index, name, how many).
     /// Called after anything that can change it (a key, `set_layout`, a new keymap).
     pub fn refresh_layout(&mut self) {
@@ -1311,6 +1592,16 @@ impl Uwc {
             self.layout = info;
             self.ipc.dirty = true;
         }
+        let locks = kb.modifier_state();
+        if (locks.caps_lock, locks.num_lock) != (self.locks.caps_lock, self.locks.num_lock) {
+            self.ipc.dirty = true;
+        }
+        self.locks = locks;
+        let leds = kb.led_state();
+        if leds != self.leds {
+            self.leds = leds;
+            self.backend.set_leds(leds);
+        }
     }
 
     /// Switch to layout `n`, or the next one.
@@ -1323,7 +1614,11 @@ impl Uwc {
         self.refresh_layout();
     }
 
+    /// Give a client keyboard focus, optionally raising it (sloppy focus does not).
     pub fn set_focus(&mut self, id: Option<u32>, raise: bool) {
+        if id.and_then(|id| self.client_index(id)).is_some_and(|i| self.clients[i].widget) {
+            return;
+        }
         let changed = self.focus != id;
         let old = self.focus;
         if changed && self.config.per_window_layout {
@@ -1353,15 +1648,16 @@ impl Uwc {
             let c = self.clients.remove(i);
             self.clients.push(c);
         }
+        if let Some(i) = id.and_then(|id| self.client_index(id)).filter(|_| changed) {
+            self.uses += 1;
+            self.clients[i].used = self.uses;
+        }
         if changed && id.is_some() {
             self.run_hook(crate::hooks::Hook::Focus, id.and_then(|id| self.client_index(id)));
         }
         // Being focused answers the attention request (xdg-activation) that flagged it.
         if let Some(i) = id.and_then(|id| self.client_index(id)) {
-            if self.clients[i].urgent {
-                self.clients[i].urgent = false;
-                self.deco_commit.increment();
-            }
+            self.clients[i].urgent = false;
         }
         for c in &self.clients {
             match &c.shell {
@@ -1401,6 +1697,9 @@ impl Uwc {
         if !self.place_on(m, &self.clients[i], &Fx::REST).on_canvas {
             return;
         }
+        if self.row_of(id).is_some() {
+            return self.row_reveal(id);
+        }
         let r = self.clients[i].rect();
         let (ax, ay, aw, ah) = self.work_area_of(m);
         let vp = self.target_viewport_of(m);
@@ -1421,17 +1720,27 @@ impl Uwc {
         }
     }
 
-    fn warp_cursor_into(&mut self, id: u32) {
-        let Some(i) = self.client_index(id) else { return };
-        let r = self.clients[i].rect();
-        let vp = self.viewport();
-        let (x, y) = vp.canvas_to_screen((r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0));
-        self.cursor = (x, y).into();
+    /// Put the pointer in the middle of a window, where that will be once the view has come to rest.
+    pub fn warp_cursor_into(&mut self, id: u32) {
+        let Some(c) = self.client_index(id).map(|i| &self.clients[i]) else { return };
+        let m = self.mon_of(c);
+        let half = (c.size().w as f64 / 2.0, c.size().h as f64 / 2.0);
+        let at: Point<f64, Logical> = match c.pin {
+            _ if c.fullscreen => half.into(),
+            Some(p) => (p.x + half.0 * c.scale, p.y + half.1 * c.scale).into(),
+            None => {
+                let to = (c.canvas.x + half.0 * c.scale, c.canvas.y + half.1 * c.scale);
+                self.target_viewport_of(m).canvas_to_screen(to).into()
+            }
+        };
+        self.cursor = crate::monitors::confine(&self.monitor_rects(), Some(m), at + self.origin_of(m));
+        self.cur = self.mon_at(self.cursor);
         self.refresh_pointer();
+        self.damage();
     }
 
     pub fn focus_visible_cycle(&mut self, forward: bool) {
-        let ids: Vec<u32> = self.clients.iter().filter(|c| self.visible(c)).map(|c| c.id).collect();
+        let ids: Vec<u32> = self.clients.iter().filter(|c| self.visible(c) && !c.widget).map(|c| c.id).collect();
         if ids.is_empty() {
             return;
         }
@@ -1450,24 +1759,12 @@ impl Uwc {
         let Some(cur) = self.focus.and_then(|id| self.client_index(id)) else {
             return self.focus_visible_cycle(true);
         };
-        let r = self.clients[cur].rect();
-        let from = (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
-        let d = dir.vec();
-        let best = self
-            .clients
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| *i != cur && self.visible(c) && !c.fullscreen)
-            .filter_map(|(_, c)| {
-                let r = c.rect();
-                let to = (r.loc.x + r.size.w / 2.0 - from.0, r.loc.y + r.size.h / 2.0 - from.1);
-                let along = to.0 * d.0 + to.1 * d.1;
-                let across = (to.0 * d.1 - to.1 * d.0).abs();
-                // Within 45 degrees of the wanted direction; nearer and straighter wins.
-                (along > 0.0 && across <= along).then_some((c.id, along + 2.0 * across))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((id, _)) = best {
+        if let Some(id) = self.monocle_step(self.clients[cur].id, dir) {
+            return self.focus_and_reveal(id);
+        }
+        let others =
+            self.clients.iter().enumerate().filter(|(i, c)| *i != cur && self.visible(c) && !c.widget && !c.fullscreen);
+        if let Some(id) = neighbour(self.clients[cur].rect(), dir, others.map(|(_, c)| (c.id, c.rect()))) {
             self.focus_and_reveal(id);
         }
     }
@@ -1510,19 +1807,42 @@ impl Uwc {
             }
             self.damage();
         }
+        let next = self.focus_after(i);
         let gone = self.clients.remove(i);
-        self.export_on_close(gone.id);
-        if self.focus == Some(gone.id) {
+        self.is_gone(gone.id, next);
+    }
+
+    /// The window for the keyboard once `i` is not there any more: the terminal it took the place of, else its
+    /// neighbour in a row, else the topmost one.
+    pub fn focus_after(&mut self, i: usize) -> Option<u32> {
+        let id = self.clients[i].id;
+        let near = self.swallowed_back(i).or_else(|| self.row_neighbour(id));
+        near.or_else(|| self.topmost(Some(id)))
+    }
+
+    /// Window `id` closed, or hid itself.
+    pub fn is_gone(&mut self, id: u32, next: Option<u32>) {
+        self.export_on_close(id);
+        self.switch_forget(id);
+        let focused = self.focus == Some(id);
+        if focused {
             self.focus = None;
-            let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
-            self.focus_client(top);
+            self.focus_client(next);
         }
-        if let Some(Drag::Move { id, .. } | Drag::Resize { id, .. }) = self.drag {
-            if id == gone.id {
+        if let Some(Drag::Move { id: d, .. } | Drag::Resize { id: d, .. } | Drag::TileResize { id: d, .. }) = self.drag
+        {
+            if d == id {
                 self.drag = None;
+                // Whoever got the press gets the release: the program, or nobody.
+                self.consumed_press = !std::mem::take(&mut self.drag_from_client);
             }
         }
+        self.carry_forget(id);
         self.retile_all();
+        // The rest of a row closed up; the view should not be left past its end.
+        if let Some(next) = next.filter(|&n| focused && self.row_of(n).is_some()) {
+            self.reveal(next);
+        }
         self.refresh_pointer();
         self.damage();
     }
@@ -1535,6 +1855,7 @@ impl Uwc {
                 self.clients[i].pin = Some(s.into());
             }
             self.clients[i].canvas = (x, y).into();
+            self.clients[i].anchor = None;
             self.refresh_pointer();
             self.damage();
         }
@@ -1579,13 +1900,6 @@ impl Uwc {
         }
     }
 
-    /// An X11 window's top-left corner in the global input space (its pinned screen spot).
-    pub fn x11_screen_pos(&self, c: &Client) -> Point<i32, Logical> {
-        let p = c.pin.unwrap_or_else(|| self.monitors.first().map(|m| m.origin).unwrap_or((0.0, 0.0).into()));
-        let o = self.origin_of(c.pin_mon);
-        Point::<f64, Logical>::from((p.x + o.x, p.y + o.y)).to_i32_round()
-    }
-
     /// Re-send the pointer position so focus follows what is under it after the scene moved.
     pub fn refresh_pointer(&mut self) {
         let t = self.start_time.elapsed().as_millis() as u32;
@@ -1601,9 +1915,12 @@ impl Uwc {
         self.gesture = None;
         self.fling = None;
         self.in_drag_motion = false;
+        self.capturing = false;
+        self.carry_reset();
         self.consumed_press = false;
         self.drag_from_client = false;
         self.hints_cancel();
+        self.keys_reset();
         self.touch_cancel();
         self.press = None;
         self.pen_away(self.start_time.elapsed().as_millis() as u32);
@@ -1656,7 +1973,7 @@ impl Uwc {
         // Keyboard focus follows the tag: keep it if still visible, else take the top window.
         let keep = self.focus.and_then(|id| self.client_index(id)).is_some_and(|i| self.visible(&self.clients[i]));
         if !keep {
-            let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
+            let top = self.topmost(None);
             self.focus_client(top);
         }
         self.refresh_pointer();
@@ -1668,15 +1985,8 @@ impl Uwc {
     }
 
     pub fn send_to_tag(&mut self, tag: usize) {
-        if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
-            self.clients[i].tags = 1 << tag;
-            let keep = self.visible(&self.clients[i]);
-            if !keep {
-                let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
-                self.focus_client(top);
-            }
-            self.retile_all();
-            self.damage();
+        if let Some(id) = self.focus {
+            self.send_window(id, tag);
         }
     }
 
@@ -1689,11 +1999,13 @@ impl Uwc {
         if self.clients[i].fullscreen || self.clients[i].pin.is_some() == on {
             return;
         }
+        self.forget_maximized(id);
         let ts = self.tagset();
         let cur = self.cur;
         let vp = self.viewport();
         let pin_vp = self.viewport_of(self.clients[i].pin_mon);
         let c = &mut self.clients[i];
+        c.anchor = None;
         if on {
             // Pinned to the monitor it is on when pinned; the spot is that monitor's screen px.
             c.pin_mon = cur;
@@ -1723,20 +2035,32 @@ impl Uwc {
             self.minimize_stamp += 1;
             self.clients[i].minimized = self.minimize_stamp;
             if self.focus == Some(id) {
-                let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
+                let top = self.topmost(None);
                 self.focus_client(top);
             }
             self.retile_all();
             self.refresh_pointer();
             self.damage();
         } else {
-            self.clients[i].minimized = 0;
+            (self.clients[i].minimized, self.clients[i].swallowed_by) = (0, None);
             if self.clients[i].pin.is_none() {
                 self.clients[i].tags = self.tagset();
             }
             self.retile_all();
             self.focus_and_reveal(id);
             self.damage();
+        }
+    }
+
+    /// View the next tag (`by` 1) or the one before (-1), round the end; `used`: only the ones with windows.
+    pub fn cycle_tag(&mut self, by: i32, used: bool) {
+        let now = lowest_tag(self.tagset()) as i32;
+        let n = TAGCOUNT as i32;
+        let windows =
+            |t: i32| self.clients.iter().any(|c| c.mapped && !c.widget && c.pin.is_none() && c.tags & (1 << t) != 0);
+        let next = (1..n).map(|k| (now + by * k).rem_euclid(n)).find(|&t| !used || windows(t));
+        if let Some(t) = next {
+            self.set_tagset(1 << t);
         }
     }
 
@@ -1769,6 +2093,18 @@ impl Uwc {
     /// Make a window cover the monitor (unscaled, undecorated, above bars), or put it back at its
     /// earlier size. The canvas position is kept throughout.
     pub fn set_fullscreen(&mut self, id: u32, on: bool) {
+        let Some(i) = self.client_index(id) else { return };
+        if self.clients[i].windowed {
+            if !on {
+                return self.set_windowed_fullscreen(id, false);
+            }
+            self.clients[i].windowed = false;
+        }
+        self.cover_monitor(id, on, on);
+    }
+
+    /// Over the whole monitor or not; the program is told that it is fullscreen if `told`.
+    pub fn cover_monitor(&mut self, id: u32, on: bool, told: bool) {
         use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
         let Some(i) = self.client_index(id) else { return };
         let fs_mon = self.mon_of(&self.clients[i]);
@@ -1786,10 +2122,10 @@ impl Uwc {
             let prev = c.prev_size;
             let at = self.x11_screen_pos(&self.clients[i]);
             // An X11 window is told its state, and its X geometry: the monitor, or its old size.
-            let _ = s.set_fullscreen(on);
+            let _ = s.set_fullscreen(told);
             let size = if on { screen } else { prev.unwrap_or(screen) };
             let _ = s.configure(Rectangle::new(at, size));
-            if on {
+            if on && self.visible(&self.clients[i]) {
                 self.focus_client(Some(id));
             }
             self.retile_all();
@@ -1818,21 +2154,19 @@ impl Uwc {
             m.output.client_outputs(&client).next()
         });
         t.with_pending_state(|s| {
-            if on {
+            if told {
                 s.states.set(State::Fullscreen);
-                s.size = Some(screen);
-                s.fullscreen_output = output;
             } else {
                 s.states.unset(State::Fullscreen);
-                s.size = prev;
-                s.fullscreen_output = None;
             }
+            s.size = if on { Some(screen) } else { prev };
+            s.fullscreen_output = output.filter(|_| on);
         });
         // Before the first configure the state simply goes out with it.
         if t.is_initial_configure_sent() {
             t.send_pending_configure();
         }
-        if on {
+        if on && self.visible(&self.clients[i]) {
             self.focus_client(Some(id));
         }
         self.retile_all();
@@ -1854,15 +2188,13 @@ impl Uwc {
         let tagset = self.tagset;
         let Some(m) = self.monitors.get_mut(cur) else { return };
         if let Some(prev) = m.overview.take() {
-            *m.viewport_mut(tagset) = prev;
+            self.with_viewport_eased(|v, _| *v = prev);
         } else if let Some(first) = rects.first() {
             let all = rects.iter().fold(*first, |a, r| a.merge(*r));
-            let before = m.viewport(tagset);
-            m.viewport_mut(tagset).fit((all.loc.x, all.loc.y, all.size.w, all.size.h), screen, 60.0);
-            m.overview = Some(before);
+            let before = m.target_viewport(tagset);
+            self.with_viewport_eased(|v, _| v.fit((all.loc.x, all.loc.y, all.size.w, all.size.h), screen, 60.0));
+            self.monitors[cur].overview = Some(before);
         }
-        self.refresh_pointer();
-        self.damage();
     }
 
     // ---- actions ------------------------------------------------------------------------
@@ -1876,6 +2208,7 @@ impl Uwc {
                     self.close_client(id)
                 }
             }
+            Action::None => {}
             Action::Quit => self.loop_signal.stop(),
             Action::ViewTag(t) => self.set_tagset(1 << t),
             Action::ToggleViewTag(t) => {
@@ -1888,15 +2221,32 @@ impl Uwc {
                 let p = self.prev_tagset;
                 self.set_tagset(p);
             }
+            Action::CycleTag { by, used } => self.cycle_tag(*by, *used),
+            Action::PowerOffMonitors => {
+                for m in 0..self.monitors.len() {
+                    self.set_powered(m, false);
+                }
+            }
+            Action::ViewHistory { back } => {
+                self.view_history(*back);
+            }
             Action::FocusNext => self.focus_visible_cycle(true),
+            Action::SwitchWindows(by) => self.switch_windows(*by, None),
             Action::FocusPrevious => self.focus_visible_cycle(false),
             Action::FocusDirection(d) => self.focus_direction(*d),
+            Action::MoveGroup(d) => {
+                let (v, s) = (d.vec(), self.config.move_step);
+                self.move_group(v.0 * s, v.1 * s);
+            }
             Action::MoveWindow(d) => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let v = d.vec();
                     let s = self.config.move_step;
                     let c = self.clients[i].canvas;
                     let id = self.clients[i].id;
+                    if self.tile_step(id, *d) {
+                        return;
+                    }
                     self.release_from_tiling(id);
                     self.move_client_eased(id, c.x + v.0 * s, c.y + v.1 * s);
                 }
@@ -1907,6 +2257,9 @@ impl Uwc {
                     let s = self.config.move_step;
                     let sz = self.clients[i].size();
                     let id = self.clients[i].id;
+                    if self.tile_widen(id, v.0 * s) {
+                        return;
+                    }
                     self.release_from_tiling(id);
                     self.resize_client(id, sz.w + (v.0 * s) as i32, sz.h + (v.1 * s) as i32);
                 }
@@ -1936,12 +2289,18 @@ impl Uwc {
             }
             Action::ToggleOverview => self.toggle_overview(),
             Action::ToggleShortcutsInhibit => self.toggle_shortcuts_inhibit(),
+            Action::ShowBinds => {
+                self.notices.binds_shown = !self.notices.binds_shown;
+                self.damage();
+            }
             Action::JumpHints => self.hints_toggle(),
+            Action::ToggleApp { app_id, command } => self.toggle_app(app_id, command),
             Action::NextLayout => self.set_layout(None),
             Action::Tile(l) => self.tile_set(Some(*l)),
             Action::TileOnce(l) => self.tile_once(*l),
             Action::TileOff => self.tile_set(None),
-            Action::TileCycle => self.tile_cycle(),
+            Action::TileCycle(these) => self.tile_cycle(these),
+            Action::TilePromote => self.tile_promote(),
             Action::TileRatio(d) => self.tile_ratio(*d),
             Action::TileMasters(d) => self.tile_masters(*d),
             Action::ToggleFloat => {
@@ -1950,17 +2309,39 @@ impl Uwc {
                     self.set_floating(id, on);
                 }
             }
-            Action::Hint(k) => self.hint_key(k.clone()),
+            Action::EnterMode(m) => {
+                let on = self.keys.mode.as_ref() != Some(m);
+                self.set_key_mode(on.then(|| m.clone()));
+            }
+            Action::LeaveMode => self.set_key_mode(None),
             Action::ToggleFullscreen => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let (id, on) = (self.clients[i].id, !self.clients[i].fullscreen);
                     self.set_fullscreen(id, on);
                 }
             }
+            Action::ToggleWindowedFullscreen => {
+                if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
+                    let (id, on) = (self.clients[i].id, !self.clients[i].windowed);
+                    self.set_windowed_fullscreen(id, on);
+                }
+            }
+            Action::ToggleMaximize => {
+                if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
+                    let (id, on) = (self.clients[i].id, self.clients[i].maximized.is_none());
+                    self.set_maximized(id, on);
+                }
+            }
             Action::TogglePin => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let (id, on) = (self.clients[i].id, self.clients[i].pin.is_none());
                     self.set_pinned(id, on);
+                }
+            }
+            Action::ToggleAbove => {
+                if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
+                    let (id, on) = (self.clients[i].id, !self.clients[i].above);
+                    self.set_above(id, on);
                 }
             }
             Action::MinimizeWindow => {
@@ -1984,7 +2365,7 @@ impl Uwc {
                 self.bookmark_goto(*n);
             }
             // Mouse-only actions are handled where the button press is.
-            Action::DragMove | Action::DragResize | Action::DragPan => {}
+            Action::DragMove | Action::DragMoveGroup | Action::DragResize | Action::DragPan => {}
             Action::SwitchVt(vt) => self.backend.switch_vt(*vt),
         }
     }
@@ -2006,14 +2387,24 @@ impl Uwc {
             focused: self.focus == Some(c.id),
             pinned: c.pin.is_some(),
             fullscreen: c.fullscreen,
+            maximized: c.maximized.is_some(),
+            above: c.above,
+            widget: c.widget,
             urgent: c.urgent,
         }
     }
 
     /// Keyboard layout and repeat from the config (all backends); pointer settings are libinput's (udev).
-    pub fn apply_input_config(&mut self) {
+    /// `before` is the keyboard section as it was, if this is not the start.
+    pub fn apply_input_config(&mut self, before: Option<crate::config::Keyboard>) {
         let k = self.config.keyboard.clone();
+        if before.as_ref() == Some(&k) {
+            // A new keymap lets go of what is held and goes back to the first layout: not for nothing.
+            return;
+        }
         let kb = self.keyboard();
+        use smithay::input::keyboard::ModifiersState;
+        let was = kb.modifier_state();
         let xkb = XkbConfig {
             rules: &k.rules,
             model: &k.model,
@@ -2025,27 +2416,24 @@ impl Uwc {
         if let Err(e) = kb.set_xkb_config(self, xkb) {
             tracing::warn!("keymap: {e:?}");
         }
+        let numlock = k.numlock && !before.is_some_and(|b| b.numlock);
+        let locks =
+            ModifiersState { caps_lock: was.caps_lock, num_lock: was.num_lock || numlock, ..Default::default() };
+        if locks != ModifiersState::default() {
+            kb.set_modifier_state(locks);
+            // The app with the keyboard hears of it by getting the keyboard anew.
+            kb.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
+            self.update_keyboard_focus();
+        }
         kb.change_repeat_info(k.repeat_rate, k.repeat_delay);
         self.window_layouts.clear();
         self.refresh_layout();
     }
 
     pub fn spawn(&self, cmd: &str, args: &[String]) {
-        let mut c = Command::new(cmd);
-        c.args(args)
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env("UWC_SOCKET", &self.ipc.path)
-            .env("XDG_CURRENT_DESKTOP", "uwc")
-            .stdin(Stdio::null());
-        match c.spawn() {
-            // Reap it so it doesn't linger as a zombie.
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            Err(e) => tracing::warn!("spawn {cmd}: {e}"),
-        }
+        let mut c = self.command(cmd);
+        c.args(args);
+        crate::hooks::run_apart(c, &format!("spawn {cmd}"));
     }
 
     // ---- config -------------------------------------------------------------------------
@@ -2053,12 +2441,15 @@ impl Uwc {
     pub fn reload_config(&mut self) -> Result<(), String> {
         match Config::load(self.config_path.as_deref()) {
             Ok(c) => {
-                self.config = c;
+                let before = std::mem::replace(&mut self.config, c);
+                // A mode that is gone could not be left with the keys it had.
+                self.keys_reset();
                 self.ipc_rules.clear();
                 // Shader files may have changed (saving one is what reloaded the config).
                 self.user_shaders.clear();
                 self.shader_errors.clear();
-                self.apply_input_config();
+                self.pictures_refresh();
+                self.apply_input_config(Some(before.keyboard.clone()));
                 self.cursor_theme.configure(&self.config.cursor_theme, self.config.cursor_size);
                 self.backend.config_changed(&self.config);
                 self.udev_scan_connectors();
@@ -2067,6 +2458,7 @@ impl Uwc {
                 self.config_error = None;
                 self.config_rev += 1;
                 self.deco_commit.increment();
+                self.tile_begin_again(&before.tag_looks);
                 self.retile_all();
                 self.damage();
                 Ok(())
@@ -2075,7 +2467,7 @@ impl Uwc {
                 let msg = format!("{e:#}");
                 tracing::warn!("config rejected: {msg}");
                 self.config_error = Some(msg.clone());
-                self.ipc.dirty = true;
+                self.damage();
                 Err(msg)
             }
         }
@@ -2089,6 +2481,7 @@ impl Uwc {
 /// goes on to `serve` (main.rs), which counts it and drops the half-done state.
 fn dispatch_surviving_panics(display: &mut Display<Uwc>, state: &mut Uwc) {
     use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    state.touched = true;
     let Err(first) = catch_unwind(AssertUnwindSafe(|| display.dispatch_clients(state).unwrap())) else {
         return;
     };
@@ -2139,13 +2532,15 @@ mod tests {
             scale: 1.0,
             fullscreen: false,
             fs_mon: 0,
+            plane: Plane::Pass(Pass::Canvas),
             deco: Default::default(),
             focused: false,
             alpha: 1.0,
             scale_fx,
+            shrink_to: 1.0,
             fade_ms: 160.0,
             deco_ids: std::array::from_fn(|_| Id::new()),
-            key: 0,
+            blur: None,
         }
     }
 

@@ -22,10 +22,19 @@ install:
 	install -m 644 uwc-portals.conf $(DESTDIR)$(DATADIR)/xdg-desktop-portal/uwc-portals.conf
 	install -m 644 config.def.kdl $(DESTDIR)$(DATADIR)/uwc/config.def.kdl
 	cp -r shaders themes $(DESTDIR)$(DATADIR)/uwc/
+	mkdir -p $(DESTDIR)$(DATADIR)/bash-completion/completions $(DESTDIR)$(DATADIR)/zsh/site-functions \
+		$(DESTDIR)$(DATADIR)/fish/vendor_completions.d
+	target/release/uwc completions bash > $(DESTDIR)$(DATADIR)/bash-completion/completions/uwc
+	target/release/uwc completions zsh > $(DESTDIR)$(DATADIR)/zsh/site-functions/_uwc
+	target/release/uwc completions fish > $(DESTDIR)$(DATADIR)/fish/vendor_completions.d/uwc.fish
+	chmod 644 $(DESTDIR)$(DATADIR)/bash-completion/completions/uwc $(DESTDIR)$(DATADIR)/zsh/site-functions/_uwc \
+		$(DESTDIR)$(DATADIR)/fish/vendor_completions.d/uwc.fish
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/uwc $(DESTDIR)$(PREFIX)/bin/uwc-session \
-		$(DESTDIR)$(DATADIR)/wayland-sessions/uwc.desktop $(DESTDIR)$(DATADIR)/xdg-desktop-portal/uwc-portals.conf
+		$(DESTDIR)$(DATADIR)/wayland-sessions/uwc.desktop $(DESTDIR)$(DATADIR)/xdg-desktop-portal/uwc-portals.conf \
+		$(DESTDIR)$(DATADIR)/bash-completion/completions/uwc $(DESTDIR)$(DATADIR)/zsh/site-functions/_uwc \
+		$(DESTDIR)$(DATADIR)/fish/vendor_completions.d/uwc.fish
 	rm -rf $(DESTDIR)$(DATADIR)/uwc
 
 .PHONY: all check install uninstall

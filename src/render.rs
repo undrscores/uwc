@@ -13,9 +13,10 @@ use smithay::{
             solid::SolidColorRenderElement,
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
             utils::RescaleRenderElement,
-            AsRenderElements, Kind,
+            AsRenderElements, Id, Kind,
         },
         gles::GlesRenderer,
+        utils::CommitCounter,
     },
     utils::{Physical, Point, Rectangle, Scale, Size},
 };
@@ -27,7 +28,7 @@ use smithay::backend::renderer::gles::GlesPixelProgram;
 use crate::{
     deco::{compile_user, spin_degrees, uses_time, Paint, RoundedElement, ShaderElement, Shaders, UserShader, GL_LOG},
     rules::Deco,
-    state::{Client, Uwc},
+    state::{Client, Pass, Plane, Uwc},
 };
 
 render_elements! {
@@ -36,6 +37,7 @@ render_elements! {
     Rounded=RoundedElement,
     Blur=crate::blur::BlurElement,
     Shader=ShaderElement,
+    Picture=crate::picture::PictureElement,
     Solid=SolidColorRenderElement,
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     Layer=WaylandSurfaceRenderElement<GlesRenderer>,
@@ -48,7 +50,8 @@ impl crate::state::Client {
     pub fn geo_loc(&self) -> Point<i32, smithay::utils::Logical> {
         match &self.shell {
             crate::state::Shell::Wayland(w) => w.geometry().loc,
-            crate::state::Shell::X11(s) => s.geometry().loc,
+            // The surface is the window; `X11Surface::geometry` says where on the X screen it is.
+            crate::state::Shell::X11(_) => (0, 0).into(),
         }
     }
 
@@ -64,20 +67,20 @@ impl crate::state::Client {
             crate::state::Shell::Wayland(w) => {
                 AsRenderElements::<GlesRenderer>::render_elements(w, renderer, origin, Scale::from(scale), alpha)
             }
-            crate::state::Shell::X11(s) => s
-                .wl_surface()
-                .map(|surf| {
-                    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                        renderer,
-                        &surf,
-                        origin,
-                        Scale::from(scale),
-                        alpha,
-                        Kind::Unspecified,
-                    )
-                })
-                .unwrap_or_default(),
+            crate::state::Shell::X11(_) => self.render_window(renderer, origin, scale, alpha),
         }
+    }
+
+    /// The same without its menus, for who draws those above it themselves.
+    pub fn render_window(
+        &self,
+        renderer: &mut GlesRenderer,
+        origin: Point<i32, Physical>,
+        scale: f64,
+        alpha: f32,
+    ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+        let Some(surface) = self.surface() else { return Vec::new() };
+        render_elements_from_surface_tree(renderer, &surface, origin, Scale::from(scale), alpha, Kind::Unspecified)
     }
 }
 
@@ -118,13 +121,76 @@ fn lerp_look(from: &Look, to: &Look, t: f64) -> Look {
     }
 }
 
+/// A box on the output with decoration around it: a window, the last picture of a closed one, a bar.
+pub struct Framed<'a> {
+    o: &'a Deco,
+    look: &'a Look,
+    /// For the dimming, the backdrop, the border and the shadow.
+    ids: &'a [Id; 4],
+    pub focused: bool,
+    /// How far it has faded in or out (1 = all there).
+    pub fade: f64,
+    /// Physical px per px of the options; all the rest is physical px.
+    k: f64,
+    content: Rectangle<f64, Physical>,
+    /// With the border.
+    outer: Rectangle<f64, Physical>,
+    border: f64,
+    radius: f64,
+    /// The corners of the content follow the inner edge of the border.
+    pub inner_radius: f64,
+}
+
+impl<'a> Framed<'a> {
+    pub fn new(o: &'a Deco, look: &'a Look, ids: &'a [Id; 4], content: Rectangle<f64, Physical>, k: f64) -> Framed<'a> {
+        let border = o.border_width as f64 * k;
+        let outer = Rectangle::new(
+            (content.loc.x - border, content.loc.y - border).into(),
+            Size::from((content.size.w + 2.0 * border, content.size.h + 2.0 * border)),
+        );
+        let radius = o.corner_radius * k;
+        let inner_radius = (radius - border).max(0.0);
+        Framed { o, look, ids, focused: false, fade: 1.0, k, content, outer, border, radius, inner_radius }
+    }
+
+    /// Not all there yet.
+    pub fn faded(self, fade: f64) -> Framed<'a> {
+        Framed { fade, ..self }
+    }
+
+    /// Without its border and corners, if `on`.
+    fn undecorated(self, on: bool) -> Framed<'a> {
+        if !on {
+            return self;
+        }
+        Framed { outer: self.content, border: 0.0, radius: 0.0, inner_radius: 0.0, ..self }
+    }
+}
+
 /// How one window looks right now, resolved from the options and its focus.
-struct Look {
+pub struct Look {
     border: Paint,
-    alpha: f32,
+    pub alpha: f32,
     dim: f64,
     shadow_size: f64,
     shadow_color: [f32; 4],
+}
+
+/// What a capture shows for a window with `hide-from-capture`.
+pub fn black_box(
+    shaders: Option<&Shaders>,
+    id: &Id,
+    commit: CommitCounter,
+    at: Rectangle<f64, Physical>,
+    radius: f64,
+) -> UwcElement {
+    let black = [0.0, 0.0, 0.0, 1.0];
+    match shaders {
+        Some(s) => {
+            ShaderElement::rounded_box(s, id, commit, at.to_i32_round(), radius, 0.0, &Paint::Solid(black)).into()
+        }
+        None => SolidColorRenderElement::new(id.clone(), at.to_i32_round(), commit, black, Kind::Unspecified).into(),
+    }
 }
 
 impl Uwc {
@@ -199,15 +265,42 @@ impl Uwc {
         } else {
             Vec::new()
         };
+        if with_cursor {
+            out.extend(self.dnd_icon_elements(renderer, m, scale));
+        }
+        out.extend(self.ime_popup_elements(renderer, m, scale));
+        // Override-redirect X11 windows (menus, tooltips) sit on top of everything, under the input method's popup.
+        for w in self.or_windows.iter().rev() {
+            let (Some(pl), Some(surface)) = (self.or_place(m, w), w.surface.wl_surface()) else { continue };
+            let at = Point::<f64, Physical>::from((pl.origin.x * scale, pl.origin.y * scale)).to_i32_round();
+            let els = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                &surface,
+                at,
+                Scale::from(scale),
+                1.0,
+                Kind::Unspecified,
+            );
+            out.extend(els.into_iter().map(|e| RescaleRenderElement::from_element(e, at, pl.zoom).into()));
+        }
+        out.extend(self.switcher_elements(renderer, shaders.as_ref(), m, scale));
+        out.extend(self.notice_elements(renderer, m, scale));
         out.extend(self.hint_elements(renderer, m, scale));
         out.extend(self.guide_elements(m, scale));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Overlay]));
-        // Fullscreen windows cover the top layer (bars), over the fullscreen-bg color.
-        let mut fullscreen = self.render_elements(renderer, shaders.as_ref(), &user, scale, m, true);
-        fullscreen.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, true));
+        out.extend(self.mark_elements(m, scale));
+        // A fullscreen window covers the top layer (bars), over the fullscreen-bg color, unless a window is over it.
+        if !self.covered(m) {
+            out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Top]));
+        }
+        out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Over));
+        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Plane::Pass(Pass::Over)));
+        let mut fullscreen = self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Fullscreen);
+        let ghosts = self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Plane::Pass(Pass::Fullscreen));
+        fullscreen.extend(ghosts);
         if !fullscreen.is_empty() {
             out.extend(fullscreen);
-            let (w, h) = self.screen_size();
+            let (w, h) = self.screen_size_of(m);
             let geo = Rectangle::from_size(Size::from(((w * scale).round() as i32, (h * scale).round() as i32)));
             out.push(UwcElement::from(SolidColorRenderElement::new(
                 self.fullscreen_bg_id.clone(),
@@ -217,12 +310,14 @@ impl Uwc {
                 Kind::Unspecified,
             )));
         }
-        out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Top]));
-        out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, false));
-        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, false));
+        if self.covered(m) {
+            out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Top]));
+        }
+        out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Canvas));
+        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Plane::Pass(Pass::Canvas)));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Bottom, Layer::Background]));
         if let Some((program, _)) = background {
-            let (w, h) = self.screen_size();
+            let (w, h) = self.screen_size_of(m);
             let vp = self.viewport_of(m);
             out.push(UwcElement::from(ShaderElement::user_background(
                 &program,
@@ -234,24 +329,7 @@ impl Uwc {
                 vp.zoom * scale,
             )));
         }
-        // Override-redirect X11 windows (menus, tooltips) sit on top of everything.
-        for w in self.or_windows.iter().rev() {
-            let Some(r) = self.or_geometry(w) else { continue };
-            let at = (r.loc.x - self.origin_of(m).x, r.loc.y - self.origin_of(m).y);
-            out.extend(
-                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    &w.wl_surface().expect("or window with a surface"),
-                    Point::<f64, Physical>::from((at.0 * scale, at.1 * scale)).to_i32_round(),
-                    Scale::from(scale),
-                    1.0,
-                    Kind::Unspecified,
-                )
-                .into_iter()
-                .map(UwcElement::Layer),
-            );
-        }
-        out.extend(self.ime_popup_elements(renderer, m, scale));
+        out.extend(self.picture_elements(renderer, shaders.as_ref(), m, scale));
         // Blurred backdrops need the whole scene, so they are made last (blur.rs).
         let clear = self.tag_look().0;
         self.fill_blurs(renderer, &mut out, scale, clear);
@@ -289,6 +367,8 @@ impl Uwc {
             Err(msg) => {
                 tracing::warn!("shader {file}: {msg}");
                 self.shader_errors.insert(file.to_string(), msg);
+                // The next frame shows it (notice.rs).
+                self.animating = true;
                 None
             }
         };
@@ -307,23 +387,28 @@ impl Uwc {
     }
 
     fn look(&self, c: &Client, o: &Deco) -> Look {
-        self.look_of(self.focus == Some(c.id), c.fx.alpha, c.fx.focus_fade, o)
+        self.look_of(self.focus == Some(c.id), c.urgent, c.fx.alpha, c.fx.focus_fade, o)
     }
 
     /// A window's look for a given focus and fade (the same for a ghost, with its own fade),
     /// crossfading from the other focus state over `focus_fade` (0..1, `focus-ms`).
-    fn look_of(&self, focused: bool, fade: f64, focus_fade: f64, o: &Deco) -> Look {
-        let look = self.look_plain(focused, fade, o);
+    pub fn look_of(&self, focused: bool, urgent: bool, fade: f64, focus_fade: f64, o: &Deco) -> Look {
+        let look = self.look_plain(focused, urgent, fade, o);
         if focus_fade >= 1.0 {
             return look;
         }
-        lerp_look(&self.look_plain(!focused, fade, o), &look, focus_fade)
+        lerp_look(&self.look_plain(!focused, urgent, fade, o), &look, focus_fade)
     }
 
     /// A window's look for a given focus and fade, without any focus crossfade.
-    fn look_plain(&self, focused: bool, fade: f64, o: &Deco) -> Look {
+    fn look_plain(&self, focused: bool, urgent: bool, fade: f64, o: &Deco) -> Look {
         let spin = spin_degrees(o.border_spin_ms, self.start_time.elapsed().as_secs_f64() * 1000.0);
         let border = match (focused, &o.focus_gradient, &o.border_gradient) {
+            // It wants attention (focusing it is the answer to that).
+            (false, ..) if urgent => match &o.urgent_gradient {
+                Some(g) => Paint::Gradient(g.clone(), spin),
+                None => Paint::Solid(o.urgent_color),
+            },
             (true, Some(g), _) => Paint::Gradient(g.clone(), spin),
             (true, None, _) => Paint::Solid(o.focus_color),
             (false, _, Some(g)) => Paint::Gradient(g.clone(), spin),
@@ -358,8 +443,7 @@ impl Uwc {
         }
     }
 
-    /// The windows visible on monitor `m` that are fullscreen (or the ones that are not), with their
-    /// popups and decoration, topmost first.
+    /// The windows of one pass on monitor `m`, with their popups and decoration, topmost first.
     pub fn render_elements(
         &self,
         renderer: &mut GlesRenderer,
@@ -367,12 +451,12 @@ impl Uwc {
         user: &HashMap<String, GlesPixelProgram>,
         scale: f64,
         m: usize,
-        fullscreen: bool,
+        pass: Pass,
     ) -> Vec<UwcElement> {
         let mut out: Vec<UwcElement> = Vec::new();
         let commit = self.deco_commit;
 
-        for c in self.clients.iter().rev().filter(|c| self.visible_on(m, c) && c.fullscreen == fullscreen) {
+        for c in self.in_pass(m, pass) {
             // The options with this window's rules applied.
             let deco = self.deco_for(c);
             let o = &deco;
@@ -383,7 +467,7 @@ impl Uwc {
             let k = z * scale;
             let g = c.geo_loc();
             let size = c.size();
-            // The content box (the window geometry) and the outer (border) box, physical px.
+            // The content box (the window geometry), physical px.
             let content = Rectangle::new(
                 Point::<f64, Physical>::from((pl.origin.x * scale, pl.origin.y * scale)),
                 Size::from((size.w as f64 * k, size.h as f64 * k)),
@@ -394,33 +478,20 @@ impl Uwc {
                     .to_i32_round();
             // Fullscreen windows get no decoration.
             let decorated = !c.fullscreen;
-            let bw = if decorated { o.border_width as f64 * k } else { 0.0 };
-            let outer = Rectangle::new(
-                (content.loc.x - bw, content.loc.y - bw).into(),
-                Size::from((content.size.w + 2.0 * bw, content.size.h + 2.0 * bw)),
-            );
-            let radius = if decorated { o.corner_radius * k } else { 0.0 };
-            // Content corners follow the border's inner edge.
-            let inner_radius = (radius - bw).max(0.0);
-            let [dim_id, backdrop_id, border_id, shadow_id] = &c.deco_ids;
+            let f = Framed::new(o, &look, &c.deco_ids, content, k).undecorated(!decorated);
+            let f = Framed { fade: c.fx.alpha, focused: self.focus == Some(c.id), ..f };
+            let inner_radius = f.inner_radius;
+            let [dim_id, backdrop_id, ..] = &c.deco_ids;
 
-            // Popups sit above their toplevel; `Space` does the same placement.
-            let g = c.geo_loc();
-            if let Some(surface) = c.surface() {
-                for (popup, offset) in smithay::desktop::PopupManager::popups_for_surface(&surface) {
-                    let rel: Point<i32, smithay::utils::Logical> = g + offset - popup.geometry().loc;
-                    let at = origin + rel.to_f64().to_physical(scale).to_i32_round();
-                    let els = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                        renderer,
-                        popup.wl_surface(),
-                        at,
-                        Scale::from(scale),
-                        look.alpha,
-                        Kind::Unspecified,
-                    );
-                    out.extend(
-                        els.into_iter().map(|e| UwcElement::from(RescaleRenderElement::from_element(e, origin, z))),
-                    );
+            // Nobody who looks at a capture gets to see it, or its menus.
+            let secret = self.capturing && o.hide_from_capture;
+            // Popups sit above their toplevel.
+            if let Some(surface) = c.surface().filter(|_| !secret) {
+                let o =
+                    crate::menus::Owner { at: origin, scale, zoom: z, inset: g, alpha: look.alpha, fade: c.fx.alpha };
+                out.extend(self.menu_elements(renderer, shaders, &surface, o, &deco));
+                if pl.on_canvas {
+                    out.extend(self.title_element(renderer, c, m, content, scale));
                 }
             }
 
@@ -436,10 +507,14 @@ impl Uwc {
                 )));
             }
 
-            let els = c.render_content(renderer, origin, scale, look.alpha);
-            for e in els {
-                let e = RescaleRenderElement::from_element(e, origin, z);
-                out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
+            if secret {
+                out.push(black_box(shaders, backdrop_id, commit, content, inner_radius));
+            } else {
+                let els = c.render_window(renderer, origin, scale, look.alpha);
+                for e in els {
+                    let e = RescaleRenderElement::from_element(e, origin, z);
+                    out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
+                }
             }
 
             if !decorated {
@@ -449,70 +524,11 @@ impl Uwc {
                 out.extend(self.solid_border(m, c, o, &look, scale));
                 continue;
             };
-            if o.backdrop_color[3] > 0.0 && c.fx.alpha > 0.0 {
-                out.push(UwcElement::from(ShaderElement::rounded_box(
-                    s,
-                    backdrop_id,
-                    commit,
-                    content.to_i32_round(),
-                    inner_radius,
-                    0.0,
-                    &Paint::Solid({
-                        let mut b = o.backdrop_color;
-                        b[3] *= c.fx.alpha as f32;
-                        b
-                    }),
-                )));
-            }
-            if bw > 0.0 {
-                out.push(UwcElement::from(match user.get(&o.border_shader) {
-                    Some(program) => ShaderElement::user_box(
-                        program,
-                        border_id,
-                        commit,
-                        outer.to_i32_round(),
-                        radius,
-                        bw,
-                        &look.border,
-                        self.start_time.elapsed().as_secs_f64(),
-                        self.focus == Some(c.id),
-                    ),
-                    None => {
-                        ShaderElement::rounded_box(s, border_id, commit, outer.to_i32_round(), radius, bw, &look.border)
-                    }
-                }));
-            }
-            // The blurred backdrop sits under the content, border and backdrop colour, over the shadow;
-            // `fill_blurs` makes it once the whole scene is known.
-            if o.blur_radius > 0.0 && c.fx.alpha > 0.0 && s.blur.is_some() {
-                out.push(UwcElement::from(crate::blur::BlurElement::new(
-                    &self.blur,
-                    s,
-                    c.id,
-                    content.to_i32_round(),
-                    crate::blur::BlurParams::from_deco(o, o.blur_radius * k, inner_radius, c.fx.alpha as f32),
-                )));
-            }
-            if look.shadow_size > 0.0 && look.shadow_color[3] > 0.0 {
-                let spread = o.shadow_spread * k;
-                let caster = Rectangle::new(
-                    (outer.loc.x - spread + o.shadow_offset_x * k, outer.loc.y - spread + o.shadow_offset_y * k).into(),
-                    Size::from(((outer.size.w + 2.0 * spread).max(1.0), (outer.size.h + 2.0 * spread).max(1.0))),
-                );
-                let size = look.shadow_size * k;
-                out.push(UwcElement::from(ShaderElement::shadow(
-                    s,
-                    shadow_id,
-                    commit,
-                    caster,
-                    radius + spread.max(0.0),
-                    size / 3.0,
-                    size,
-                    look.shadow_color,
-                    outer,
-                    radius,
-                )));
-            }
+            let blur = self.window_blur(c, o).filter(|_| c.fx.alpha > 0.0 && s.blur.is_some()).map(|b| {
+                let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, c.fx.alpha as f32);
+                crate::blur::BlurElement::of_window(&self.blur, s, &b, content, k, p)
+            });
+            out.extend(self.behind(s, user, &f, blur, secret));
         }
         out
     }
@@ -526,15 +542,19 @@ impl Uwc {
         user: &HashMap<String, GlesPixelProgram>,
         scale: f64,
         m: usize,
-        fullscreen: bool,
+        plane: Plane,
     ) -> Vec<UwcElement> {
         let mut out: Vec<UwcElement> = Vec::new();
         let commit = self.deco_commit;
         let vp = self.viewport_of(m);
 
-        for g in self.ghosts.iter().filter(|g| g.fullscreen == fullscreen && g.visible_on(m)) {
+        for g in self.ghosts.iter().filter(|g| g.plane == plane && g.visible_on(m)) {
             let o = &g.deco;
-            let look = self.look_of(g.focused, g.alpha, 1.0, o);
+            // (What selected a part of the screen is not in the screenshot that follows.)
+            if self.capturing && (o.hide_from_capture || matches!(plane, Plane::Layer(_))) {
+                continue;
+            }
+            let look = self.look_of(g.focused, false, g.alpha, 1.0, o);
             let pl = g.place(vp);
             let size = g.size;
             let k = pl.zoom * scale;
@@ -543,14 +563,10 @@ impl Uwc {
                 Size::from((size.w as f64 * k, size.h as f64 * k)),
             );
             let decorated = !g.fullscreen;
-            let bw = if decorated { o.border_width as f64 * k } else { 0.0 };
-            let outer = Rectangle::new(
-                (content.loc.x - bw, content.loc.y - bw).into(),
-                Size::from((content.size.w + 2.0 * bw, content.size.h + 2.0 * bw)),
-            );
-            let radius = if decorated { o.corner_radius * k } else { 0.0 };
-            let inner_radius = (radius - bw).max(0.0);
-            let [dim_id, backdrop_id, border_id, shadow_id] = &g.deco_ids;
+            let f = Framed::new(o, &look, &g.deco_ids, content, k).undecorated(!decorated);
+            let f = Framed { fade: g.alpha, focused: g.focused, ..f };
+            let inner_radius = f.inner_radius;
+            let dim_id = &g.deco_ids[0];
 
             if let (Some(s), true) = (shaders, decorated && look.dim > 0.0) {
                 out.push(UwcElement::from(ShaderElement::rounded_box(
@@ -589,69 +605,74 @@ impl Uwc {
                 continue;
             }
             let Some(s) = shaders else { continue };
-            if o.backdrop_color[3] > 0.0 && g.alpha > 0.0 {
-                out.push(UwcElement::from(ShaderElement::rounded_box(
-                    s,
-                    backdrop_id,
+            let blur = g.blur.as_ref().filter(|_| g.alpha > 0.0 && s.blur.is_some()).map(|b| {
+                let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, g.alpha as f32);
+                crate::blur::BlurElement::of_window(&self.blur, s, b, content, k, p)
+            });
+            out.extend(self.behind(s, user, &f, blur, false));
+        }
+        out
+    }
+
+    /// What goes around and behind the content of a decorated box, topmost first: the backdrop colour, the border,
+    /// the blurred view of what is behind (`fill_blurs` makes that once the whole scene is known) and the shadow.
+    /// A `secret` box shows nothing of what is in or behind it.
+    pub fn behind(
+        &self,
+        s: &Shaders,
+        user: &HashMap<String, GlesPixelProgram>,
+        f: &Framed,
+        blur: Option<crate::blur::BlurElement>,
+        secret: bool,
+    ) -> Vec<UwcElement> {
+        let mut out: Vec<UwcElement> = Vec::new();
+        let (o, look, k, radius, outer) = (f.o, f.look, f.k, f.radius, f.outer);
+        let commit = self.deco_commit;
+        let [_, backdrop_id, border_id, shadow_id] = f.ids;
+        if o.backdrop_color[3] > 0.0 && f.fade > 0.0 && !secret {
+            let mut color = o.backdrop_color;
+            color[3] *= f.fade as f32;
+            let at = f.content.to_i32_round();
+            let paint = Paint::Solid(color);
+            out.push(ShaderElement::rounded_box(s, backdrop_id, commit, at, f.inner_radius, 0.0, &paint).into());
+        }
+        if f.border > 0.0 {
+            let at = outer.to_i32_round();
+            out.push(UwcElement::from(match user.get(&o.border_shader) {
+                Some(program) => ShaderElement::user_box(
+                    program,
+                    border_id,
                     commit,
-                    content.to_i32_round(),
-                    inner_radius,
-                    0.0,
-                    &Paint::Solid({
-                        let mut b = o.backdrop_color;
-                        b[3] *= g.alpha as f32;
-                        b
-                    }),
-                )));
-            }
-            if bw > 0.0 {
-                out.push(UwcElement::from(match user.get(&o.border_shader) {
-                    Some(program) => ShaderElement::user_box(
-                        program,
-                        border_id,
-                        commit,
-                        outer.to_i32_round(),
-                        radius,
-                        bw,
-                        &look.border,
-                        self.start_time.elapsed().as_secs_f64(),
-                        g.focused,
-                    ),
-                    None => {
-                        ShaderElement::rounded_box(s, border_id, commit, outer.to_i32_round(), radius, bw, &look.border)
-                    }
-                }));
-            }
-            // The blurred backdrop under the ghost's last frame, over the shadow (like a window's).
-            if o.blur_radius > 0.0 && g.alpha > 0.0 && s.blur.is_some() {
-                out.push(UwcElement::from(crate::blur::BlurElement::new(
-                    &self.blur,
-                    s,
-                    g.key,
-                    content.to_i32_round(),
-                    crate::blur::BlurParams::from_deco(o, o.blur_radius * k, inner_radius, g.alpha as f32),
-                )));
-            }
-            if look.shadow_size > 0.0 && look.shadow_color[3] > 0.0 {
-                let spread = o.shadow_spread * k;
-                let caster = Rectangle::new(
-                    (outer.loc.x - spread + o.shadow_offset_x * k, outer.loc.y - spread + o.shadow_offset_y * k).into(),
-                    Size::from(((outer.size.w + 2.0 * spread).max(1.0), (outer.size.h + 2.0 * spread).max(1.0))),
-                );
-                let size = look.shadow_size * k;
-                out.push(UwcElement::from(ShaderElement::shadow(
-                    s,
-                    shadow_id,
-                    commit,
-                    caster,
-                    radius + spread.max(0.0),
-                    size / 3.0,
-                    size,
-                    look.shadow_color,
-                    outer,
+                    at,
                     radius,
-                )));
-            }
+                    f.border,
+                    &look.border,
+                    self.start_time.elapsed().as_secs_f64(),
+                    f.focused,
+                ),
+                None => ShaderElement::rounded_box(s, border_id, commit, at, radius, f.border, &look.border),
+            }));
+        }
+        out.extend(blur.filter(|_| !secret).map(UwcElement::from));
+        if look.shadow_size > 0.0 && look.shadow_color[3] > 0.0 {
+            let spread = o.shadow_spread * k;
+            let caster = Rectangle::new(
+                (outer.loc.x - spread + o.shadow_offset_x * k, outer.loc.y - spread + o.shadow_offset_y * k).into(),
+                Size::from(((outer.size.w + 2.0 * spread).max(1.0), (outer.size.h + 2.0 * spread).max(1.0))),
+            );
+            let size = look.shadow_size * k;
+            out.push(UwcElement::from(ShaderElement::shadow(
+                s,
+                shadow_id,
+                commit,
+                caster,
+                radius + spread.max(0.0),
+                size / 3.0,
+                size,
+                look.shadow_color,
+                outer,
+                radius,
+            )));
         }
         out
     }

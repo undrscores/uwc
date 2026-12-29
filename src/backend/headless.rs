@@ -21,6 +21,12 @@ pub struct HeadlessOut {
     global: Option<GlobalId>,
 }
 
+impl HeadlessOut {
+    pub fn is_on(&self, name: &str) -> bool {
+        self.global.is_some() && self.output.name() == name
+    }
+}
+
 impl Uwc {
     /// Apply the config's `monitor` sections to the virtual outputs: on, off, scale, transform.
     pub fn headless_outputs(&mut self) {

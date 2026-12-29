@@ -103,6 +103,13 @@ impl ExtCapture {
     }
 }
 
+impl ExtCapture {
+    /// Someone waits for new content of window `id`.
+    pub fn watches(&self, id: u32) -> bool {
+        self.pending.iter().any(|p| matches!(p.session.source, Source::Window(w) if w == id))
+    }
+}
+
 impl ForeignToplevelListHandler for Uwc {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
         &mut self.ext_capture.list

@@ -5,7 +5,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::canvas::TAGCOUNT;
+use crate::{canvas::TAGCOUNT, config::Vrr};
 
 /// `tile ...`: the tiling of the tag in use (tiling.rs).
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +39,11 @@ pub enum Request {
     /// The whole line, which is KDL: `rule { ... }` or `rule clear`.
     Rule(String),
     Rules,
+    /// What a key bind can do.
+    Action(crate::config::Action),
     GetWindow(u32),
+    PickWindow,
+    Inputs,
     Pan(f64, f64),
     PanTo(f64, f64),
     Tile(TileCmd),
@@ -65,16 +69,28 @@ pub enum Request {
     /// Simulate a drawing tablet's pen or a touchscreen's finger (tests, as above).
     Pen(crate::tablet::PenCmd),
     Touch(i32, TouchCmd),
+    /// A key by its evdev code: down or up.
+    Key(u32, bool),
+    /// `switch lid|tablet-mode on|off`.
+    Switch(crate::hooks::Switch, bool),
     Zoom(f64, Option<(f64, f64)>),
     View(usize),
     ToggleView(usize),
     Focus(u32),
+    /// `summon ID`: bring it here (summon.rs).
+    Summon(u32),
+    /// `send ID TAG`.
+    Send(u32, usize),
     Close(u32),
     Move(u32, f64, f64),
     Resize(u32, i32, i32),
     Pin(u32, bool),
+    Above(u32, bool),
     Minimize(u32, bool),
     Fullscreen(u32, bool),
+    WindowedFullscreen(u32),
+    Maximize(u32, bool),
+    Urgent(u32, bool),
     WindowScale(u32, f64),
     Bookmark {
         save: bool,
@@ -86,6 +102,10 @@ pub enum Request {
     },
     Overview,
     Home,
+    /// To the view before (or after) this one.
+    History {
+        back: bool,
+    },
     /// `dpms on|off [OUTPUT]`: blank or wake an output (all of them without a name).
     Dpms(Option<String>, bool),
     /// `mode OUTPUT W H [HZ]`: a video mode (the fastest of that size without HZ).
@@ -94,9 +114,13 @@ pub enum Request {
     Scale(String, f64),
     /// `position OUTPUT X Y`: where an output sits next to the others (logical px).
     Position(String, i32, i32),
+    /// `vrr OUTPUT off|on|fullscreen`: when an output has a variable refresh rate.
+    Vrr(String, Vrr),
     /// Per-tag canvas bounds and windows (ids for previews, rects, icons) plus each monitor's view
     /// per tag: everything an overview strip / minimap needs, in canvas px.
     Minimap,
+    /// Every key and mouse bind.
+    Binds,
     Reload,
     Quit,
 }
@@ -110,10 +134,16 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rule { ... } | rule clear", "add a window rule until the next reload / remove those"),
     ("rules", "how many rules are in effect"),
     ("get-window ID", "a window's decoration with its rules applied"),
+    ("inputs", "the input devices and what they are, for `device` sections (none when nested or headless)"),
+    ("pick-window", "click a window or a bar: answers with its details and what to match it with in a rule"),
     ("pan DX DY", "move the view by canvas px"),
     (
         "tile LAYOUT|off|cycle|once LAYOUT|ratio R|masters N",
-        "tile the tag in use: LAYOUT is master-stack, dwindle, spiral or columns; once arranges one time; ratio (0.1-0.9) and masters (1-16) change the layout",
+        "tile the tag in use: LAYOUT is master-stack, dwindle, spiral, columns, row or monocle; once arranges one time; ratio (0.1-0.9; in a row the width of the focused window, up to 1) and masters (1-16) change the layout",
+    ),
+    (
+        "action NAME [ARGUMENT]...",
+        "do what a key bind can (see `binds { }` in config.def.kdl), e.g. action focus-direction left; not spawn, nor on a locked screen",
     ),
     ("float ID | unfloat ID", "keep a window out of the tiling layouts / let it be tiled"),
     ("layout next|N", "switch the keyboard layout (0 is the first of input { keyboard { xkb-layout \"us,de\" } })"),
@@ -132,23 +162,34 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "simulate a drawing tablet's pen at a screen point; the axes as tablet-v2 has them, pressure and distance 0 to 1",
     ),
     ("touch down|move N X Y | touch up N", "simulate finger N on a touchscreen, at a screen point"),
+    ("key down|up CODE", "simulate a key by its evdev code (key, pen and touch only when UWC_DEBUG_INPUT=1 is set in uwc's environment)"),
+    ("switch lid|tablet-mode on|off", "act as if the laptop was closed / opened, or folded into a tablet / back (also only with UWC_DEBUG_INPUT=1)"),
     ("panto X Y", "put canvas point X,Y at the top-left of the screen"),
     ("zoom Z [X Y]", "set the zoom, keeping screen point X,Y (default: the centre) fixed"),
     ("view TAG | toggleview TAG", "show only TAG / show or hide TAG as well"),
-    ("focus ID | close ID", "focus (and reveal) / ask to close a window"),
+    ("summon ID", "bring a window here: this tag, this monitor, into view, focused"),
+    ("send ID TAG", "put a window on one tag"),
+    ("focus ID | close ID", "go to a window (its tag, its place on the canvas) and focus it / ask it to close"),
     ("move ID X Y | resize ID W H", "canvas px"),
     ("pin ID | unpin ID", "keep a window on screen while the view moves"),
+    ("above ID | unabove ID", "keep a window over the others, whichever is used"),
     ("minimize ID | restore ID", "hide a window / bring it back where you are"),
     ("fullscreen ID | unfullscreen ID", ""),
+    ("windowed-fullscreen ID", "the program thinks it is fullscreen, its window stays as it is (unfullscreen ends it)"),
+    ("urgent ID | not-urgent ID", "a window wants attention (a script's own way to say so) / no longer"),
+    ("maximize ID | unmaximize ID", "fill what the screen shows now, minus bars / back to where it was"),
     ("window-scale ID S", "a window's own scale on the canvas (0.1-4), around its centre"),
     ("bookmark save N | bookmark goto N", "remember / return to a view of the tag in use (1-9)"),
     ("session save | session forget", "write the remembered canvas now / forget it"),
+    ("back | forward", "the view (and tags) before the last move / after it"),
     ("overview | home", "fit all windows / back to the origin at zoom 1"),
     ("dpms on|off [OUTPUT]", "blank or wake an output (all of them without a name)"),
     ("mode OUTPUT W H [HZ]", "change an output's video mode (the fastest refresh rate of that size without HZ; real session only)"),
     ("scale OUTPUT S", "change an output's scale (0.1-10)"),
     ("position OUTPUT X Y", "place an output next to the others (its top-left corner, logical px)"),
+    ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
+    ("binds", "every key and mouse bind: its mode, keys, action and title"),
     ("reload | quit", ""),
 ];
 
@@ -206,7 +247,10 @@ impl Request {
             }
             "rule" => Request::Rule(line.to_string()),
             "rules" => none(Request::Rules)?,
+            "action" => Request::Action(crate::config::Action::from_line(&rest()).map_err(|e| format!("{e:#}"))?),
             "get-window" => Request::GetWindow(id(0)?),
+            "pick-window" => Request::PickWindow,
+            "inputs" => Request::Inputs,
             "pan" => Request::Pan(num(0)?, num(1)?),
             "panto" => Request::PanTo(num(0)?, num(1)?),
             "fling" => Request::Fling(num(0)?, num(1)?),
@@ -216,6 +260,18 @@ impl Request {
             "pinch-begin" => Request::PinchBegin(id(0)?),
             "pinch-update" => Request::PinchUpdate(num(0)?, num(1)?, num(2)?),
             "pinch-end" => Request::PinchEnd(flag(0)?),
+            "key" => match (args.first().copied(), args.len()) {
+                (Some("down"), 2) => Request::Key(id(1)?.min(0x2ff), true),
+                (Some("up"), 2) => Request::Key(id(1)?.min(0x2ff), false),
+                _ => return Err("key down|up CODE".into()),
+            },
+            "switch" => match args.as_slice() {
+                [which @ ("lid" | "tablet-mode"), on @ ("on" | "off")] => {
+                    use crate::hooks::Switch;
+                    Request::Switch(if *which == "lid" { Switch::Lid } else { Switch::TabletMode }, *on == "on")
+                }
+                _ => return Err("switch lid|tablet-mode on|off".into()),
+            },
             "pen" => Request::Pen(crate::tablet::PenCmd::parse(&args)?),
             "touch" => {
                 let act = match (args.first().copied(), args.len()) {
@@ -245,8 +301,8 @@ impl Request {
                     Some("once") => TileCmd::Once(layout(args.get(1))?),
                     Some("ratio") => {
                         let r = num(1)?;
-                        if !(0.1..=0.9).contains(&r) {
-                            return Err("a tile ratio is 0.1 to 0.9".into());
+                        if !(0.1..=1.0).contains(&r) {
+                            return Err("a tile ratio is 0.1 to 0.9, or to 1 in a row".into());
                         }
                         TileCmd::Ratio(r)
                     }
@@ -279,6 +335,8 @@ impl Request {
             "view" => Request::View(tag(0)?),
             "toggleview" => Request::ToggleView(tag(0)?),
             "focus" => Request::Focus(id(0)?),
+            "summon" => Request::Summon(id(0)?),
+            "send" => Request::Send(id(0)?, tag(1)?),
             "close" => Request::Close(id(0)?),
             "move" => Request::Move(id(0)?, num(1)?, num(2)?),
             "resize" => {
@@ -289,8 +347,12 @@ impl Request {
                 Request::Resize(id(0)?, w as i32, h as i32)
             }
             "pin" | "unpin" => Request::Pin(id(0)?, cmd == "pin"),
+            "above" | "unabove" => Request::Above(id(0)?, cmd == "above"),
             "minimize" | "restore" => Request::Minimize(id(0)?, cmd == "minimize"),
+            "urgent" | "not-urgent" => Request::Urgent(id(0)?, cmd == "urgent"),
+            "maximize" | "unmaximize" => Request::Maximize(id(0)?, cmd == "maximize"),
             "fullscreen" | "unfullscreen" => Request::Fullscreen(id(0)?, cmd == "fullscreen"),
+            "windowed-fullscreen" => Request::WindowedFullscreen(id(0)?),
             "window-scale" => {
                 let s = num(1)?;
                 if !(0.1..=4.0).contains(&s) {
@@ -317,7 +379,9 @@ impl Request {
             },
             "overview" => none(Request::Overview)?,
             "home" => none(Request::Home)?,
+            "back" | "forward" => none(Request::History { back: cmd == "back" })?,
             "minimap" => none(Request::Minimap)?,
+            "binds" => none(Request::Binds)?,
             "dpms" => {
                 let on = match args.first().copied() {
                     Some("on") => true,
@@ -359,9 +423,17 @@ impl Request {
                 }
                 Request::Position(name, x as i32, y as i32)
             }
+            "vrr" => match (args.first(), args.get(1).and_then(|w| Vrr::parse(w)), args.len()) {
+                (Some(name), Some(vrr), 2) => Request::Vrr(name.to_string(), vrr),
+                _ => return Err("vrr OUTPUT off|on|fullscreen".into()),
+            },
             "reload" => none(Request::Reload)?,
             "quit" => none(Request::Quit)?,
-            other => return Err(format!("unknown command `{other}` (`uwc msg --help` lists them)")),
+            other => {
+                let near =
+                    crate::completions::did_you_mean(other, crate::completions::commands().iter().map(|(n, _)| *n));
+                return Err(format!("unknown command `{other}`{near} (`uwc msg --help` lists them)"));
+            }
         })
     }
 }
@@ -403,6 +475,8 @@ pub struct Bookmark {
 #[derive(Serialize)]
 pub struct Tag {
     pub n: usize,
+    /// What the config calls it, if it does.
+    pub name: Option<String>,
     pub active: bool,
     pub occupied: bool,
     pub urgent: bool,
@@ -451,6 +525,11 @@ pub struct Monitor {
     pub scale: f64,
     /// Whether the output is lit (`dpms`).
     pub powered: bool,
+    /// Variable refresh rate: the setting (off, on, fullscreen), and whether it is on now.
+    pub vrr: &'static str,
+    pub vrr_active: bool,
+    /// The white a night light made of it: how much red, green and blue is left (0-1). Null without one.
+    pub white_point: Option<[f64; 3]>,
     pub modes: Vec<Mode>,
     pub viewport: View,
     pub work_area: Rect,
@@ -467,6 +546,15 @@ pub struct KeyboardLayout {
     pub index: usize,
     pub name: String,
     pub count: usize,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
+/// An input device, as a `device` section of the config names it.
+#[derive(Serialize)]
+pub struct Input {
+    pub name: String,
+    pub kinds: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -479,12 +567,21 @@ pub struct Window {
     pub focused: bool,
     pub floating: bool,
     pub fullscreen: bool,
+    /// It thinks it is, but its window is as it was.
+    pub windowed_fullscreen: bool,
+    pub maximized: bool,
+    /// Kept over the other windows.
+    pub above: bool,
+    /// Lies on the canvas under the other windows, and never has the keyboard.
+    pub widget: bool,
     pub urgent: bool,
     /// Canvas px (where a pinned window's screen spot is over the canvas now).
     #[serde(flatten)]
     pub rect: Rect,
     pub pinned: bool,
     pub minimized: bool,
+    /// It is a terminal, minimized because this window has its place until it closes.
+    pub swallowed_by: Option<u32>,
     /// The window's own scale on the canvas (1 = normal).
     pub scale: f64,
     /// The icon the client set (xdg-toplevel-icon-v1): a PAM file under the cache dir, if it sent
@@ -498,9 +595,19 @@ pub struct Cursor {
     pub x: i64,
     pub y: i64,
     pub hidden: bool,
+    /// The cursor shape shown, by its CSS name (`default`, `grabbing`); absent when a client draws it or it
+    /// is hidden.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shape: Option<&'static str>,
     /// What takes a click here: `window:ID`, `layer:NAMESPACE`, or absent over empty canvas.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub under: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Switcher {
+    pub windows: Vec<u32>,
+    pub selected: u32,
 }
 
 /// Where the seat's keyboard is.
@@ -514,6 +621,7 @@ pub enum KeyboardFocus {
 
 #[derive(Serialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
+#[allow(clippy::large_enum_variant)] // made, written out and dropped one at a time
 pub enum Event {
     State {
         selmon: String,
@@ -522,10 +630,18 @@ pub enum Event {
         /// User shader files that did not compile (or load), by the path in the config.
         shader_errors: std::collections::BTreeMap<String, String>,
         backend: &'static str,
+        /// `DISPLAY` of uwc's Xwayland, null without one.
+        x11_display: Option<String>,
         keyboard_focus: Option<KeyboardFocus>,
         keyboard_layout: KeyboardLayout,
         /// Hint mode (`jump-hints`) is up: every key goes to it.
         hints: bool,
+        /// The key mode in use (`enter-mode`).
+        key_mode: Option<String>,
+        /// The window switcher while it is up: its windows, last used first, and the one it would go to.
+        switcher: Option<Switcher>,
+        /// Something in view keeps the screen on (a video, a window with `inhibit-idle`).
+        idle_inhibited: bool,
         monitors: Vec<Monitor>,
         cursor: Cursor,
         windows: Vec<Window>,
@@ -540,6 +656,20 @@ pub enum Event {
     WindowOptions {
         id: u32,
         options: Map<String, Value>,
+    },
+    /// What was clicked after `pick-window`: a window, a layer surface, or neither.
+    Picked {
+        window: Option<Window>,
+        layer: Option<Layer>,
+        /// The properties for `match` in a rule for just this one.
+        #[serde(rename = "match")]
+        matches: Option<String>,
+    },
+    Inputs {
+        inputs: Vec<Input>,
+    },
+    Binds {
+        binds: Vec<crate::bindlist::BindLine>,
     },
     Rules {
         file: usize,
@@ -569,6 +699,10 @@ mod tests {
         for bad in ["position", "position DP-1", "position DP-1 5", "position DP-1 1e9 0", "position DP-1 x y"] {
             assert!(Request::parse(bad).is_err(), "{bad}");
         }
+        assert_eq!(Request::parse("vrr DP-1 fullscreen"), Ok(Request::Vrr("DP-1".into(), Vrr::Fullscreen)));
+        for bad in ["vrr", "vrr DP-1", "vrr DP-1 maybe", "vrr DP-1 on now"] {
+            assert!(Request::parse(bad).is_err(), "{bad}");
+        }
         assert_eq!(Request::parse("zoom 2 10 20"), Ok(Request::Zoom(2.0, Some((10.0, 20.0)))));
         assert_eq!(Request::parse("view 3"), Ok(Request::View(2)));
         assert_eq!(Request::parse("unpin 4"), Ok(Request::Pin(4, false)));
@@ -584,6 +718,8 @@ mod tests {
         assert_eq!(Request::parse("pinch-update 0 0 1.5"), Ok(Request::PinchUpdate(0.0, 0.0, 1.5)));
         assert_eq!(Request::parse("pinch-end true"), Ok(Request::PinchEnd(true)));
         assert_eq!(Request::parse("touch down 1 20 30.5"), Ok(Request::Touch(1, TouchCmd::Down(20.0, 30.5))));
+        assert_eq!(Request::parse("key down 30"), Ok(Request::Key(30, true)));
+        assert!(Request::parse("key 30").is_err());
         assert_eq!(Request::parse("touch up 0"), Ok(Request::Touch(0, TouchCmd::Up)));
         assert!(matches!(Request::parse("pen down pressure=0.5"), Ok(Request::Pen(_))));
     }
@@ -640,6 +776,7 @@ mod tests {
             "set",
             "rule",
             "rules",
+            "action",
             "get-window",
             "pan",
             "panto",
@@ -652,6 +789,7 @@ mod tests {
             "pinch-end",
             "pen",
             "touch",
+            "key",
             "jump",
             "crash",
             "layout",
@@ -661,26 +799,38 @@ mod tests {
             "zoom",
             "view",
             "toggleview",
+            "switch",
             "focus",
+            "summon",
+            "send",
             "close",
             "move",
             "resize",
             "pin",
+            "above",
             "unpin",
             "minimize",
             "restore",
             "fullscreen",
             "unfullscreen",
+            "urgent",
+            "not-urgent",
+            "maximize",
+            "unmaximize",
             "window-scale",
             "bookmark",
             "session",
             "overview",
             "home",
+            "back",
+            "forward",
             "dpms",
             "mode",
             "scale",
             "position",
+            "vrr",
             "minimap",
+            "binds",
             "reload",
             "quit",
         ] {

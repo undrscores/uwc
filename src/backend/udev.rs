@@ -25,7 +25,7 @@ use smithay::{
             compositor::FrameFlags,
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, VrrSupport,
         },
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
@@ -34,6 +34,7 @@ use smithay::{
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{all_gpus, driver, primary_gpu, UdevBackend, UdevEvent},
     },
+    input::keyboard::LedState,
     output::{Mode as WlMode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
         calloop::{
@@ -42,7 +43,7 @@ use smithay::{
         },
         drm::control::{connector, crtc, Device as ControlDevice, ModeTypeFlags},
         input::{
-            AccelProfile as LiAccel, ClickMethod as LiClick, Device as InputDevice, DeviceCapability, Libinput,
+            AccelProfile as LiAccel, ClickMethod as LiClick, Device as InputDevice, DeviceCapability, Led, Libinput,
             ScrollMethod as LiScroll, SendEventsMode, TapButtonMap,
         },
         rustix::fs::OFlags,
@@ -57,7 +58,7 @@ use smithay::{
 
 use super::Backend;
 use crate::{
-    config::{AccelProfile, ClickMethod, Config, MonitorConfig, Pointer, ScrollMethod, SendEvents},
+    config::{AccelProfile, ClickMethod, Config, MonitorConfig, Pointers, ScrollMethod, SendEvents},
     render::UwcElement,
     state::Uwc,
 };
@@ -78,10 +79,9 @@ pub struct UdevData {
     primary: DrmNode,
     gpu: Option<Gpu>,
     libinput: Libinput,
-    /// Pointer devices, so a config reload can apply touchpad / mouse settings to them.
-    pointers: Vec<InputDevice>,
-    touchpad: Pointer,
-    mouse: Pointer,
+    /// The input devices: a config reload applies its settings to them, and keyboards have lights.
+    devices: Vec<InputDevice>,
+    pointers: Pointers,
     monitors: Vec<MonitorConfig>,
     /// The monitor settings changed: set the output up again on the next scan.
     reinit: bool,
@@ -110,6 +110,8 @@ struct Out {
     drm_output: GbmDrmOutput,
     /// A frame is queued and its vblank has not arrived yet.
     pending: bool,
+    /// The monitor was turned off (`dpms`); the next frame turns it on.
+    dark: bool,
 }
 
 impl UdevData {
@@ -123,17 +125,94 @@ impl UdevData {
         self.gpu.as_mut().map(|g| &mut g.renderer)
     }
 
+    pub fn gamma_size(&self, output: &str) -> Option<usize> {
+        let gpu = self.gpu.as_ref()?;
+        let out = gpu.outs.iter().find(|o| o.output.name() == output)?;
+        gpu.manager.device().get_crtc(out.crtc).ok().map(|c| c.gamma_length() as usize)
+    }
+
+    pub fn set_gamma(&mut self, output: &str, ramps: Option<&[u16]>) -> bool {
+        let Some(size) = self.gamma_size(output).filter(|s| *s > 1) else { return false };
+        let Some(gpu) = self.gpu.as_ref() else { return false };
+        let Some(out) = gpu.outs.iter().find(|o| o.output.name() == output) else { return false };
+        // Another session has the screen: `udev_resume` sets it.
+        if !self.session.is_active() {
+            return true;
+        }
+        let plain: Vec<u16> = (0..3).flat_map(|_| (0..size).map(|i| (i * 0xffff / (size - 1)) as u16)).collect();
+        let ramps = ramps.unwrap_or(&plain);
+        if ramps.len() != size * 3 {
+            return false;
+        }
+        let (red, green, blue) = (&ramps[..size], &ramps[size..2 * size], &ramps[2 * size..]);
+        let res = gpu.manager.device().set_gamma(out.crtc, red, green, blue);
+        if let Err(e) = &res {
+            tracing::warn!("output {output}: setting the color ramps: {e}");
+        }
+        res.is_ok()
+    }
+
+    pub fn set_vrr(&mut self, output: &str, on: bool) -> Option<bool> {
+        let out = self.gpu.as_ref()?.outs.iter().find(|o| o.output.name() == output)?;
+        if out.pending || out.dark || !self.session.is_active() {
+            return None;
+        }
+        let connector = out.connector;
+        Some(out.drm_output.with_compositor(|c| {
+            match c.vrr_supported(connector) {
+                Ok(VrrSupport::NotSupported) if on => {
+                    tracing::info!("output {output} says it has no variable refresh rate");
+                    return false;
+                }
+                Err(e) => tracing::debug!("output {output}: asking about variable refresh rate: {e}"),
+                _ => {}
+            }
+            match c.use_vrr(on) {
+                Ok(()) => tracing::info!("output {output}: variable refresh rate {}", if on { "on" } else { "off" }),
+                Err(ref e) => tracing::warn!("output {output}: variable refresh rate: {e}"),
+            }
+            c.vrr_enabled() == on
+        }))
+    }
+
     pub fn config_changed(&mut self, config: &Config) {
         self.direct_scanout = config.direct_scanout;
-        self.touchpad = config.touchpad.clone();
-        self.mouse = config.mouse_input.clone();
+        self.pointers = config.pointers.clone();
         if self.monitors != config.monitors {
             self.monitors = config.monitors.clone();
             self.reinit = true;
         }
-        for d in &mut self.pointers {
-            apply_pointer_config(d, &self.touchpad, &self.mouse);
+        for d in &mut self.devices {
+            apply_pointer_config(d, &self.pointers);
         }
+    }
+
+    /// The lights of the keyboards.
+    pub fn set_leds(&mut self, leds: LedState) {
+        for d in &mut self.devices {
+            light(d, leds);
+        }
+    }
+
+    /// The input devices by name, and what they are.
+    pub fn inputs(&self) -> Vec<crate::protocol::Input> {
+        let input = |d: &InputDevice| {
+            let is = |c| d.has_capability(c);
+            let kinds = [
+                (is(DeviceCapability::Keyboard), "keyboard"),
+                (is(DeviceCapability::Pointer) && is_touchpad(d), "touchpad"),
+                (is(DeviceCapability::Pointer) && !is_touchpad(d), "mouse"),
+                (is(DeviceCapability::Touch), "touch"),
+                (is(DeviceCapability::TabletTool), "pen"),
+                (is(DeviceCapability::TabletPad), "pen-pad"),
+                (is(DeviceCapability::Switch), "switch"),
+            ];
+            crate::protocol::Input {
+                name: d.name().to_string(),
+                kinds: kinds.into_iter().filter(|(is, _)| *is).map(|(_, k)| k).collect(),
+            }
+        };
+        self.devices.iter().map(input).collect()
     }
 }
 
@@ -171,9 +250,8 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> Result<()> {
         primary,
         gpu: None,
         libinput,
-        pointers: Vec::new(),
-        touchpad: state.config.touchpad.clone(),
-        mouse: state.config.mouse_input.clone(),
+        devices: Vec::new(),
+        pointers: state.config.pointers.clone(),
         monitors: state.config.monitors.clone(),
         reinit: false,
         gpu_error: None,
@@ -258,12 +336,27 @@ fn connector_name(info: &connector::Info) -> String {
     format!("{}-{}", info.interface().as_str(), info.interface_id())
 }
 
-fn apply_pointer_config(d: &mut InputDevice, touchpad: &Pointer, mouse: &Pointer) {
+/// Devices that can tap are touchpads; every other one with a pointer is a mouse.
+fn is_touchpad(d: &InputDevice) -> bool {
+    d.config_tap_finger_count() > 0
+}
+
+/// Caps Lock and the like, if it is a keyboard.
+fn light(d: &mut InputDevice, leds: LedState) {
+    if d.has_capability(DeviceCapability::Keyboard) {
+        let mut on = Led::empty();
+        on.set(Led::NUMLOCK, leds.num == Some(true));
+        on.set(Led::CAPSLOCK, leds.caps == Some(true));
+        on.set(Led::SCROLLLOCK, leds.scroll == Some(true));
+        d.led_update(on);
+    }
+}
+
+fn apply_pointer_config(d: &mut InputDevice, pointers: &Pointers) {
     if !d.has_capability(DeviceCapability::Pointer) {
         return;
     }
-    // Devices that can tap are touchpads; everything else is a mouse.
-    let p = if d.config_tap_finger_count() > 0 { touchpad } else { mouse };
+    let p = pointers.of(d.name(), is_touchpad(d));
     if let Some(v) = p.tap {
         let _ = d.config_tap_set_enabled(v);
     }
@@ -342,16 +435,16 @@ impl Uwc {
         match &event {
             InputEvent::DeviceAdded { device } => {
                 let mut d = device.clone();
+                let leds = self.keyboard().led_state();
                 if let Some(u) = self.udev() {
-                    apply_pointer_config(&mut d, &u.touchpad, &u.mouse);
-                    if d.has_capability(DeviceCapability::Pointer) {
-                        u.pointers.push(d);
-                    }
+                    apply_pointer_config(&mut d, &u.pointers);
+                    light(&mut d, leds);
+                    u.devices.push(d);
                 }
             }
             InputEvent::DeviceRemoved { device } => {
                 if let Some(u) = self.udev() {
-                    u.pointers.retain(|d| d != device);
+                    u.devices.retain(|d| d != device);
                 }
             }
             _ => {}
@@ -482,6 +575,11 @@ impl Uwc {
             }
         }
         self.backend = Backend::Udev(u);
+        // Another session, or the one before uwc, may have left its own colors.
+        let names: Vec<String> = self.monitors.iter().map(|m| m.output.name()).collect();
+        for name in names {
+            self.gamma_restore(&name);
+        }
         self.damage();
     }
 
@@ -588,7 +686,8 @@ impl Uwc {
                     );
                 }
             }
-            gpu.outs.push(Out { crtc, connector: info.handle(), output, global, drm_output, pending: false });
+            let dark = false;
+            gpu.outs.push(Out { crtc, connector: info.handle(), output, global, drm_output, pending: false, dark });
         }
         let gone: Vec<String> = self
             .monitors
@@ -664,6 +763,19 @@ impl Uwc {
                     continue;
                 }
                 let m = self.mon_by_output(&out.output).unwrap_or(0);
+                // Off: the monitor gets no signal, so its light goes out too.
+                if self.monitors.get(m).is_some_and(|m| !m.powered) {
+                    if !out.dark {
+                        match out.drm_output.with_compositor(|c| c.clear()) {
+                            Ok(()) => out.dark = true,
+                            Err(e) => tracing::warn!("turning {} off: {e}", out.output.name()),
+                        }
+                    }
+                    continue;
+                }
+                if std::mem::take(&mut out.dark) {
+                    out.drm_output.reset_buffers();
+                }
                 let elements = self.frame_elements(&mut gpu.renderer, m);
                 let queued =
                     match out.drm_output.render_frame(&mut gpu.renderer, &elements, self.tag_look().0, frame_flags) {
@@ -686,7 +798,7 @@ impl Uwc {
                     };
                 let output = out.output.clone();
                 if queued {
-                    super::send_frame_callbacks(self, &output);
+                    self.send_frame_callbacks(&output);
                 } else {
                     // Nothing changed on screen: answer frame callbacks one refresh later.
                     let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1000);

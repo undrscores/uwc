@@ -21,10 +21,10 @@ import atexit, glob, json, os, shutil, signal, socket, struct, subprocess, sys, 
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
-TIMEOUT = 15            # for one condition; only a failure ever waits this long
+TIMEOUT = float(os.environ.get("UWC_TEST_TIMEOUT", 15))   # for one condition; only a failure ever waits this long
 SECTION_TIMEOUT = 180   # for a whole section
 ROOT, BAR = (32, 32, 32), (0x24, 0x28, 0x3b)
-PAINT, CAPTURE = "./target/debug/examples/paint", "./target/debug/examples/capture"
+PAINT, XPAINT, CAPTURE = (f"./target/debug/examples/{e}" for e in ["paint", "xpaint", "capture"])
 
 # ---- the session a section runs in ---------------------------------------------------------
 
@@ -99,7 +99,7 @@ def start(config=""):
     # The session file and the icon cache must not touch the user's. One llvmpipe thread per section: the
     # sections already keep the cores busy.
     env = dict(os.environ, DISPLAY=":" + display, XDG_RUNTIME_DIR=run, XDG_STATE_HOME=SP + "/state",
-               XDG_CACHE_HOME=SP + "/cache", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="1", RUST_LOG="error")
+               XDG_CACHE_HOME=SP + "/cache", LIBGL_ALWAYS_SOFTWARE="1", UWC_DEBUG_INPUT="1", LP_NUM_THREADS="1", RUST_LOG=os.environ.get("UWC_TEST_LOG", "error"))
     env.pop("WAYLAND_DISPLAY", None)
     with open(SP + "/scen.kdl", "w") as f:
         f.write('tag 2 { root-color "#003366" }\noptions { mod-key "Alt"\n border-width 0\n corner-radius 0\n'
@@ -240,6 +240,9 @@ def basics():
     check("fullscreen-bg behind it", at(1000, 600), "black")
     check("hover fullscreen A", move(100, 100), {"window": A})
     check("pinned B hidden under fullscreen takes no pointer", move(900, 250), {"window": A})
+    cmd("view 2"); settled()
+    check("a fullscreen window is on its own tag only", lambda: px(1000, 600), (0x00, 0x33, 0x66))
+    cmd("view 1"); settled()
     cmd(f"unfullscreen {A}"); settled()
     check("bar back on top", at(600, 10), "bar")
     # Eased view moves: IPC reports the target at once, the drawn view gets there over view-ms through the
@@ -384,6 +387,19 @@ def capture():
     res, im = grab("--region", 0, 0, 100, 60)
     check("a region over the bar has the bar in its top rows", im.getpixel((50, 5)) != im.getpixel((50, 55)))
     check("a region off the output fails", grab("--region", 5000, 5000, 10, 10)[0][0], 2)
+    # A window kept out of captures is black in them, by itself and on the screen, which goes on showing it.
+    cmd('rule { match title="B"; hide-from-capture true }')
+    for what, args, at in [("window", ["--title", "B"], (150, 100)), ("ext window", ["--ext-title", "B"], (150, 20)),
+                           ("output", ["--output"], (850, 200)), ("ext output", ["--ext-output"], (715, 115))]:
+        res, im = grab(*args)
+        check(f"a secret window in a capture of the {what}", (res[0], im.getpixel(at)), (0, (0, 0, 0)))
+    check("what is around it is there", im.getpixel((600, 10)), BAR)
+    settle(0.3)
+    check("the screen still shows it", px(850, 200), blue)
+    cmd('rule { match namespace="bar"; hide-from-capture true }')
+    res, im = grab("--output")
+    check("a secret bar is not there at all", (res[0], BAR in [im.getpixel((x, 10)) for x in range(1280)]), (0, False))
+    check("the screen shows that too", lambda: px(600, 10), BAR)
 
 
 def animations():
@@ -484,11 +500,121 @@ def blur():
     check("blur-radius 0 turns it off again", around, before)
 
 
+def picture():
+    """background-image: tiled, once and filling, panned and zoomed, faded in and read again when it changes."""
+    start("open-ms 0\n move-ms 0\n view-ms 0\n layer-ms 0")
+    R, B, G, Y = (200, 30, 30), (30, 30, 200), (30, 180, 30), (200, 200, 30)
+
+    def four(name, *colors, size=40, **kw):
+        im = Image.new("RGB", (size, size))
+        for i, c in enumerate(colors):
+            im.paste(c, (i % 2 * size // 2, i // 2 * size // 2, (i % 2 + 1) * size // 2, (i // 2 + 1) * size // 2))
+        im.save(f"{SP}/{name}", **kw)
+        return f"{SP}/{name}"
+
+    def points(*ps):
+        def look():
+            im = shot()
+            return [im.getpixel(p) for p in ps]
+        return look
+
+    a = four("a.png", R, B, G, Y)
+    move(1200, 700)
+    cmd(f'set background-image "{a}"')
+    check("tiled", points((10, 10), (30, 10), (10, 30), (30, 30), (50, 50), (1210, 610)), [R, B, G, Y, R, R])
+    check("without seams", points((0, 0), (39, 0), (40, 0), (79, 39), (80, 40)), [R, B, R, Y, R])
+    cmd("panto 20 0")
+    check("it pans", points((10, 10), (30, 10), (10, 30)), [B, R, Y])
+    cmd("zoom 2"); cmd("panto -80000 40000")
+    check("it zooms", points((10, 10), (50, 10), (10, 50), (50, 50), (90, 10)), [R, B, G, Y, R])
+    # A tile of less than a pixel has no colours left but their average; without smaller copies it would be any of them.
+    cmd("home"); cmd("set background-image-scale 0.02")
+    grey = tuple(round(sum(c[i] for c in (R, B, G, Y)) / 4) for i in range(3))
+    near = lambda p, q, by: all(abs(x - y) <= by for x, y in zip(p, q))
+    check("tiny it is smooth", lambda: all(near(p, grey, 3) for p in points((300, 300), (301, 302), (307, 309))()))
+    cmd("set background-image-scale 2")
+    check("background-image-scale", points((10, 10), (50, 10), (90, 90)), [R, B, R])
+    cmd("set background-image-scale 1"); cmd("set background-image-parallax 0.5"); cmd("panto 40 0")
+    check("background-image-parallax", points((10, 10), (30, 10)), [B, R])
+    cmd("set background-image-parallax 1"); cmd('set background-image-mode "once"'); cmd("panto -100 -100")
+    check("once", points((110, 110), (130, 130), (150, 110), (90, 110)), [R, Y, ROOT, ROOT])
+    cmd('set background-image-mode "fill"')
+    # 1280x800 out of 1280x1280: the middle of it.
+    check("fill", points((10, 10), (600, 360), (680, 360), (600, 440), (680, 440)), [R, R, B, G, Y])
+    # A window is over it, a tag has its own, and a changed file is read again on a reload.
+    W = paint("W", 400, 300, "ffffff")
+    cmd(f"move {W} 0 0"); cmd("home")
+    check("windows lie on it", points((200, 150), (700, 360)), [(255, 255, 255), B])
+    cmd("view 2")
+    check("on another tag too", points((200, 150)), [R])
+    jpg = four("b.jpg", G, G, Y, Y, size=64, quality=95)
+    with open(SP + "/scen.kdl", "a") as f:
+        f.write(f'tag 2 {{ background-image "{jpg}" }}\noptions {{ background-image "{a}"; layer-ms 0; '
+                'background-image-mode "fill" }\n')
+    cmd("reload")
+    check("a tag's own, a JPEG", lambda: near(px(200, 150), G, 6) and near(px(200, 700), Y, 6))
+    cmd("view 1")
+    check("the other tag's", points((700, 360)), [B])
+    four("a.png", R, G, B, Y)
+    os.utime(a, (1, 1))
+    check("read again when the file changes", points((700, 360), (600, 500)), [G, B])
+    cmd('set background-image "nowhere.png"')
+    check("a missing file is reported", lambda: any("nowhere.png" in f for f in cmd("state")["shader_errors"]))
+    check("and shows nothing", points((700, 600)), [ROOT])
+    # One fades over into the other: never through the colour behind them.
+    white, near_white = four("w.png", *[(250, 250, 250)] * 4), four("v.png", *[(230, 230, 230)] * 4)
+    cmd(f'set background-image "{white}"')
+    check("white", points((700, 600)), [(250, 250, 250)])
+    cmd("set layer-ms 400")
+    cmd(f'set background-image "{near_white}"')
+    seen = set()
+    need("the other one", lambda: seen.add(p := px(700, 600)[0]) or p == 230)
+    check("it fades over", (len(seen) > 2, min(seen) >= 230), (True, True))
+    cmd('set background-image ""')
+    check("and away", points((700, 600)), [ROOT])
+    need("the end of it", lambda: not cmd("state")["monitors"][0]["animating"])
+
+
+def titles():
+    """Zoomed out far, windows say what they are."""
+    start("open-ms 0\n move-ms 0\n view-ms 0\n title-below-zoom 0.4\n focus-color \"#00aa00\"")
+    A, B = paint("Reading", 1600, 1000, "d03030"), paint("Writing", 1600, 1000, "3050d0")
+    cmd(f"move {A} 0 0"); cmd(f"move {B} 2000 0"); cmd(f"focus {B}")
+    move(1200, 700)
+    cmd("home")
+
+    def colors(x, y):
+        """What is in the middle of a window: letters (white), the box behind them, the window."""
+        im = shot().crop((x - 40, y - 12, x + 40, y + 12))
+        got = {c for _, c in im.getcolors(80 * 24)}
+        return ("letters" if (255, 255, 255) in got else "", "focused" if (0, 170, 0) in got else "")
+    check("no titles close by", lambda: colors(640, 400), ("", ""))
+    cmd("zoom 0.25"); cmd("panto 0 0")
+    # 400x250 each, at 0,0 and at 500,0.
+    check("a title in the middle", lambda: colors(200, 125), ("letters", ""))
+    check("the one in use stands out", lambda: colors(700, 125), ("letters", "focused"))
+    check("the window is around it", at(100, 60), "red")
+    cmd("panto 800 0")
+    check("in the part that is on the screen", lambda: colors(100, 125), ("letters", ""))
+    cmd("panto 0 0"); cmd(f"move {B} 400 200")
+    check("under what covers it", lambda: colors(200, 125), ("", ""))
+    cmd("set title-below-zoom 0")
+    check("off", lambda: colors(300, 175), ("", ""))
+    # Nothing happens now, so nothing is to be done. (Asking the host for frames all the time took a whole core.)
+    def ticks():
+        fields = open(f"/proc/{uwc_proc.pid}/stat").read().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+    settled(); settle()
+    before = ticks()
+    time.sleep(1)
+    check("at rest it uses no CPU", ticks() - before < 0.2 * os.sysconf("SC_CLK_TCK"), True)
+
+
 def glass():
     """A bar that asks for blur behind parts of itself (ext-background-effect). It lies over the right edge of a
     red window: along that edge the picture is sharp where there is no blur and smooth where there is."""
     start("open-ms 0\n move-ms 0\n view-ms 0\n blur-radius 20")
-    W = paint("W", 400, 300, "d03030")
+    W = paint("W", 400, 600, "d03030")
     vp = view()
     cmd(f"move {W} {vp['x'] + 200} {vp['y'] - 60}")
     settled()
@@ -504,9 +630,9 @@ def glass():
     def smooth(*ys):
         """Whether the edge at x 600 is smooth, at each of these heights."""
         im = shot()
-        steps = [im.getpixel((592, y))[0] - im.getpixel((608, y))[0] for y in ys]
-        return "".join("s" if s < 60 else "|" for s in steps)
-    # Under the bar a sharp step is 111 (223 beside it), a blurred one about 31.
+        step = lambda y, d: im.getpixel((599 - d, y))[0] - im.getpixel((600 + d, y))[0]
+        # Sharp: all of the step from red to root is between two pixels.
+        return "".join("s" if step(y, 1) < 0.6 * step(y, 14) else "|" for y in ys)
     ys = (20, 45, 55, 65, 80, 130)
     check("a bar that asks for nothing gets no blur", lambda: smooth(*ys), "||||||")
     tell("region +0,0,700,100 +500,0,780,100 -0,40,1280,30")
@@ -520,6 +646,374 @@ def glass():
     check("all of the bar, and not beyond it", lambda: smooth(*ys), "sssss|")
     tell("region", "commit")
     check("and none again", lambda: smooth(*ys), "||||||")
+    # A rule gives a bar what windows have: blur, corners, a border, a shadow, opacity.
+    corner, below = px(1, 1), px(900, 103)
+    cmd('rule { match namespace="gl*"; blur-radius 20 }')
+    check("a rule blurs behind all of it", lambda: smooth(*ys), "sssss|")
+    cmd('rule { match namespace="glass"; corner-radius 20 }')
+    check("and rounds its corners", lambda: (px(1, 1) != corner, px(1, 1)), (True, ROOT))
+    cmd('rule { match namespace="glass"; border-width 6; border-color "#20d020" }')
+    check("a border", lambda: px(900, 103), (0x20, 0xd0, 0x20))
+    cmd('rule { match namespace="glass"; border-width 0; corner-radius 0; shadow-size 30; shadow-color "#000000" }')
+    check("a shadow", lambda: 0 < sum(below) - sum(px(900, 103)))
+    cmd('rule { match namespace="glass"; opacity 0; shadow-size 0; blur-radius 0 }')
+    check("opacity", lambda: px(900, 50), ROOT)
+    cmd("rule clear")
+    check("and it is as it was", lambda: (px(1, 1), px(900, 103), smooth(*ys)), (corner, below, "||||||"))
+    p.kill()
+
+    # A window that asks, with no blur-radius of its own: the same, in its own region, at any zoom.
+    cmd("set blur-radius 0")
+    p = spawn([PAINT, "--glass", "300", "window"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    G = need("the window", lambda: next((w["id"] for w in cmd("state")["windows"] if w["title"] == "glass"), None))
+    cmd('rule { match title="glass"; corner-radius 0; shadow-size 0; border-width 0 }')
+    cmd(f"move {G} {vp['x'] + 550} {vp['y'] + 100}"); settled()
+    ys = (90, 120, 240, 260, 380, 410)
+    check("a window that asks for nothing gets no blur", lambda: smooth(*ys), "||||||")
+    tell("region +0,0,300,300 -0,150,300,20", "commit")
+    check("a window's own region", lambda: smooth(*ys), "|ss|s|")
+    tell("region +0,150,300,150", "commit")
+    check("another one", lambda: smooth(*ys), "|||ss|")
+    cmd("set requested-blur-radius 0")
+    check("not when that is switched off", lambda: smooth(*ys), "||||||")
+    cmd("set requested-blur-radius 12")
+    # Its menu, over the window at its top left, asks for itself.
+    tell("menu")
+    check("a menu's own blur", lambda: smooth(*ys), "|s|ss|")
+    # The menu and the window each let half of the light through; the menu is there once, not twice.
+    im, light = shot(), lambda im, y: sum(im.getpixel((599 - x, y))[0] for x in (24, 25, 26)) / 3
+    check("and is drawn once", 0.4 < light(im, 150) / light(im, 210) < 0.6)
+    # What uwc makes of menus: see-through ones, all of them blurred, round corners.
+    rule = lambda look: cmd('rule { match title="glass"; ' + look + " }")
+    cmd("set requested-blur-radius 0")
+    rule("menu-opacity 0; menu-blur-radius 12")
+    check("menu-blur-radius and menu-opacity", lambda: (smooth(*ys), light(im := shot(), 150) / light(im, 210) > 0.8), ("|s||||", True))
+    rule("menu-opacity 1; menu-blur-radius 0; menu-corner-radius 40")
+    # The menu's corner, its top edge, and the window beside it.
+    seen = lambda: [im.getpixel(p)[0] for im in [shot()] for p in ((553, 103), (584, 103), (553, 230))]
+    check("menu-corner-radius", lambda: (c := seen()) and c[0] == c[2] and c[1] < 0.6 * c[2])
+    rule("menu-corner-radius 0")
+    cmd("set requested-blur-radius 12")
+    cmd(f"zoom 0.5 {600} {250}"); settled()
+    check("at zoom 0.5", lambda: smooth(170, 180, 220, 230, 245, 255, 320, 330), "|ss||ss|")
+
+
+def fades():
+    """Layer surfaces fade in and out (`layer-ms`); a gliding window swings past its place (`bounce`)."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n layer-ms 1200")
+    bright = lambda: px(600, 50)[0]
+    spawn([PAINT, "--wallpaper", "f0f0f0"])
+    check("a wallpaper fades in", lambda: 60 < bright() < 200)
+    check("all the way", bright, 0xf0)
+    p = spawn([PAINT, "--glass", "100"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    check("a bar as well", lambda: 130 < bright() < 220)
+    check("until it is there", bright, 0x78)
+    print("close", file=p.stdin, flush=True)
+    check("and out", lambda: 140 < bright() < 220)
+    check("until it is gone", bright, 0xf0)
+    cmd("set layer-ms 0")
+    p.kill()
+
+    W = paint("W", 200, 200, "d03030")
+    cmd(f"move {W} 100 200"); settled()
+    cmd("set move-ms 800"); cmd("set bounce 0.8")
+    red = (0xd0, 0x30, 0x30)
+    beyond = lambda: px(730, 300) == red
+    cmd(f"move {W} 500 200")
+    check("a bouncing window goes past its place", beyond)
+    settled()
+    check("and comes back to it", (beyond(), px(650, 300)), (False, red))
+
+
+def dnd():
+    """A drag-and-drop between clients shows its icon at the pointer, over everything, until the drop."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    D, B = paint("D", 300, 200, "d03030", "--dragger"), paint("B", 300, 200, "3050d0")
+    cmd(f"move {D} 100 100"); cmd(f"move {B} 700 100"); settled()
+    green = (0x20, 0xd0, 0x20)
+    # The icon is 60x40, 10 px right of and below the pointer; the cursor's own picture is up to 24 px.
+    move(200, 200)
+    xdo("mousedown", 1)
+    check("the icon is at the pointer", lambda: (px(260, 240), px(275, 240)), (green, (0xd0, 0x30, 0x30)))
+    move(800, 200)
+    check("and follows it over another window", lambda: (px(860, 240), px(260, 240)), (green, (0xd0, 0x30, 0x30)))
+    xdo("mouseup", 1)
+    check("the drop takes it away", at(860, 240), "blue")
+
+
+def x11():
+    """X11 windows (Xwayland): programs get DISPLAY, menus are on top, maximize, resizing by the top left corner."""
+    if not shutil.which("Xwayland"):
+        print("SKIP x11: no Xwayland here", flush=True)
+        return
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n}\n"
+          "hooks { tag-change \"echo $DISPLAY > $XDG_RUNTIME_DIR/display\"\n"
+          "window-open \"echo $UWC_TITLE >> $XDG_RUNTIME_DIR/opened\"")
+    display = need("Xwayland", lambda: cmd("state")["x11_display"])
+    cmd("view 2"); cmd("view 1")
+    said = SP + "/run/display"
+    check("programs are told its display", lambda: os.path.exists(said) and open(said).read().strip(), display)
+    app = spawn([XPAINT, "X", "300", "200", "d03030", "0"], env=dict(wenv, DISPLAY=display), stdin=subprocess.PIPE, text=True)
+
+    def tell(line):
+        print(line, file=app.stdin, flush=True)
+
+    def rect():
+        w = find("X")
+        return round(w["x"]), round(w["y"]), w["width"], w["height"]
+
+    X = win("X")["id"]
+    check("it opens where it asked", rect, (100, 100, 300, 200))
+    check("and is drawn", at(250, 250), "red")
+    spawn([PAINT, "--wallpaper", "3050d0"])
+    check("a wallpaper is behind it", lambda: (color(px(250, 250)), color(px(600, 600))), ("red", "blue"))
+    tell("menu 350 250 200 100 20d020")
+    check("its menu is drawn over it and past its edge", lambda: (px(375, 275), px(500, 325)), ((0x20, 0xd0, 0x20),) * 2)
+    tell("close")
+    check("and gone when it closes", at(375, 275), "red")
+
+    # It lives on the canvas: it moves with the view and grows with it, and so do its menus.
+    check("it is not pinned", find("X")["pinned"], False)
+    green = (0x20, 0xd0, 0x20)
+    tell("menu-at 280 150 100 100 20d020")
+    check("a menu where the program meant it", lambda: (px(385, 255), px(475, 345)), (green, green))
+    cmd("pan -200 0")
+    check("moves along with the view", lambda: (px(585, 255), px(675, 345), color(px(385, 255))), (green, green, "red"))
+    cmd("zoom 1.5 0 0"); cmd("panto 0 0")
+    # The window is at 150,150 now and half as large again; the menu goes from 570,375 to 720,525.
+    check("and is as large as its window", lambda: (px(575, 380), px(715, 520), color(px(565, 370)), color(px(725, 530))),
+          (green, green, "red", "blue"))
+    move(690, 420)
+    xdo("click", 1)
+    check("a press on it arrives at the right place", lambda: (px(685, 415), px(685, 400)), ((255, 255, 255), green))
+    tell("close")
+    check("the menu is gone", lambda: color(px(685, 415)), "blue")
+
+    def told():
+        tell("where")
+        settle(0.05)
+        return next((w["title"] for w in cmd("state")["windows"] if w["title"].startswith("at ")), "")
+    check("it learns where it is on the screen now", told, "at 150,150")
+    tell("title X")
+    need("its title back", lambda: find("X"))
+    cmd("zoom 1 0 0"); cmd("panto 0 0")
+
+    # Rules, hooks and a free spot, like other windows.
+    cmd('rule { match app-id="xpaint"; open { size 260 140; tag 1 3 } }')
+    spawn([XPAINT, "Y", "300", "200", "30d030"], env=dict(wenv, DISPLAY=display, XPAINT_FREE="1"))
+    Y = need("another", lambda: find("Y"))
+    check("the rules count", (Y["width"], Y["height"], Y["tags"]), (260, 140, 5))
+    check("it does not cover the first", Y["x"] >= 400 or Y["x"] + 260 <= 100 or Y["y"] >= 300 or Y["y"] + 140 <= 100)
+    check("its hook ran", lambda: os.path.exists(SP + "/run/opened") and "Y" in open(SP + "/run/opened").read(), True)
+    cmd(f"close {Y['id']}")
+    need("it to close", lambda: find("Y") is None)
+    cmd("panto 0 0")
+
+    move(110, 110)
+    xdo("mousedown", 1)
+    # The app asks after the press; what the pointer does before uwc heard it is not part of the drag.
+    need("the resize to begin", lambda: cmd("state")["cursor"].get("shape") == "nw-resize")
+    move(60, 80)
+    check("its top left corner follows the pointer", rect, (50, 70, 350, 230))
+    xdo("mouseup", 1)
+    check("drawn at its new size", lambda: (color(px(70, 110)), color(px(390, 290))), ("red", "red"))
+
+    tell("maximize")
+    check("its own button maximizes it", rect, (0, 0, 1280, 800))
+    # (uwc's window is taller than the X screen it is in.)
+    check("over the whole screen", lambda: (color(px(5, 5)), color(px(1270, 710))), ("red", "red"))
+    tell("unmaximize")
+    check("and puts it back", rect, (50, 70, 350, 230))
+    check("drawn there", lambda: (color(px(70, 110)), color(px(1270, 710))), ("red", "blue"))
+    focus_x_window()
+    xdo("key", "a")
+    check("what is typed reaches it", lambda: px(300, 200), (0x20, 0xd0, 0x20))
+    # Bars follow along through `subscribe`.
+    news = SP + "/run/news"
+    with open(news, "w") as f:
+        spawn(["./target/debug/uwc", "msg", "subscribe"], stdout=f)
+    hears = lambda text: text in open(news).read()
+    check("a subscriber starts with the state", lambda: hears('"X"'), True)
+    tell("title Renamed")
+    check("a new title is news", lambda: hears('"Renamed"'), True)
+    paint("W", 100, 100, "30d030")
+    tell("urgent")
+    check("so is wanting attention", lambda: find("Renamed")["urgent"], True)
+    cmd(f"close {X}")
+    check("it closes", lambda: find("Renamed"), None)
+
+
+def ime():
+    """An input method's list of candidates is drawn over the windows, under the one that is typed into."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    B, A = paint("B", 400, 200, "3050d0"), paint("A", 300, 200, "d03030")
+    cmd(f"move {A} 100 100"); cmd(f"move {B} 100 310"); settled()
+    check("the other window is below it", at(150, 380), "blue")
+    spawn([PAINT, "--ime"])
+    check("the candidates cover it", lambda: (px(150, 340), px(450, 340)), ((0x20, 0xd0, 0x20), (0x30, 0x50, 0xd0)))
+    # An app that says where its text cursor is (50,30, 2x20) gets them right under it, at any zoom, on the screen.
+    T, green = paint("T", 300, 200, "d03030", "--typing"), (0x20, 0xd0, 0x20)
+    cmd(f"move {T} 600 100")
+    check("under the text cursor", lambda: (px(655, 155), px(655, 145), px(645, 155)), (green, (0xd0, 0x30, 0x30), (0xd0, 0x30, 0x30)))
+    cmd("zoom 0.5 0 0")
+    check("also when zoomed out", lambda: (px(330, 80), px(330, 70)), (green, (0xd0, 0x30, 0x30)))
+    cmd("home"); cmd(f"move {T} 600 680")  # (uwc's window is 800 px high.)
+    check("above it when there is no room below", lambda: (px(655, 620), px(655, 700), px(645, 715)), (green, green, (0xd0, 0x30, 0x30)))
+
+
+def notice():
+    """What is wrong with the config is on the screen until it is clicked away or fixed; so is the key mode."""
+    start("nonsense 1\n}\nmode \"resize\" { Escape { leave-mode; } }\nbinds { Alt+R { enter-mode \"resize\"; } }\noptions {")
+    # The box is at the top in the middle, 12 px down, with a red frame of 2 px.
+    frame, bg = (230, 64, 77), lambda p: p[0] > p[1] + 15
+    check("the error is shown", lambda: (px(640, 13), bg(px(640, 16))), (frame, True))
+    move(640, 30)
+    xdo("click", 1)
+    check("a click hides it", at(640, 13), "root")
+    with open(SP + "/scen.kdl") as f:
+        good = f.read().replace("nonsense 1", "border-width 3")
+    write("scen.kdl", good.replace("border-width 3", "rubbish 1"))
+    check("another error is shown again", lambda: px(640, 13), frame)
+    write("scen.kdl", good)
+    check("and it goes when that is fixed", at(640, 13), "root")
+    check("(the fixed config is in use)", lambda: cmd("get border-width")["value"], 3)
+    focus_x_window()
+    cmd("set message-scale 12")  # uwc's window is 800 px high, so only a big label is on the X screen
+    xdo("key", "alt+r")
+    need("the mode", lambda: cmd("state")["key_mode"] == "resize")
+    check("the key mode is shown", lambda: px(640, 680) != ROOT or px(560, 690) != ROOT)
+    xdo("key", "Escape")
+    check("and gone when it is left", lambda: (px(640, 680), px(560, 690)), (ROOT, ROOT))
+
+
+def cover():
+    """What a fullscreen window covers: everything below it in the stack, bars too, until something is over it."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    bar()
+    cover_kind = lambda x, y: (color(px(5, 10)), color(px(x, y)), color(px(640, 700)))
+    A = paint("A", 400, 300, "d03030")
+    bare = cover_kind(5, 200)[0]
+    cmd(f"fullscreen {A}"); settled()
+    check("fullscreen covers the bar", lambda: cover_kind(300, 200), ("red", "red", "black"))
+    B = paint("B", 300, 200, "3050d0")
+    cmd(f"panto 5000 5000"); cmd(f"move {B} 5500 5400"); settled()
+    check("a new window is over it, and the bar is back", lambda: cover_kind(600, 450), (bare, "blue", "black"))
+    check("its place takes the pointer", move(600, 450), {"window": B})
+    check("and next to it the fullscreen one does", move(300, 200), {"window": A})
+    xdo("click", 1)
+    check("a click on it brings it back over everything", lambda: cover_kind(600, 450), ("red", "black", "black"))
+    cmd(f"focus {B}"); settled()
+    check("focus from the keyboard does the opposite", lambda: cover_kind(600, 450), (bare, "blue", "black"))
+    cmd('rule { match title="C"; open { focus false; position 5100 5400 } }')
+    cmd(f"focus {A}")
+    C = paint("C", 300, 200, "30a030"); settled()
+    check("a window that does not take the keyboard opens under it", lambda: cover_kind(200, 500), ("red", "black", "black"))
+    cmd(f"close {A}")
+    need("A gone", lambda: all(w["id"] != A for w in cmd("state")["windows"])); settled()
+    check("and is there when that is gone", lambda: px(200, 500), (0x30, 0xa0, 0x30))
+    # One kept above stays over the one in use, for the eye and for the pointer.
+    cmd(f"above {B}"); cmd(f"focus {C}"); cmd(f"move {C} 5350 5350"); settled()
+    check("a window kept above is over the one in use", lambda: (px(620, 450), px(400, 450)), ((0x30, 0x50, 0xd0), (0x30, 0xa0, 0x30)))
+    check("and takes the pointer there", move(620, 450), {"window": B})
+    cmd(f"unabove {B}")
+    check("until it is not kept there", lambda: px(600, 480), (0x30, 0xa0, 0x30))
+
+
+def scroll():
+    """scroll-factor: what an app gets of the wheel."""
+    start("open-ms 0\n view-ms 0 }\ninput { mouse { scroll-factor 0.5 }; device \"nothing*\" { scroll-factor 7 }")
+    p = spawn([PAINT, "--mover", "S", "400", "300", "50d050"], stdout=subprocess.PIPE, text=True)
+    S = win("S")["id"]; settled()
+    check("over the window", move(640, 400), {"window": S})
+    xdo("click", 5)
+    check("half a notch", p.stdout.readline().strip(), "scroll 7.5")
+    write("scen.kdl", 'options { view-ms 0; mod-key "Alt" }\ninput { mouse { scroll-factor 0.5 }; device "*" { scroll-factor 2 } }')
+    cmd("reload")
+    xdo("click", 4)
+    # (Under Xvfb one click of the wheel comes in twice.)
+    down = next(line for line in p.stdout if line != "scroll 7.5\n")
+    check("a device's own factor, the other way", down, "scroll -30\n")
+
+
+def binds():
+    """The list of binds: up with show-binds, away with the next key or click."""
+    start("message-scale 1\n show-key-mode false\n focus-color \"#30c050\" }\nbinds { Alt+F1 { show-binds; }\n Alt+A title=\"Pan\" { pan-view \"left\"; }\n Alt+R { enter-mode \"m\"; } }\n"
+          "mode \"m\" { A { pan-view \"left\"; }")
+    paint("A", 300, 200, "d03030")
+    cmd("panto 9000 9000"); settled()
+    # The frame of the list, in the middle of the screen (the window is 1280x800).
+    def width():
+        row = shot().crop((0, 400, 1280, 401)).convert("RGB").tobytes()
+        row = [tuple(row[i:i + 3]) for i in range(0, len(row), 3)]
+        at = [x for x, p in enumerate(row) if p == (0x30, 0xc0, 0x50)]
+        return at[-1] - at[0] + 1 if at else 0
+    tap = lambda code: (cmd(f"key down {code}"), cmd(f"key up {code}"))
+    check("no list", width(), 0)
+    cmd("key down 56"); tap(59); cmd("key up 56")
+    # "Alt+F1", two spaces, "enter mode m": 20 characters of 6 px, less the last gap, and 9 px around it.
+    check("three binds", width, 137)
+    tap(45)
+    check("a key puts it away", width, 0)
+    cmd("key down 56"); tap(59); tap(59)
+    check("the same key too", width, 0)
+    x = cmd("state")["monitors"][0]["viewport"]["x"]
+    tap(59); tap(30); cmd("key up 56")
+    check("a bind still runs", lambda: (width(), cmd("state")["monitors"][0]["viewport"]["x"] < x), (0, True))
+    cmd("key down 56"); tap(19); tap(59); cmd("key up 56")
+    check("in a mode it lists that mode", width, (1 + 2 + 13) * 6 - 1 + 18)
+    xdo("click", 1)
+    check("a click puts it away", width, 0)
+
+
+def switcher():
+    """Alt+Tab: previews of the windows, live and in their colors, where the picked one has a frame."""
+    start("switcher-delay-ms 0\n view-ms 0\n open-ms 0\n focus-color \"#30c050\" }\nbinds { Alt+Tab { switch-windows; }")
+    A = paint("A", 1200, 600, "d03030")
+    B = paint("B", 300, 200, "3050d0")
+    cmd(f"focus {A}"); cmd("panto 9000 9000"); settled()
+    check("neither is in view", lambda: (color(px(520, 380)), color(px(760, 380))), ("root", "root"))
+    down = lambda key: cmd(f"key down {key}")
+    up = lambda key: cmd(f"key up {key}")
+    down(56); down(15); up(15)
+    # Two cells of 264 wide: the last used first, A at the left, fitted in 240 x 150.
+    check("previews of both", lambda: (color(px(508, 380)), color(px(772, 380))), ("red", "blue"))
+    check("the big one is as wide as fits, no higher", (color(px(396, 380)), color(px(508, 320)) == "red"), ("red", False))
+    green = lambda x, y: (lambda p: p[1] > 150 and p[0] < 80)(px(x, y))
+    check("the frame is around the second", (green(642, 380), green(378, 380)), (True, False))
+    down(15); up(15)
+    check("and then the first", lambda: (green(642, 380), green(378, 380)), (False, True))
+    paint("C", 300, 200, "d03030")  # not named as another: `paint` waits for the window by its title
+    check("a new window does not disturb it", len(cmd("state")["switcher"]["windows"]), 2)
+    move(772, 380); xdo("click", 1)
+    now = lambda: (cmd("state")["switcher"], cmd("state")["keyboard_focus"])
+    check("a click goes there", now, (None, {"window": B}))
+    up(56)
+    check("and letting go changes nothing", now(), (None, {"window": B}))
+
+
+def marks():
+    """Bars at the edges for windows outside the screen; the look of one that wants attention."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n offscreen-mark-size 6\n"
+          " border-color \"#00ff00\"\n focus-color \"#0000ff\"\n urgent-color \"#ff00ff\"")
+    A, B = paint("A", 300, 200, "d03030"), paint("B", 300, 200, "3050d0")
+    cmd(f"focus {A}"); cmd(f"move {A} 100 100"); cmd(f"move {B} 1300 300"); settled()
+    kind = lambda p: "green" if p[1] > 2 * p[0] and p[1] > 2 * p[2] else "blue" if p[2] > 2 * p[0] else "root" if p == ROOT else str(p)
+    # B is 20 px past the right edge.
+    check("a bar where it would come in", lambda: [kind(px(1276, y)) for y in (290, 310, 490, 510)], ["root", "green", "green", "root"])
+    check("6 px thick", lambda: (kind(px(1275, 400)), kind(px(1272, 400))), ("green", "root"))
+    check("strong when it is near", lambda: px(1276, 400)[1] > 240)
+    cmd(f"move {B} 5000 300")
+    check("faint when it is far", lambda: 60 < px(1276, 400)[1] < 140)
+    cmd(f"urgent {B}")
+    check("one that wants attention always shows", lambda: px(1276, 400), (255, 0, 255))
+    cmd("set offscreen-marks \"urgent\"")
+    check("also when only those do", lambda: px(1276, 400), (255, 0, 255))
+    cmd(f"not-urgent {B}")
+    check("and then the others do not", at(1276, 400), "root")
+    cmd("set offscreen-marks \"all\""); cmd(f"focus {B}"); settled(); cmd("home"); settled()
+    check("the focused one has its own color", lambda: kind(px(1276, 400)), "blue")
+    cmd("set border-width 4"); cmd(f"focus {A}"); cmd(f"move {B} 700 300"); cmd(f"urgent {B}")
+    check("the border shows that it wants attention", lambda: px(698, 400), (255, 0, 255))
 
 
 def drag():
@@ -592,7 +1086,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, glass, picture, titles]}
 
 # ---- running them --------------------------------------------------------------------------------
 

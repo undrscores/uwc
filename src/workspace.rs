@@ -1,7 +1,7 @@
 //! ext-workspace-v1: uwc's tags as workspaces, for bars and docks that speak the protocol.
 //!
 //! One workspace group (the monitor; there is one until multi-monitor), holding nine workspaces
-//! named "1".."9" with stable ids `uwc-tag-N` and 1-D coordinates. States: active (the tag is
+//! named "1".."9" (or as `tag N { name "..." }` says) with stable ids `uwc-tag-N` and 1-D coordinates. States: active (the tag is
 //! viewed) and urgent; tags are never hidden. Capabilities: activate and deactivate, applied on the
 //! client's `commit` as one change:
 //!
@@ -50,6 +50,8 @@ pub struct WorkspaceState {
     managers: Vec<Manager>,
     /// What clients were last told: the state bits of each tag.
     sent: Option<[u32; TAGCOUNT]>,
+    /// The names they have been told.
+    names: Vec<String>,
 }
 
 /// Which manager and tag a workspace handle stands for.
@@ -86,6 +88,12 @@ fn tag_states(state: &Uwc) -> [u32; TAGCOUNT] {
     })
 }
 
+/// What the tags are called: their number, unless the config has a name for them.
+fn tag_names(state: &Uwc) -> Vec<String> {
+    let name = |(i, l): (usize, &crate::config::TagLook)| l.name.clone().unwrap_or_else(|| (i + 1).to_string());
+    state.config.tag_looks.iter().enumerate().map(name).collect()
+}
+
 /// The new tag set for a batch of requests, or `None` to leave it alone.
 pub fn apply_batch(tagset: u32, batch: &[(usize, bool)]) -> Option<u32> {
     if batch.is_empty() {
@@ -109,10 +117,17 @@ impl Uwc {
         let states = tag_states(self);
         let changed = self.workspaces.sent != Some(states);
         self.workspaces.sent = Some(states);
+        let names = tag_names(self);
+        let renamed = self.workspaces.names != names;
         let outputs = self.workspace_outputs();
         let dh = self.display_handle.clone();
         for m in &mut self.workspaces.managers {
-            let mut any = changed;
+            let mut any = changed || renamed;
+            if renamed {
+                for (ws, name) in m.workspaces.iter().zip(&names) {
+                    ws.name(name.clone());
+                }
+            }
             if changed {
                 for (ws, s) in m.workspaces.iter().zip(states) {
                     ws.state(WsState::from_bits_truncate(s));
@@ -138,6 +153,7 @@ impl Uwc {
                 m.manager.done();
             }
         }
+        self.workspaces.names = names;
     }
 
     fn workspace_commit(&mut self, manager: &ExtWorkspaceManagerV1) {
@@ -174,6 +190,7 @@ impl GlobalDispatch<ExtWorkspaceManagerV1, ()> for Uwc {
             group.output_enter(o);
         }
         let states = tag_states(state);
+        let names = tag_names(state);
         let mut workspaces = Vec::new();
         for (tag, s) in states.iter().enumerate() {
             let data = WorkspaceData { manager: manager.id(), tag };
@@ -182,7 +199,7 @@ impl GlobalDispatch<ExtWorkspaceManagerV1, ()> for Uwc {
             };
             manager.workspace(&ws);
             ws.id(format!("uwc-tag-{}", tag + 1));
-            ws.name((tag + 1).to_string());
+            ws.name(names[tag].clone());
             ws.coordinates(((tag + 1) as u32).to_ne_bytes().to_vec());
             ws.state(WsState::from_bits_truncate(*s));
             ws.capabilities(WorkspaceCapabilities::Activate | WorkspaceCapabilities::Deactivate);

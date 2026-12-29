@@ -14,7 +14,7 @@ cargo run -- -s foot                 # nested (winit) when WAYLAND_DISPLAY/DISPL
 cargo run -- --headless 1280x720     # no display, for tests
 cargo run -- -t                      # validate the config and exit
 cargo test                           # unit tests + end-to-end tests against a headless uwc
-python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, PIL); section names run only those
+python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb (needs Xvfb, xdotool, PIL; Xwayland for its x11 section); section names run only those
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
@@ -29,7 +29,8 @@ src/options.rs     every option once: name, field, range -> parsing, set, get
 src/kdl.rs         the KDL subset parser (a port of uwm's kdl.h)
 src/state.rs       Uwc state: windows, tags, viewport, focus, actions
 src/handlers.rs    wayland protocol handlers
-src/input.rs       keyboard/pointer/drag handling and touchpad gestures (`gestures { }` in the config), backend-independent
+src/input.rs       pointer/drag handling and touchpad gestures (`gestures { }` in the config), backend-independent
+src/keys.rs        key binds, their repeat while held, key modes
 src/render.rs      the canvas as a list of render elements (zoom = RescaleRenderElement)
 src/protocol.rs    the IPC protocol, typed: Request (parsed from a line), the snapshot and events (serde)
 src/ipc.rs         control socket: connections, subscriptions, running requests
@@ -51,17 +52,56 @@ src/screencopy.rs  wlr-screencopy: output captures
 src/workspace.rs   ext-workspace-v1 (hand-written: smithay has none)
 src/scale.rs       sharp zoom: preferred render scale per window (fractional scale)
 src/session.rs     session restore (serde, JSON in XDG_STATE_HOME)
+src/bindlist.rs    the binds as people read them (show-binds, `uwc msg binds`)
+src/summon.rs      bringing a window here (summon) or starting and hiding it with one key (toggle-app)
+src/wheel.rs       scrolling that uwc keeps: wheel binds, zooming with Mod held
+src/windowed.rs    fullscreen inside the window
+src/swallow.rs     a program takes the place of the terminal it was started from
+src/switcher.rs    going to another window by when it was used (Alt+Tab), with previews
 src/sync.rs        explicit sync and dmabuf readiness (commits wait for the GPU)
 src/cursor.rs      the pointer image (xcursor theme, animated cursors, client surfaces, fallback arrow)
 src/output_management.rs  zwlr-output-management-v1: heads and apply
-src/output_power.rs       zwlr-output-power-management-v1: DPMS blanking
+src/output_power.rs       zwlr-output-power-management-v1: turning monitors off and on
+src/vrr.rs         when a monitor has a variable refresh rate
+src/frames.rs      which windows are in view, and so get to draw and to keep the screen on
+src/gamma.rs       zwlr-gamma-control-v1: the color ramps night lights set
 src/extras.rs      small protocols: cursor-shape, data-control, virtual keyboard, shortcuts inhibit, xdg-foreign, ...
+src/notice.rs      messages on the screen: config errors, the key mode
+src/text.rs        the pixel font uwc draws its own text with
+src/placement.rs   where new windows open
+src/marks.rs       bars at the edges of the screen for windows outside it
+src/group.rs       moving windows that lie together (drag-move-group, move-group)
+src/history.rs     the views you had, for view-back and view-forward
+src/maximize.rs    maximizing: filling the view, and going back
+src/resize.rs      resizing by dragging a corner or edge; the pointer's look during uwc's own drags
+src/dnd.rs         the drag-and-drop icon
 src/held.rs        what a pressed button, pen or finger holds, and where the pointer is for it
 src/tablet.rs      drawing tablets: when a pen talks to a client (tablet-v2) and when it is a mouse
 src/touch.rs       touchscreen input and its pan/pinch gesture maths
 src/virtual_pointer.rs  wlr-virtual-pointer
 src/ext_capture.rs ext-foreign-toplevel-list and ext-image-copy-capture (portal screen sharing)
-src/xwayland.rs    Xwayland: X11 windows as clients, clipboard/primary bridging
+src/focus.rs       what the keyboard is on: a surface, and its X11 window (which needs X input focus too)
+src/xwayland.rs    Xwayland: X11 windows as clients, their menus, where they are told to be, clipboard/primary bridging
+src/activation.rs  xdg-activation: who may take the focus
+src/background_effect.rs  ext-background-effect: the parts that ask for blur
+src/completions.rs `uwc completions`, and "did you mean"
+src/constraints.rs pointer constraints: confined and locked pointers
+src/doctor.rs      `uwc doctor`
+src/hints.rs       jump-hints and `jump`: labels on every window, fuzzy search
+src/hooks.rs       `hooks { }`: commands run on events, lid and tablet-mode switches
+src/hotzones.rs    actions in the corners and at the edges of the screen
+src/icon.rs        xdg-toplevel-icon
+src/idle.rs        when the screen may go off: inhibitors and activity
+src/ime.rs         input methods: their popup and where it goes
+src/menus.rs       menus of windows and bars, and their looks
+src/pick.rs        `uwc msg pick-window`
+src/picture.rs     `background-image`: a picture on the canvas
+src/pointer_warp.rs  wp-pointer-warp-v1
+src/sessionlock.rs ext-session-lock: the lock screen
+src/snap.rs        snapping while dragging, with guide lines
+src/titles.rs      titles over windows when zoomed far out
+src/toplevel_drag.rs  xdg-toplevel-drag: torn-off browser tabs
+src/widgets.rs     windows that are part of the canvas (`open { widget }`)
 src/backend/       udev (real session), winit (nested), headless (tests)
 tests/headless.rs  end-to-end: spawn uwc --headless, connect real wayland clients, drive over IPC
 ```

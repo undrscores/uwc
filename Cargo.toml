@@ -22,11 +22,15 @@ serde = { version = "1.0.229", features = ["derive"] }
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
 bitflags = "2"
+png = "0.18.1"
+zune-jpeg = "0.5.19"
 
 [dev-dependencies]
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+x11rb = "0.13"
 
 # smithay's debug assertions and overflow checks panic on client-controlled numbers (a layer surface's
 # margins, a positioner's offsets). Release builds, which is what a session runs, do not have those checks;

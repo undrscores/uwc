@@ -2,13 +2,22 @@
 // This file is built in as the default and documents every option; a config file only needs the
 // parts it changes. It lives at -c FILE, else $UWC_CONFIG, else ~/.config/uwc/config.kdl.
 //
-// A config with a `binds` section replaces the whole default one, so copy this file to start from.
-// Theming: `include "colors.kdl"` splices in another file's nodes; `vars { accent "#00aaff" }` names
-// colors, used as "$accent" anywhere a color goes.
+// `binds defaults=true { ... }` changes the keys it names and keeps the other binds of this file:
+//     binds defaults=true { Mod+T { spawn "kitty"; }  Mod+G { none; } }     // another terminal, and no Mod+G
+// A plain `binds { ... }` replaces them all; copy this file to start from.
+// Theming: `include "colors.kdl"` splices in another file's nodes (with optional=true it need not be there);
+// `vars { accent "#00aaff" }` names colors, used as "$accent" anywhere a color goes.
 
 options {
     // mod-key "Super"          // what `Mod` means in binds: Super (default), Alt, Ctrl, Shift
     sloppy-focus true           // focus follows the mouse
+    // An app that asks for the keyboard gets it (and the view goes there) when that comes from something you did, like
+    // clicking a link in another window; otherwise its window is only marked as wanting attention (urgent-color).
+    // "always" and "never" do what they say. Not uwm's option.
+    focus-on-activation "input"
+    // When all monitors are off (power-off-monitors below, `uwc msg dpms off`, an idle daemon), a key, a click or
+    // moving the pointer turns them on again. Not uwm's option.
+    wake-on-input true
     warp-cursor true            // keyboard focus changes move the pointer into the window
     border-width 2              // px of canvas; 0 = no border
     root-color "#222222"        // "#rrggbb" or "#rrggbbaa"
@@ -39,13 +48,35 @@ options {
     // terminal at opacity 0.8). The number is how far the blur reaches, in px of canvas (it scales with
     // zoom); 0 = none. Best set per window with a rule (match app-id="foot"; opacity 0.85; blur-radius 12).
     // The window's corner-radius clips it. Windows stacked on each other blur through each other, and a
-    // closing window's ghost is blurred too while it fades. Layer surfaces (bars) can ask for the same
-    // blur over ext-background-effect, with the global blur-radius. The result is cached while nothing
-    // behind changes.
+    // closing window's ghost is blurred too while it fades. The result is cached while nothing behind changes.
     blur-radius 0
+    // Windows, menus and bars can ask for blur behind parts of themselves (over ext-background-effect; a terminal
+    // with its own background blur setting, a bar's islands). This is how far that reaches; 0 = they do not get it.
+    requested-blur-radius 12
+    // The menus and tooltips of windows and bars, on their own; in a rule, those of what it matches.
+    menu-opacity 1              // 0-1, on top of the window's own opacity
+    menu-blur-radius 0          // blur behind all of a menu, 0 = only where it asks for it
+    menu-corner-radius 0        // of that blur, and of menus that come without a shadow (one with a shadow has drawn its own corners)
     blur-brightness 1           // what the blur does to the light behind: brightness multiplier (0-2)
     blur-saturation 1           // saturation multiplier (0-2)
     blur-noise 0                // speckle added to the blurred backdrop, 0-1; 0 = none
+    // Keep the screen on while a window is in view. Best in a rule, for a game played with a gamepad or a slide show:
+    //   rule { match app-id="steam_app_*" focused=true; inhibit-idle true }
+    // Programs that ask for this themselves (video players) get it too, also only while they are in view.
+    inhibit-idle false
+    // Keep a window out of screenshots, recordings and shared screens: they show a black box where it is. Meant for a
+    // rule, for a password manager or private chats: rule { match app-id="org.keepassxc.KeePassXC"; hide-from-capture true }
+    // Window previews in bars are captures too. The window's title is not hidden.
+    hide-from-capture false
+    // Swallowing: a program started from a terminal takes the terminal's place until it closes. For a rule on your
+    // terminal: rule { match app-id="foot"; swallow true }. A program that should open next to it as before:
+    // rule { match app-id="mpv"; open { swallow false } }. The terminal is minimized meanwhile: Mod+Shift+Y brings it
+    // back early.
+    swallow false
+    // Windowed fullscreen: when a program asks to be fullscreen (a video in a browser), it gets that inside its window,
+    // which stays where it is. For a rule: rule { match app-id="firefox"; windowed-fullscreen true }. By hand, for any
+    // window: Mod+Shift+E. Mod+E still makes a window really fullscreen.
+    windowed-fullscreen false
     // uwm's `grid` (a grid drawn on the canvas) is accepted so uwm themes load, and ignored: draw the
     // canvas grid with background-shader (see shaders/) and snap windows to it with snap-grid.
     // grid 32 "#1a1b26"
@@ -69,11 +100,25 @@ options {
     //     p and size in px of the output; the canvas point under p is view + p / zoom, so patterns can
     //     pan and zoom with the canvas. Drawn behind everything (root-color shows through alpha).
     background-shader ""
+    // A picture on the canvas (PNG or JPEG; "~/" and paths next to this file work): it pans and zooms with it. Behind
+    // the shader, which can let it show through; root-color shows through a picture with transparent parts. Another
+    // one fades in over layer-ms. Reloaded when the file changes. A wallpaper program (swaybg) would cover it.
+    //   mode "tile": repeated over the whole canvas; "once": one, its top-left corner at 0,0 of the canvas; "fill": the
+    //     plain wallpaper, covering each monitor and never moving.
+    //   scale: canvas px per pixel of the picture (not for fill).
+    //   parallax: how far it follows the view (not for fill): 1 = it is on the canvas, 0.5 = it moves and zooms half as
+    //     much, as if it lay farther away, 0 = it stays put.
+    background-image ""
+    background-image-mode "tile"
+    background-image-scale 1
+    background-image-parallax 1
     // All of these can be changed live over IPC:  set focus-gradient "#ff0000" "#0000ff" angle=45
     pan-step 200                // canvas px for the pan-view action
     open-ms 160                 // a new window fades in and grows from open-scale over this long; 0 = appears at once
     open-scale 0.92             // the size it starts at, 0.1 to 1
     move-ms 140                 // windows moved by key or IPC glide for about this long; 0 = jump. Dragging is always instant
+    layer-ms 120                // launchers, notifications, bars and wallpapers fade in over this long, and out if their program lets them; 0 = at once. Not uwm's option
+    bounce 0                    // windows that glide or open go a little past their place and swing back, as on a spring: 0 = not at all, 0.4 = playful, 1 = jelly. Not uwm's option
     tag-ms 140                  // windows that come into view with a tag switch fade in over this long; 0 = at once
     close-ms 160                // a closing window fades out (shrinking towards open-scale) over this long; 0 = vanishes at once. Its last frame is kept for the fade, with the decoration it closed with
     focus-ms 0                  // the focus look (border, shadow, dim) crossfades between the old and the new window over this long; 0 = jumps at once
@@ -85,29 +130,55 @@ options {
     snap-distance 8
     snap-grid 0                 // also snap to a grid of this many canvas px (0 = no grid); windows' edges win over the grid
     snap-color "#ff6ac1"        // the guide lines
-    // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns) lays the
+    // Maximizing (toggle-maximize, or an app's own button): the window fills what the screen shows of the canvas at
+    // that moment, minus bars, and goes back to where it was afterwards. It stays on the canvas when the view moves on.
+    maximize-gap 0              // canvas px around a maximized window
+    // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns, row, monocle) lays the
     // tag's windows out over what the screen shows now and keeps doing it as windows open and close; the area is fixed
-    // on the canvas, so panning moves and resizes nothing (run `tile` again to re-anchor it where you are). A window
-    // float (toggle-float, `open { float }` in a rule), or move or resize with the keys, leaves the layout; so does a
-    // window with one fixed size. With the mouse a tile is lifted: drop it on another tile to swap, inside the area to
-    // put it back, anywhere else to float it; resizing one moves the main split
+    // on the canvas, so panning moves and resizes nothing (run `tile` again to re-anchor it where you are). move-window
+    // makes a window change places with the one on that side, resize-window makes its side of the main split wider or
+    // narrower, tile-promote makes it the master. toggle-float (or `open { float }` in a rule) takes a window out of the
+    // layout; one with a fixed size never goes in. With the mouse a tile is lifted: drop it on another tile to swap,
+    // inside the area to put it back, anywhere else to float it; resizing one moves the main split
     // (the ratio) with the pointer. A window that cannot get as small as its slot is given the room it needs.
+    // `tile "row"` is an endless strip: windows side by side at full height, on past the edge of the screen, and the view
+    // goes along with the keyboard focus. A new window opens right of the one in use. move-window left / right steps
+    // a window along the row, resize-window, tile-ratio and the mouse make it wider or narrower.
+    // `tile "monocle"` gives every window the whole area, on top of each other: focus-direction steps through them.
     // `tile-once` arranges once and leaves the windows floating. `uwc msg tile ...` does the same from a
     // script. Not uwm's.
     tile-gap 12                 // px between the windows and the edge of the tile area
     tile-inner-gap 12           // px between neighbouring tiled windows
     tile-ratio 0.55             // the share the master column (or the first split) takes, 0.1 to 0.9; tile-ratio in binds changes it per tag
     tile-masters 1              // master-stack: windows in the master column
+    tile-row-width 0.5          // row: the share of the screen's width a window gets, 0.1 to 1
     per-window-layout false     // each window keeps the keyboard layout it was typed in (with several layouts in input { keyboard { xkb-layout "us,de" } }). Not uwm's option
     hot-zone-size 2             // hot zones (below) are this many px deep at the screen's corners and edges; 0 = off
     hot-zone-delay-ms 250       // the pointer has to rest in one this long, so passing by does nothing
     hint-keys "asdfghjkl"       // jump-hints labels windows with these keys (letters and digits; pairs when there are more windows than keys). Not uwm's option
     hint-scale 3                // size of a hint label, in screen px per font pixel
+    // Zoomed out further than this, every window on the canvas shows its title in letters that do not shrink along,
+    // so you see what is what; 0 = never. title-scale: screen px per font pixel.
+    title-below-zoom 0.4
+    title-scale 2
+    switcher-windows "all"      // the windows switch-windows (Alt+Tab) goes through: "all", or "tag" for the ones on the tags in view
+    switcher-delay-ms 120       // its previews show when the key is held this long, so a quick tap just switches
+    switcher-preview-size 150   // how high they are, in screen px
+    // A bar at the edge of the screen for every window that is outside it, where it would come in: in its border color
+    // (focus-color, urgent-color), fainter when it is far away. "urgent": only windows that want attention; "off".
+    // Not uwm's option.
+    offscreen-marks "all"
+    offscreen-mark-size 4       // how thick, in screen px
+    show-config-errors true     // what is wrong with the config (or a shader) in a box at the top of the screen, until it is fixed or clicked away
+    show-key-mode true          // the name of the key mode in use (enter-mode) at the bottom of the screen
+    message-scale 2             // size of those messages, in screen px per font pixel
     edge-pan-size 12            // dragging a window (Mod+drag) with the pointer this many px from a screen edge pans the view that way, the window with it; 0 = off. Not uwm's option
     edge-pan-speed 900          // ... at up to this many screen px per second, at the edge itself
     view-ms 180                 // eased view moves (pan and zoom keys, scroll zoom, center/fit, reveal, bookmarks, home) take about this long; 0 = jump. Dragging is always instant
+    view-history-ms 600         // view-back returns to views that were still for this long before they moved. Not uwm's option
     move-step 50                // canvas px for move-window / resize-window
-    zoom-scroll 1.1             // zoom factor per scroll notch with Mod held
+    group-gap 24                // drag-move-group and move-group take along the windows next to the one you move: with at most this many canvas px between them, and the ones next to those
+    zoom-scroll 1.1             // zoom factor per scroll notch with Mod held (a Mod+WheelUp bind goes first)
     // Sharp zoom: windows are asked to render at output scale x zoom (fractional scale), so zooming in
     // shows more detail instead of stretched pixels. They are asked once the zoom has stayed put for
     // zoom-settle-ms. The zoom factor they render for is kept between zoom-render-scale-min (below 1:
@@ -116,7 +187,12 @@ options {
     zoom-settle-ms 200
     zoom-render-scale-min 1
     zoom-render-scale-max 3
-    new-window-offset 32        // each new window on a tag is offset by this much from the last
+    // Where a window opens (unless a rule, a dialog's parent, the last session or a tiling layout says): "free" is the
+    // free spot nearest to the middle of the view, on the screen if there is one that is big enough, else right outside
+    // it and the view goes there; "center" is the middle of the view, on top of what is there. Not uwm's option.
+    new-window-placement "free"
+    new-window-gap 16           // canvas px between a new window and the others ("free")
+    new-window-offset 32        // each new window on a tag is offset by this much from the last ("center")
     // Remember the canvas across restarts: each tag's view and bookmarks, and where every window was
     // (by app-id and title; it goes back there when its app opens again, over rules' open { }).
     // Saved in ~/.local/state/uwc/session.json on quit and every few seconds. IPC: session save|forget.
@@ -127,6 +203,8 @@ options {
     // Programs started afterwards inherit them through XCURSOR_THEME / XCURSOR_SIZE.
     cursor-theme ""
     cursor-size 24
+    cursor-hide-typing false    // hide the pointer while you type into a window, until it is used again
+    cursor-hide-ms 0            // and after this long without use; 0 = never. A finger on the screen always hides it.
 
     // Real session (udev backend) only. These are on by default; turn one off when a driver gets it
     // wrong (NVIDIA has had trouble with each at some point). hardware-cursor and explicit-sync apply
@@ -150,6 +228,8 @@ options {
 //     transform "normal"         // normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270
 //     position 1920 0            // the top-left corner, in logical px (after scale); may be negative. Monitors that
 //                                // would overlap are pushed to the right; the pointer steps over gaps
+//     vrr "fullscreen"           // variable refresh rate (FreeSync, G-Sync): off, on, or only while a fullscreen
+//                                // window is on it, which spares monitors that flicker with it (`uwc msg vrr OUTPUT on`)
 //     off                        // don't use this output
 // }
 
@@ -161,6 +241,7 @@ options {
 //         xkb-options "ctrl:nocaps"
 //         repeat-rate 25
 //         repeat-delay 600
+//         numlock                    // Num Lock is on when uwc starts
 //     }
 //     touchpad {
 //         tap; tap-and-drag; drag-lock; natural-scroll; disable-while-typing   // flags, or `tap false`
@@ -171,20 +252,28 @@ options {
 //         accel-speed 0.0               // -1 to 1
 //         tap-button-map "lrm"          // lrm, lmr
 //         send-events "enabled"         // enabled, disabled, disabled-on-external-mouse
+//         scroll-factor 1.0             // apps scroll this much further
 //     }
 //     mouse { accel-profile "flat" }
+//     // One device, by its name (`uwc msg inputs` lists them; * and ? work), over what its kind says above:
+//     device "Apple Inc. Magic Trackpad*" { accel-speed 0.3; scroll-factor 0.7 }
 // }
 
 // Window rules. Every rule whose `match` fits a window applies, later rules over earlier ones.
 // - `match`: app-id / title are exact strings, or globs with * and ? ("org.gnome.*", "*YouTube*");
-//   tag=N, focused, pinned, fullscreen, urgent (true/false) look at the window as it is now. The
-//   properties of one match must all hold; several match lines are alternatives; no match = every window.
+//   tag=N, focused, pinned, fullscreen, maximized, above, widget, urgent (true/false) look at the window as it is
+//   now. The properties of one match must all hold; several match lines are alternatives; no match = every window.
+//   `uwc msg pick-window`, then a click on a window or a bar, tells what to match it with.
 // - `exclude`: same syntax; a window it fits is left out.
 // - `open { }`: what happens once, when the window appears:
 //       tag 3 5            the tags it opens on (default: the ones in view)
 //       size 900 600       canvas px
 //       position 3000 0    canvas px of its top-left corner (screen px when it also opens pinned)
 //       pinned / fullscreen / minimized    (minimized: it starts hidden, a scratchpad)
+//       above              it stays over the other windows, whichever you use (toggle-above, Mod+A)
+//       widget             it is part of the canvas: it lies under the other windows and the keyboard never goes to it.
+//                          Not in taskbars, layouts or the switcher either (a clock, a system monitor, a visualiser)
+//       maximized          it opens filling the view (`maximized false`: not even when the app wants to)
 //       float                              (keep it out of the tiling layouts, below)
 //       focus false        it does not take the keyboard
 //       scale 0.5          its own scale on the canvas (also scale-window / Mod+Ctrl+scroll)
@@ -192,7 +281,18 @@ options {
 //   shadow-*, focus-shadow-*, backdrop-color, opacity, inactive-opacity, inactive-dim, blur-radius, border-spin-ms,
 //   urgent-*): it applies to these windows live, and follows their state (e.g. match focused=false).
 // IPC: `rule { ... }` adds one until the next reload, `rule clear` removes those.
+// - Bars, menus and notifications have rules too, with `match namespace="waybar"` (a glob; `uwc msg state` has the
+//   names, in "layers") or `match layer="top"` (background, bottom, top, overlay). They get nothing from the options
+//   above by themselves; a rule can set opacity, corner-radius, border-width / -color / -gradient, shadow-*,
+//   backdrop-color, blur-* and hide-from-capture (they are left out of captures then).
 //
+// rule {
+//     match namespace="waybar"
+//     blur-radius 20
+//     corner-radius 12
+//     shadow-size 24
+// }
+// rule { match namespace="notifications"; hide-from-capture true }
 // rule {
 //     match app-id="mpv"
 //     open { pinned; size 640 360; position 20 20; focus false }
@@ -213,24 +313,55 @@ options {
 //     left         { view-previous; }
 // }
 
-// A tag's own look: the colour behind the canvas and the background shader, over the options above.
+// What a tag has of its own: a name (for bars that show workspaces), the layout it starts with (master-stack, dwindle,
+// spiral, columns, row, monocle; see tile-gap above), the colour behind the canvas, the background shader and the
+// background image.
 // tag 2 {
+//     name "web"
+//     layout "row"
 //     root-color "#1a1b26"
 //     background-shader "~/.config/uwc/shaders/aurora.glsl"
+//     background-image "~/pictures/map.png"
 // }
 
 // Hooks: a command (through sh -c) for an event, to script a desktop without a listener process. The
 // environment has UWC_EVENT and, for window events, UWC_WINDOW_ID, UWC_APP_ID, UWC_TITLE and UWC_TAGS
 // (a bit mask, tag 1 = 1); UWC_TAGSET is the tags in view. Events: window-open, window-close, focus,
-// tag-change, urgent. Commands run in the background.
+// tag-change, urgent; lid-close and lid-open of a laptop, tablet-mode-on and tablet-mode-off of one that folds over.
+// Commands run in the background. (logind may suspend the machine when the lid closes: see logind.conf.)
 // hooks {
 //     window-open "notify-send opened \"$UWC_TITLE\""
 //     tag-change  "pkill -RTMIN+8 waybar"
+//     lid-close   "uwc msg dpms off eDP-1"
+//     lid-open    "uwc msg dpms on eDP-1"
+//     tablet-mode-on "wvkbd-mobintl"
 // }
 
+// What to do once when uwc starts: any action, not run again when you save this file. (An executable
+// ~/.config/uwc/startup does the same for a normal session.)
+// startup {
+//     spawn "waybar"
+//     spawn-sh "swaybg -i ~/wallpaper.png"
+//     view-tag 2
+// }
+
+// Variables for the programs uwc starts: a value, or null to take one away.
+// environment {
+//     QT_QPA_PLATFORM "wayland"
+//     GTK_THEME null
+// }
+
+// `allow-when-locked=true` before the braces: the bind also works on a locked screen (spawn, spawn-sh and
+// next-layout only). `repeat=true` or `repeat=false`: whether it runs again and again while the key is held, at
+// the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows, scale-window and
+// tile-ratio repeat by themselves.
+// A modifier alone is a tap: `Mod { spawn "fuzzel"; }` runs when Super is let go and nothing else was pressed,
+// clicked or scrolled meanwhile. `on-release=true` does it for any key, whatever happened since; for push to talk:
+//     F13 { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0"; }
+//     F13 on-release=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 1"; }
 binds {
-    Mod+T { spawn "foot"; }
-    Mod+Return { spawn "foot"; }
+    Mod+T title="Terminal" { spawn "foot"; }
+    Mod+Return title="Terminal" { spawn "foot"; }
     Mod+Q { close-window; }
     Mod+Shift+Q { quit; }
     Ctrl+Alt+BackSpace { quit; }
@@ -254,15 +385,21 @@ binds {
     // Zoom out, label every window, type a label to glide to that window at the zoom you came from
     // (Escape cancels). From a script: `uwc msg jump QUERY` fuzzy-finds a window by app-id and title.
     Mod+Slash { jump-hints; }
+    // All of these on the screen, until the next key or click. `title="..."` on a bind says what it is called there
+    // (Mod+T title="Terminal" { ... }); title="" leaves it out. `uwc msg binds` has them for a launcher.
+    Mod+F1 { show-binds; }
     // A VM or remote desktop can ask for every key (keyboard-shortcuts-inhibit); this takes them back, and
     // is the one bind that still works while they are held.
     Mod+Shift+Escape { toggle-shortcuts-inhibit; }
     Mod+C { center-window; }
     Mod+M { fit-window; }
     Mod+E { toggle-fullscreen; }
-    // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns and off for the tag in
+    Mod+Shift+E { toggle-windowed-fullscreen; } // the program thinks it is fullscreen, its window stays as it is
+    Mod+Shift+M { toggle-maximize; }    // fill what the screen shows, under the bar; again: back to where it was
+    // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns, row, monocle and off for the tag in
     // use; windows tile over what the screen shows now. Mod+Shift+G floats or re-tiles the focused window.
-    Mod+G { tile-cycle; }
+    Mod+G { tile-cycle; }                       // only some of them: tile-cycle "master-stack" "row" "off"
+    Mod+Shift+Return { tile-promote; }          // make it the master
     Mod+Alt+G { tile-once "master-stack"; }     // arrange once, then leave the windows floating
     Mod+Shift+G { toggle-float; }
     Mod+Shift+bracketleft { tile-ratio -0.05; } // a smaller / larger master column
@@ -271,8 +408,13 @@ binds {
     Mod+Ctrl+bracketright { tile-masters 1; }
     Mod+Space { next-layout; }          // the next keyboard layout (input { keyboard { xkb-layout "us,de" } }); `uwc msg state` reports it
     Mod+Shift+Space { toggle-pin; }     // keep on screen while the view moves, unzoomed, on every tag
+    Mod+A { toggle-above; }             // keep over the other windows, whichever you use (a fullscreen one still covers it)
     Mod+Y { minimize-window; }          // hide the focused window until restored (a scratchpad)
     Mod+Shift+Y { restore-window; }     // bring back the one hidden last
+    // One key for one program: the first time it starts it, then it brings its window to where you are, or hides it when
+    // it has the keyboard. First the window's app-id (* and ? work), then the command. Give it a size and a place on the
+    // screen with a rule: rule { match app-id="scratch"; open { pinned; float; size 1000 500; position 100 40 } }
+    Mod+grave title="Drop-down terminal" { toggle-app "scratch" "foot" "--app-id=scratch"; }
     Mod+minus { zoom 0.8; }
     Mod+equal { zoom 1.25; }
     Mod+Shift+0 { zoom-reset; }
@@ -306,6 +448,15 @@ binds {
     Mod+Alt+Shift+9 { bookmark-save 9; }
 
     Mod+Tab { view-previous; }
+    // To the window used before this one: hold Alt and press Tab again for the ones before that, Shift for the other
+    // way round, the arrow keys too; let go of Alt to go there, Escape to stay. The switcher-* options are about this.
+    Alt+Tab { switch-windows; }
+    Alt+Shift+Tab { switch-windows-back; }
+    // Back to the view (and tags) before the last move, and forward again; also with the buttons at the side of a mouse.
+    Mod+bracketleft { view-back; }
+    Mod+bracketright { view-forward; }
+    Mod+MouseBack { view-back; }
+    Mod+MouseForward { view-forward; }
     Mod+0 { view-all; }
     Mod+1 { view-tag 1; }
     Mod+Ctrl+1 { toggle-view-tag 1; }
@@ -335,10 +486,34 @@ binds {
     Mod+Ctrl+9 { toggle-view-tag 9; }
     Mod+Shift+9 { send-to-tag 9; }
 
+    Mod+R { enter-mode "resize"; }      // see `mode` below
+    Mod+Shift+P allow-when-locked=true { power-off-monitors; } // until the next input (wake-on-input)
+
+    // Media keys: volume (wireplumber), player (playerctl), backlight (brightnessctl). Each does nothing without
+    // its program.
+    XF86AudioRaiseVolume title="Volume up" allow-when-locked=true repeat=true { spawn "wpctl" "set-volume" "-l" "1.0" "@DEFAULT_AUDIO_SINK@" "5%+"; }
+    XF86AudioLowerVolume title="Volume down" allow-when-locked=true repeat=true { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%-"; }
+    XF86AudioMute title="Sound off / on" allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"; }
+    XF86AudioMicMute title="Microphone off / on" allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
+    XF86AudioPlay title="Play / pause" allow-when-locked=true { spawn "playerctl" "play-pause"; }
+    XF86AudioNext title="Next track" allow-when-locked=true { spawn "playerctl" "next"; }
+    XF86AudioPrev title="Previous track" allow-when-locked=true { spawn "playerctl" "previous"; }
+    XF86MonBrightnessUp title="Screen brighter" allow-when-locked=true repeat=true { spawn "brightnessctl" "set" "5%+"; }
+    XF86MonBrightnessDown title="Screen darker" allow-when-locked=true repeat=true { spawn "brightnessctl" "set" "5%-"; }
+    // Screenshots: the whole screen to a file in your pictures folder (grim), or an area you select to the
+    // clipboard (slurp, wl-copy).
+    Print title="Screenshot to a file" { spawn "grim"; }
+    Shift+Print title="Screenshot of an area" { spawn-sh "grim -g \"$(slurp)\" - | wl-copy"; }
+
     // mouse
     Mod+MouseLeft { drag-move; }
+    Mod+Shift+MouseLeft { drag-move-group; }    // with the windows next to it (group-gap); move-group "left" does it with keys
     Mod+MouseMiddle { drag-pan; }
-    Mod+MouseRight { drag-resize; }
+    Mod+MouseRight { drag-resize; }     // by the corner nearest to the pointer; the opposite one stays
+    // Scrolling: WheelUp, WheelDown, WheelLeft and WheelRight take any action, once per notch (or 50 px on a touchpad).
+    // `cycle-tag "next" "used"` skips the tags without windows.
+    Mod+Shift+WheelUp { cycle-tag "previous"; }
+    Mod+Shift+WheelDown { cycle-tag "next"; }
 
     // VT switching (in a real session); do not remove unless you know what a VT is
     Ctrl+Alt+XF86Switch_VT_1 { switch-vt 1; }
@@ -353,6 +528,25 @@ binds {
     Ctrl+Alt+XF86Switch_VT_10 { switch-vt 10; }
     Ctrl+Alt+XF86Switch_VT_11 { switch-vt 11; }
     Ctrl+Alt+XF86Switch_VT_12 { switch-vt 12; }
+}
+
+// Key modes: after `enter-mode "NAME"` plain keys are the commands of `mode "NAME" { }`, until Escape,
+// `leave-mode` or the same enter-mode again. The binds above still work; no other key reaches a program.
+// `uwc msg state` reports the mode in use (`key_mode`) for bars.
+mode "resize" {
+    H { resize-window "left"; }
+    L { resize-window "right"; }
+    K { resize-window "up"; }
+    J { resize-window "down"; }
+    Left { resize-window "left"; }
+    Right { resize-window "right"; }
+    Up { resize-window "up"; }
+    Down { resize-window "down"; }
+    Shift+H { move-window "left"; }
+    Shift+L { move-window "right"; }
+    Shift+K { move-window "up"; }
+    Shift+J { move-window "down"; }
+    Return { leave-mode; }
 }
 
 // Touchpad gestures: `swipe N` / `pinch N` with N fingers, a swipe optionally with a direction.

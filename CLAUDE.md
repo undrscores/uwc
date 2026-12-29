@@ -17,7 +17,7 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
   `XDG_STATE_HOME` (the session file) at temp dirs; keep it that way for anything new that writes state.
 - `tests/nested.py` checks drawing and real pointer input: uwc nested in Xvfb with software GL, `examples/paint`
   clients, `xdotool` moving the X pointer, pixels read from Xvfb's framebuffer file, focus read over IPC
-  (needs Xvfb, xdotool, python3-pil). Run it after touching rendering, stacking or hit-testing, and
+  (needs Xvfb, xdotool, python3-pil, and Xwayland for the `x11` section, which is skipped without). Run it after touching rendering, stacking or hit-testing, and
   extend it rather than looking at screenshots by hand. Sample pixels away from paint's 10 px lighter frame.
   Sections are independent (own Xvfb and uwc) and run in parallel; `nested.py blur drag` runs only those. Never
   sleep for something to happen (slow CI runners broke that): `check` with a function polls; `settle` is only for
@@ -42,12 +42,13 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
   pinned/fullscreen windows and layer surfaces); `Uwc.cursor` is screen px.
 - While something is pressed, its surface keeps the events (`held.rs`): work out where the pointer is for it with
   `held_at`, not from what `under` finds now, which may be in the other space.
-- Input no test backend produces is simulated over IPC (`swipe-*`, `pinch-*`, `pen`, `touch`), through the same
-  functions the libinput events end in.
+- Input no test backend produces is simulated over IPC (`swipe-*`, `pinch-*`; `key`, `pen`, `touch` only with
+  `UWC_DEBUG_INPUT=1`, since they could type into a terminal), through the same functions the libinput events end in.
 - Panning only changes the viewport; it never reconfigures clients and never changes keyboard focus. Keyboard/IPC focus
   changes reveal (`reveal`/`focus_and_reveal`); mouse clicks and sloppy focus do not.
-- Anything that needs a new frame calls `damage()` (sets `redraw`, marks IPC dirty). IPC subscribers get one snapshot
-  per event-loop turn (`ipc_flush`).
+- Anything that needs a new frame calls `damage()` (sets `redraw`, marks IPC dirty). IPC subscribers get at most one
+  snapshot per 15 ms (`ipc_flush`). Work that goes through every window belongs behind `turn_changed()` in main.rs, not
+  in every turn of the event loop: a mouse moves a thousand times a second.
 - Adding an option: a field (in `rules::Deco` if it is about how a window looks, else `Config`) and one line in a
   table in `options.rs` (name, field, range); that gives parsing, range checks, `set` and `get`. Then document it in
   `config.def.kdl` (a test fails until you do). A new value type implements `OptValue`.

@@ -27,7 +27,7 @@ use smithay::{
 
 use crate::{
     backend::Backend,
-    state::{Ghost, Uwc},
+    state::{Ghost, Pass, Plane, Uwc},
 };
 
 /// The shm format captures are offered in (ARGB8888, which every client supports).
@@ -194,8 +194,14 @@ impl Uwc {
         }
         let deco = self.deco_for(c);
         let focused = self.focus == Some(c.id);
-        let (id, canvas, pin, pin_mon, scale, fullscreen, fs_mon) =
-            (c.id, c.canvas, c.pin, c.pin_mon, c.scale, c.fullscreen, c.fs_mon);
+        let blur = self.window_blur(c, &deco);
+        let plane = Plane::Pass(match c.fullscreen {
+            true => Pass::Fullscreen,
+            _ if self.in_pass(self.mon_of(c), Pass::Over).any(|o| o.id == c.id) => Pass::Over,
+            _ => Pass::Canvas,
+        });
+        let (canvas, pin, pin_mon, scale, fullscreen, fs_mon) =
+            (c.canvas, c.pin, c.pin_mon, c.scale, c.fullscreen, c.fs_mon);
         let px = Size::from(((size.w as f64 * k).round() as i32, (size.h as f64 * k).round() as i32));
         let buffer = self
             .with_renderer(|state, r| {
@@ -217,13 +223,15 @@ impl Uwc {
             scale,
             fullscreen,
             fs_mon,
+            plane,
             deco,
             focused,
             alpha: 1.0,
             scale_fx: 1.0,
+            shrink_to: self.config.open_scale,
             fade_ms: self.config.close_ms,
             deco_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
-            key: id,
+            blur,
         })
     }
 
@@ -238,6 +246,11 @@ impl Uwc {
             // The geometry's top-left at 0,0 (the surface may start further out, e.g. client shadows).
             let g = c.geo_loc().to_f64().to_physical(scale);
             let at: Point<i32, Physical> = Point::<f64, Physical>::from((-g.x, -g.y)).to_i32_round();
+            if state.deco_for(c).hide_from_capture {
+                let all = Rectangle::from_size(size).to_f64();
+                let black = crate::render::black_box(None, &c.deco_ids[1], state.deco_commit, all, 0.0);
+                return render_to_shm(r, &[black], size, scale, buffer);
+            }
             let elements = c.render_content(r, at, scale, 1.0);
             render_to_shm(r, &elements, size, scale, buffer)
         });

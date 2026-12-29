@@ -4,20 +4,28 @@
 mod activation;
 mod backend;
 mod background_effect;
+mod bindlist;
 mod blur;
 mod canvas;
 mod capture;
+mod completions;
 mod config;
 mod constraints;
 mod cursor;
 mod deco;
+mod dnd;
 mod doctor;
 mod export;
 mod ext_capture;
 mod extras;
+mod focus;
+mod frames;
+mod gamma;
+mod group;
 mod handlers;
 mod held;
 mod hints;
+mod history;
 mod hooks;
 mod hotzones;
 mod icon;
@@ -26,16 +34,26 @@ mod ime;
 mod input;
 mod ipc;
 mod kdl;
+mod keys;
 mod layer;
 mod layout;
+mod marks;
+mod maximize;
+mod menus;
 mod monitors;
+mod notice;
 mod options;
 mod output_management;
 mod output_power;
+mod pick;
+mod picture;
+mod placement;
+mod pointer_warp;
 mod presentation;
 mod protocol;
 mod protocols;
 mod render;
+mod resize;
 mod rules;
 mod sandbox;
 mod scale;
@@ -44,12 +62,22 @@ mod session;
 mod sessionlock;
 mod snap;
 mod state;
+mod summon;
+mod swallow;
+mod switcher;
 mod sync;
 mod tablet;
+mod text;
 mod tiling;
+mod titles;
+mod toplevel_drag;
 mod toplevels;
 mod touch;
 mod virtual_pointer;
+mod vrr;
+mod wheel;
+mod widgets;
+mod windowed;
 mod workspace;
 mod xwayland;
 
@@ -70,6 +98,7 @@ use crate::{config::Config, state::Uwc};
 const USAGE: &str = "usage: uwc [-c FILE] [-s CMD] [-t] [--backend udev|winit] [--headless [WxH]]
        uwc msg [-p] COMMAND...   talk to a running uwc (`uwc msg --help` lists the commands)
        uwc doctor [-c FILE]      check what a real session needs (seat, GPU, NVIDIA, libraries) and say what to fix
+       uwc completions SHELL     print completions for bash, zsh or fish (`make install` puts them in place)
   -c, --config FILE   config file (default: $UWC_CONFIG, else ~/.config/uwc/config.kdl)
   -s CMD              run CMD (through sh) once the compositor is up
   -t, --check-config  validate the config and exit
@@ -150,6 +179,14 @@ fn main() {
     if argv.first().map(String::as_str) == Some("doctor") {
         std::process::exit(if doctor::main(&argv[1..]) { 0 } else { 1 });
     }
+    if argv.first().map(String::as_str) == Some("completions") {
+        let script = argv.get(1).and_then(|shell| completions::script(shell));
+        let Some(script) = script else {
+            eprintln!("usage: uwc completions bash|zsh|fish");
+            std::process::exit(1);
+        };
+        return print!("{script}");
+    }
     if let Err(e) = run() {
         // One readable line: this is what someone starting a session from a TTY sees.
         eprintln!("uwc: {e:#}");
@@ -182,13 +219,18 @@ fn run() -> Result<()> {
         }
     }
 
-    let cfg = Config::load(path.as_deref()).context("config")?;
+    // A session starts with what is right in the config and shows what is not: see `config_error`.
+    let (cfg, wrong) = Config::load_what_works(path.as_deref());
+    for w in &wrong {
+        tracing::error!("config: {w}");
+    }
     let mut event_loop: EventLoop<Uwc> = EventLoop::try_new()?;
     let display: Display<Uwc> = Display::new()?;
     let mut state = Uwc::new(display, event_loop.handle(), event_loop.get_signal(), cfg, path)?;
     let handle = event_loop.handle();
 
-    state.apply_input_config();
+    state.config_error = Some(wrong.join("\n")).filter(|e| !e.is_empty());
+    state.apply_input_config(None);
 
     let nested = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
     let kind = args.backend.unwrap_or(if nested { BackendKind::Winit } else { BackendKind::Udev });
@@ -228,6 +270,10 @@ fn run() -> Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
+    // Without Xwayland a nested uwc leaves the X server it runs in to its programs.
+    if let Some(d) = &state.x11_display {
+        std::env::set_var("DISPLAY", d);
+    }
     std::env::set_var("UWC_SOCKET", &state.ipc.path);
     std::env::set_var("XDG_CURRENT_DESKTOP", "uwc");
     std::env::set_var("XDG_SESSION_TYPE", "wayland");
@@ -241,6 +287,7 @@ fn run() -> Result<()> {
         state.ipc.path.display()
     );
 
+    state.run_startup();
     if let Some(cmd) = &args.startup {
         state.spawn("sh", &["-c".to_string(), cmd.clone()]);
     }
@@ -285,13 +332,23 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
     loop {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             event_loop.run(None, &mut *state, |state| {
+                state.vrr_update();
                 state.udev_render();
-                state.sync_scales();
-                state.workspace_refresh();
-                state.toplevels_refresh();
+                state.winit_wake();
+                if state.turn_changed() {
+                    state.sync_scales();
+                    state.x11_sync();
+                    state.workspace_refresh();
+                    state.toplevels_refresh();
+                    state.idle_update();
+                }
+                // Titles are in the IPC state too, so what changes this list marks that.
+                if state.ipc.dirty {
+                    state.ext_toplevels_refresh();
+                }
                 state.screencopy_flush();
-                state.ext_toplevels_refresh();
                 state.ext_capture_flush();
+                state.history_note();
                 state.ipc_flush();
                 let _ = state.display_handle.flush_clients();
             })

@@ -1,5 +1,5 @@
-//! ext-background-effect-v1: a surface (a bar, through wlr-layer-shell) asks for the background
-//! behind it to be blurred (the `blur` capability). The radius is uwc's own `blur-radius` option;
+//! ext-background-effect-v1: a surface (a window, a menu, a bar) asks for the background behind it to be
+//! blurred (the `blur` capability). How far is uwc's own `requested-blur-radius` (or `blur-radius`) option;
 //! the client only says which part of its surface (`set_blur_region`; null or empty = no blur).
 //! uwc blurs just that region under the surface, the same way as a blurred window (blur.rs), so a bar can
 //! be translucent with a real backdrop, also when it is a few rounded islands with nothing between them.
@@ -8,10 +8,11 @@
 //! with the buffer it was made for.
 
 use smithay::{
+    backend::renderer::utils::with_renderer_surface_state,
     reexports::wayland_server::{
         protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
     },
-    utils::{Logical, Rectangle, Size},
+    utils::{Logical, Rectangle},
     wayland::compositor::{get_region_attributes, with_states, Cacheable, RectangleKind},
 };
 use wayland_protocols::ext::background_effect::v1::server::{
@@ -87,17 +88,16 @@ pub struct BgEffectSurfaceData {
 }
 
 impl Uwc {
-    /// The `ext_background_effect_manager_v1` global, hidden from sandboxed clients like the
-    /// layer shell (only they have surfaces that could ask).
+    /// The `ext_background_effect_manager_v1` global. Sandboxed apps may ask too: it shows them nothing.
     pub fn bg_effect_new(dh: &DisplayHandle) {
         dh.create_global::<Uwc, ExtBackgroundEffectManagerV1, ()>(1, ());
     }
 
-    /// The blur `surface` (of this size) asked for behind it: the key of its textures, and the rects to
+    /// The blur `surface` asked for behind it: the key of its textures, and the rects to
     /// blur, which do not overlap and are inside the surface. None when there is nothing to blur.
-    pub fn bg_effect_of(&self, surface: &WlSurface, size: Size<i32, Logical>) -> Option<(u32, Vec<Rect>)> {
+    pub fn bg_effect_of(&self, surface: &WlSurface) -> Option<(u32, Vec<Rect>)> {
         let key = self.bg_effect.get(surface)?.key;
-        let all = Rectangle::from_size(size);
+        let all = Rectangle::from_size(with_renderer_surface_state(surface, |s| s.surface_size()).flatten()?);
         let rects: Vec<Rect> = with_states(surface, |s| {
             let mut state = s.cached_state.get::<BlurRegion>();
             state.current().0.iter().filter_map(|r| r.intersection(all)).filter(|r| !r.is_empty()).collect()
@@ -112,10 +112,6 @@ fn set_region(surface: &WlSurface, region: BlurRegion) {
 }
 
 impl GlobalDispatch<ExtBackgroundEffectManagerV1, ()> for Uwc {
-    fn can_view(client: Client, _: &()) -> bool {
-        !crate::sandbox::is_sandboxed(&client)
-    }
-
     fn bind(
         _: &mut Uwc,
         _: &DisplayHandle,

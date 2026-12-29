@@ -52,9 +52,22 @@ pub struct SavedWindow {
     /// Kept out of the tiling layouts. Absent in sessions written before it was saved (a rule decides then).
     #[serde(default)]
     pub floating: Option<bool>,
+    #[serde(default)]
+    pub above: bool,
+    /// Maximized: what it goes back to (`x` to `height` above are its maximized ones).
+    #[serde(default)]
+    pub maximized: Option<SavedBefore>,
     /// Stands for the window in a tiling order (`TileState::order`) until its app opens.
     #[serde(skip)]
     pub stand_in: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedBefore {
+    pub x: f64,
+    pub y: f64,
+    /// Width and height; without them the client picks, around `x`,`y`.
+    pub size: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -98,6 +111,9 @@ pub struct SavedTiling {
     /// The windows in layout order, first = master, as indices into `Session::windows`.
     #[serde(default)]
     pub order: Vec<usize>,
+    /// The row layout: the windows with a width of their own, by the same indices.
+    #[serde(default)]
+    pub widths: Vec<(usize, f64)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -147,9 +163,13 @@ impl SavedWindow {
         open.scale = Some(self.scale);
         open.minimized = self.minimized;
         open.fullscreen = self.fullscreen;
+        open.maximized = Some(self.maximized.is_some());
+        open.before =
+            self.maximized.map(|b| crate::maximize::Maximized::new((b.x, b.y).into(), b.size.map(Into::into)));
         open.pin_mon = self.pin_mon;
         open.fs_mon = self.fs_mon;
         open.float = self.floating.unwrap_or(open.float);
+        open.above = self.above;
     }
 }
 
@@ -179,11 +199,17 @@ impl Uwc {
                     tags: c.tags,
                     pinned: c.pin.is_some(),
                     scale: c.scale,
-                    minimized: c.minimized != 0,
+                    minimized: c.minimized != 0 && c.swallowed_by.is_none(),
                     fullscreen: c.fullscreen,
                     pin_mon: c.pin_mon,
                     fs_mon: c.fs_mon,
                     floating: Some(c.floating),
+                    above: c.above,
+                    maximized: c.maximized.map(|m| SavedBefore {
+                        x: m.at.x,
+                        y: m.at.y,
+                        size: m.size.map(|s| (s.w, s.h)),
+                    }),
                     stand_in: 0,
                 };
                 (c.id, w)
@@ -220,6 +246,7 @@ impl Uwc {
                         w: t.area.size.w,
                         h: t.area.size.h,
                         order: t.state.order.iter().filter_map(place).collect(),
+                        widths: t.state.widths.iter().filter_map(|(id, w)| Some((place(id)?, *w))).collect(),
                     })
                 })
                 .collect(),
@@ -293,11 +320,17 @@ impl Uwc {
         if s.tagset & crate::canvas::ALLTAGS != 0 {
             self.tagset = s.tagset & crate::canvas::ALLTAGS;
         }
+        // A tag that had windows then had them in the layout it has below, or in none.
+        let used = s.windows.iter().fold(0, |tags, w| tags | w.tags);
+        for (tag, t) in self.tiling.tags.iter_mut().enumerate() {
+            t.begun = used & (1 << tag) != 0;
+        }
         for (tag, saved) in s.tiling.iter().take(TAGCOUNT).enumerate() {
             let Some(st) = saved else { continue };
             let Some(layout) = crate::layout::Layout::parse(&st.layout) else { continue };
             let t = &mut self.tiling.tags[tag];
             t.state.layout = Some(layout);
+            t.begun = true;
             t.state.ratio = st.ratio.map(|r| r.clamp(crate::tiling::MIN_RATIO, crate::tiling::MAX_RATIO));
             t.state.masters = st.masters.map(|n| n.clamp(1, crate::tiling::MAX_MASTERS));
             t.area = smithay::utils::Rectangle::new((st.x, st.y).into(), (st.w.max(1), st.h.max(1)).into());
@@ -305,6 +338,9 @@ impl Uwc {
             let mut seen = std::collections::HashSet::new();
             let order = st.order.iter().filter(|&&w| w < s.windows.len() && seen.insert(w));
             t.state.order = order.map(|&w| STAND_INS + w as u32).collect();
+            let widths = st.widths.iter().filter(|(w, _)| *w < s.windows.len());
+            let share = |w: f64| w.clamp(crate::tiling::MIN_RATIO, 1.0);
+            t.state.widths = widths.map(|&(w, s)| (STAND_INS + w as u32, share(s))).collect();
         }
         tracing::info!("session: {} remembered windows from {}", s.windows.len(), path.display());
         self.session_pool = s.windows;
@@ -322,7 +358,7 @@ impl Uwc {
         let saved = take(&mut self.session_pool, &c.app_id(), &c.title())?;
         let id = c.id;
         for t in &mut self.tiling.tags {
-            t.state.order.iter_mut().filter(|o| **o == saved.stand_in).for_each(|o| *o = id);
+            t.state.rename(saved.stand_in, id);
         }
         Some(saved)
     }
@@ -356,7 +392,9 @@ mod tests {
             fullscreen: false,
             pin_mon: 0,
             fs_mon: 0,
+            maximized: None,
             floating: Some(false),
+            above: false,
             stand_in: 0,
         }
     }
@@ -395,6 +433,7 @@ mod tests {
                     w: 1920,
                     h: 1080,
                     order: vec![0],
+                    widths: vec![(0, 0.75)],
                 }),
             ],
             windows: vec![w("foot", "a")],

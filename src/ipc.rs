@@ -7,10 +7,15 @@ use std::{
     io::{ErrorKind, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Map, Value};
-use smithay::reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction};
+use smithay::reexports::calloop::{
+    generic::Generic,
+    timer::{TimeoutAction, Timer},
+    Interest, LoopHandle, Mode, PostAction,
+};
 
 use crate::{
     canvas::{Viewport, TAGCOUNT},
@@ -30,9 +35,29 @@ pub struct Ipc {
     pub path: PathBuf,
     conns: Vec<Conn>,
     next: u32,
-    /// Something a subscriber would see changed; flushed once per event-loop turn.
+    /// Something a subscriber would see changed (this turn of the event loop).
     pub dirty: bool,
+    /// Only the pointer moved.
+    pub pointer: bool,
+    news: News,
 }
+
+/// What the subscribers were told, and still have to be.
+#[derive(Debug, Default)]
+struct News {
+    /// When they last got a snapshot.
+    sent: Option<Instant>,
+    /// They are to get one, not before the gap is over.
+    due: bool,
+    /// A timer will see to it.
+    armed: bool,
+}
+
+/// A snapshot lists every window, so while something moves (a thousand times a second with some mice) subscribers get
+/// one per frame or so instead of one per event. The first change is told at once, and the last one always is.
+const GAP: Duration = Duration::from_millis(15);
+/// For the pointer alone.
+const POINTER_GAP: Duration = Duration::from_millis(100);
 
 impl Drop for Ipc {
     fn drop(&mut self) {
@@ -95,7 +120,7 @@ impl Ipc {
                 Ok(PostAction::Continue)
             })
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(Ipc { path, conns: Vec::new(), next: 1, dirty: false })
+        Ok(Ipc { path, conns: Vec::new(), next: 1, dirty: false, pointer: false, news: News::default() })
     }
 }
 
@@ -164,6 +189,10 @@ impl Uwc {
     }
 
     fn ipc_drop(&mut self, id: u32) {
+        if self.picking == Some(id) {
+            self.picking = None;
+            self.damage();
+        }
         self.ipc.conns.retain(|c| c.id != id);
     }
 
@@ -177,15 +206,42 @@ impl Uwc {
         }
     }
 
+    pub fn ipc_error(&mut self, id: u32, why: &str) {
+        self.ipc_send(id, &serde_json::to_value(P::Error { error: why.into() }).unwrap());
+    }
+
+    /// The answer to something a client had to wait for.
+    pub fn ipc_event(&mut self, id: u32, e: P::Event) {
+        self.ipc_send(id, &serde_json::to_value(e).expect("events serialize"));
+    }
+
     /// Send the snapshot to subscribers if anything changed since the last turn.
     pub fn ipc_flush(&mut self) {
-        if !std::mem::take(&mut self.ipc.dirty) {
+        let news = &mut self.ipc.news;
+        news.due |= std::mem::take(&mut self.ipc.dirty);
+        if !news.due && !self.ipc.pointer {
             return;
         }
+        let gap = if news.due { GAP } else { POINTER_GAP };
+        let left = news.sent.map_or(Duration::ZERO, |t| gap.saturating_sub(t.elapsed()));
+        if !left.is_zero() {
+            // The pointer may have armed a longer one; a second timer costs nothing then.
+            if news.due || !news.armed {
+                news.armed = true;
+                // The timer only wakes the loop, which ends in here again.
+                let _ = self.loop_handle.insert_source(Timer::from_duration(left), |_, _, state| {
+                    state.ipc.news.armed = false;
+                    TimeoutAction::Drop
+                });
+            }
+            return;
+        }
+        (news.due, self.ipc.pointer) = (false, false);
         let ids: Vec<u32> = self.ipc.conns.iter().filter(|c| c.subscribed).map(|c| c.id).collect();
         if ids.is_empty() {
             return;
         }
+        self.ipc.news.sent = Some(Instant::now());
         let snap = self.ipc_state();
         for id in ids {
             self.ipc_send(id, &snap);
@@ -194,6 +250,44 @@ impl Uwc {
 
     pub fn ipc_state(&self) -> Value {
         serde_json::to_value(self.snapshot()).expect("the snapshot serializes")
+    }
+
+    /// A window as clients of the socket get to see it.
+    pub fn window_info(&self, c: &crate::state::Client) -> P::Window {
+        let mut r = c.rect();
+        // A pinned window's canvas position is wherever its screen spot is over the canvas now.
+        if let Some(p) = c.pin {
+            r.loc = self.target_viewport_of(c.pin_mon).screen_to_canvas((p.x, p.y)).into();
+        }
+        let name = self.monitors.get(self.mon_of(c)).map(|m| m.output.name()).unwrap_or_default();
+        P::Window {
+            id: c.id,
+            title: c.title(),
+            app_id: c.app_id(),
+            monitor: name.clone(),
+            tags: c.tags,
+            focused: self.focus == Some(c.id),
+            floating: self.client_index(c.id).is_none_or(|i| self.tile_region(i).is_none()),
+            fullscreen: c.fullscreen,
+            windowed_fullscreen: c.windowed,
+            maximized: c.maximized.is_some(),
+            above: c.above,
+            widget: c.widget,
+            urgent: c.urgent,
+            // The client's own size (what `resize` sets); the footprint is that times `scale`.
+            rect: P::Rect {
+                x: r.loc.x.round() as i64,
+                y: r.loc.y.round() as i64,
+                width: c.size().w as i64,
+                height: c.size().h as i64,
+            },
+            pinned: c.pin.is_some(),
+            minimized: c.minimized != 0,
+            swallowed_by: c.swallowed_by,
+            scale: c.scale,
+            icon: c.icon_path.as_ref().map(|p| p.display().to_string()),
+            icon_name: c.icon_name.clone(),
+        }
     }
 
     /// `minimap`: what an overview strip needs, in canvas px — per tag the bounds of its windows
@@ -225,6 +319,7 @@ impl Uwc {
                         "focused": self.focus == Some(c.id),
                         "minimized": c.minimized != 0,
                         "fullscreen": c.fullscreen,
+                        "maximized": c.maximized.is_some(),
                         "pinned": c.pin.is_some(),
                         "icon": c.icon_path.as_ref().map(|p| p.display().to_string()),
                         "icon_name": c.icon_name,
@@ -254,7 +349,9 @@ impl Uwc {
         let ts = self.tagset();
         let (mut occ, mut urg) = (0u32, 0u32);
         for c in &self.clients {
-            occ |= c.tags;
+            if !c.widget {
+                occ |= c.tags;
+            }
             if c.urgent {
                 urg |= c.tags;
             }
@@ -277,6 +374,9 @@ impl Uwc {
                     },
                     scale: m.output.current_scale().fractional_scale(),
                     powered: m.powered,
+                    vrr: self.vrr_of(&m.output.name()).word(),
+                    vrr_active: m.vrr,
+                    white_point: self.white_point(&m.output.name()),
                     modes: {
                         let (cur, pref) = (m.output.current_mode(), m.output.preferred_mode());
                         m.output
@@ -299,6 +399,7 @@ impl Uwc {
                     tags: (0..TAGCOUNT)
                         .map(|i| P::Tag {
                             n: i + 1,
+                            name: self.config.tag_looks[i].name.clone(),
                             active: ts & (1 << i) != 0,
                             occupied: occ & (1 << i) != 0,
                             urgent: urg & (1 << i) != 0,
@@ -327,42 +428,7 @@ impl Uwc {
                 }
             })
             .collect();
-        let windows = self
-            .clients
-            .iter()
-            .filter(|c| c.mapped)
-            .map(|c| {
-                let mut r = c.rect();
-                // A pinned window's canvas position is wherever its screen spot is over the canvas now.
-                if let Some(p) = c.pin {
-                    r.loc = self.target_viewport_of(c.pin_mon).screen_to_canvas((p.x, p.y)).into();
-                }
-                let name = self.monitors.get(self.mon_of(c)).map(|m| m.output.name()).unwrap_or_default();
-                P::Window {
-                    id: c.id,
-                    title: c.title(),
-                    app_id: c.app_id(),
-                    monitor: name.clone(),
-                    tags: c.tags,
-                    focused: self.focus == Some(c.id),
-                    floating: self.client_index(c.id).is_none_or(|i| self.tile_region(i).is_none()),
-                    fullscreen: c.fullscreen,
-                    urgent: c.urgent,
-                    // The client's own size (what `resize` sets); the footprint is that times `scale`.
-                    rect: P::Rect {
-                        x: r.loc.x.round() as i64,
-                        y: r.loc.y.round() as i64,
-                        width: c.size().w as i64,
-                        height: c.size().h as i64,
-                    },
-                    pinned: c.pin.is_some(),
-                    minimized: c.minimized != 0,
-                    scale: c.scale,
-                    icon: c.icon_path.as_ref().map(|p| p.display().to_string()),
-                    icon_name: c.icon_name.clone(),
-                }
-            })
-            .collect();
+        let windows = self.clients.iter().filter(|c| c.mapped).map(|c| self.window_info(c)).collect();
         // The monitor the pointer is on, the way bars pick theirs.
         let selmon = self.monitors.get(self.cur).map(|m| m.output.name()).unwrap_or_default();
         P::Event::State {
@@ -371,19 +437,25 @@ impl Uwc {
             config_rev: self.config_rev,
             shader_errors: self.shader_errors.clone(),
             backend: self.backend.name(),
+            x11_display: self.x11_display.clone(),
             keyboard_focus: self.keyboard_focus(),
             keyboard_layout: P::KeyboardLayout {
                 index: self.layout.0,
                 name: self.layout.1.clone(),
                 count: self.layout.2,
+                caps_lock: self.locks.caps_lock,
+                num_lock: self.locks.num_lock,
             },
             hints: self.hints_active(),
+            key_mode: self.keys.mode.clone(),
+            switcher: self.switcher.as_ref().map(|s| P::Switcher { windows: s.ids.clone(), selected: s.ids[s.at] }),
+            idle_inhibited: self.idle_inhibited,
             monitors,
             cursor: P::Cursor {
                 x: self.cursor.x.round() as i64,
                 y: self.cursor.y.round() as i64,
-                hidden: self.pointer_locked()
-                    || matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Hidden),
+                shape: self.cursor_shape(),
+                hidden: self.cursor_hidden(),
                 under: self.under_name(self.cursor),
             },
             windows,
@@ -392,7 +464,7 @@ impl Uwc {
 
     /// Where the seat's keyboard really is.
     fn keyboard_focus(&self) -> Option<P::KeyboardFocus> {
-        let f = self.keyboard().current_focus()?;
+        let f = self.keyboard().current_focus()?.surface;
         if let Some(i) = self.client_by_surface(&f) {
             return Some(P::KeyboardFocus::Window(self.clients[i].id));
         }
@@ -413,7 +485,16 @@ impl Uwc {
     }
 
     fn ipc_line(&mut self, id: u32, line: &str) {
-        let reply = match P::Request::parse(line).and_then(|r| self.ipc_exec(id, r)) {
+        self.touched = true;
+        let request = P::Request::parse(line);
+        if request == Ok(P::Request::PickWindow) {
+            // The answer comes with the click.
+            if let Err(e) = self.pick_begin(id) {
+                self.ipc_error(id, &e);
+            }
+            return;
+        }
+        let reply = match request.and_then(|r| self.ipc_exec(id, r)) {
             Ok(Some(v)) => v,
             Ok(None) => serde_json::to_value(P::Ok { ok: true }).unwrap(),
             Err(error) => serde_json::to_value(P::Error { error }).unwrap(),
@@ -437,14 +518,16 @@ impl Uwc {
                         return Err(format!("no output `{n}`"));
                     }
                 }
-                for m in self.monitors.iter_mut().filter(|m| name.as_ref().is_none_or(|n| m.output.name() == *n)) {
-                    m.powered = on;
+                for m in 0..self.monitors.len() {
+                    if name.as_ref().is_none_or(|n| self.monitors[m].output.name() == *n) {
+                        self.set_powered(m, on);
+                    }
                 }
-                self.damage();
             }
-            R::Mode(name, w, h, hz) => self.output_set(&name, Some((w, h, hz)), None, None)?,
-            R::Scale(name, s) => self.output_set(&name, None, Some(s), None)?,
-            R::Position(name, x, y) => self.output_set(&name, None, None, Some((x, y)))?,
+            R::Mode(name, w, h, hz) => self.output_set(&name, Some((w, h, hz)), None, None, None)?,
+            R::Scale(name, s) => self.output_set(&name, None, Some(s), None, None)?,
+            R::Position(name, x, y) => self.output_set(&name, None, None, Some((x, y)), None)?,
+            R::Vrr(name, vrr) => self.output_set(&name, None, None, None, Some(vrr))?,
             R::Subscribe => {
                 if let Some(c) = self.ipc.conns.iter_mut().find(|c| c.id == id) {
                     c.subscribed = true;
@@ -453,7 +536,13 @@ impl Uwc {
             }
             R::Get(None) => return Self::event(P::Event::Options { options: self.ipc_options() }),
             R::Get(Some(name)) => {
-                let value = self.ipc_options().remove(&name).ok_or_else(|| format!("unknown option `{name}`"))?;
+                let value = self.ipc_options().remove(&name).ok_or_else(|| {
+                    let options = self.ipc_options();
+                    format!(
+                        "unknown option `{name}`{}",
+                        crate::completions::did_you_mean(&name, options.keys().map(String::as_str))
+                    )
+                })?;
                 return Self::event(P::Event::Option { name, value });
             }
             R::Set(line) => {
@@ -461,6 +550,7 @@ impl Uwc {
                 self.config = c;
                 self.user_shaders.clear();
                 self.shader_errors.clear();
+                self.pictures_refresh();
                 // Like a reload for whoever follows config_rev, without re-reading the file.
                 self.config_rev += 1;
                 self.cursor_theme.configure(&self.config.cursor_theme, self.config.cursor_size);
@@ -484,6 +574,9 @@ impl Uwc {
                 self.deco_commit.increment();
                 self.damage();
             }
+            R::PickWindow => unreachable!("answered in ipc_line"),
+            R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),
+            R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
             R::Rules => {
                 return Self::event(P::Event::Rules { file: self.config.rules.len(), ipc: self.ipc_rules.len() })
             }
@@ -526,6 +619,20 @@ impl Uwc {
             R::PinchBegin(n) => self.gesture_pinch_begin(n, 0),
             R::PinchUpdate(dx, dy, scale) => self.gesture_pinch_update(dx, dy, scale, 0.0, 0),
             R::PinchEnd(cancelled) => self.gesture_pinch_end(cancelled, 0),
+            // These can click and type into any program, which the control socket is otherwise not able to.
+            R::Pen(_) | R::Touch(..) | R::Key(..) | R::Switch(..) if std::env::var_os("UWC_DEBUG_INPUT").is_none() => {
+                return Err("only available with UWC_DEBUG_INPUT=1 in uwc's environment".into());
+            }
+            R::Key(code, down) => {
+                use smithay::backend::input::KeyState;
+                let state = if down { KeyState::Pressed } else { KeyState::Released };
+                if down {
+                    self.user_active();
+                }
+                // xkb codes are evdev's plus 8.
+                self.key((code + 8).into(), state, self.start_time.elapsed().as_millis() as u32);
+            }
+            R::Switch(which, on) => self.switched(which, on),
             R::Pen(cmd) => cmd.run(self),
             R::Touch(finger, act) => {
                 use crate::protocol::TouchCmd;
@@ -551,7 +658,15 @@ impl Uwc {
             }
             R::Focus(w) => {
                 window(self, w)?;
-                self.focus_and_reveal(w);
+                self.go_to(w);
+            }
+            R::Summon(w) => {
+                window(self, w)?;
+                self.summon(w);
+            }
+            R::Send(w, tag) => {
+                window(self, w)?;
+                self.send_window(w, tag);
             }
             R::Close(w) => {
                 window(self, w)?;
@@ -573,7 +688,7 @@ impl Uwc {
                     T::Set(l) => self.tile_set(Some(l)),
                     T::Once(l) => self.tile_once(l),
                     T::Off => self.tile_set(None),
-                    T::Cycle => self.tile_cycle(),
+                    T::Cycle => self.tile_cycle(&[]),
                     T::Ratio(r) => self.tile_set_ratio(r),
                     T::Masters(n) => self.tile_set_masters(n),
                 }
@@ -589,6 +704,10 @@ impl Uwc {
                 }
                 self.set_pinned(w, on);
             }
+            R::Above(w, on) => {
+                window(self, w)?;
+                self.set_above(w, on);
+            }
             R::Minimize(w, on) => {
                 window(self, w)?;
                 self.set_minimized(w, on);
@@ -596,6 +715,18 @@ impl Uwc {
             R::Fullscreen(w, on) => {
                 window(self, w)?;
                 self.set_fullscreen(w, on);
+            }
+            R::WindowedFullscreen(w) => {
+                window(self, w)?;
+                self.set_windowed_fullscreen(w, true);
+            }
+            R::Urgent(w, on) => {
+                window(self, w)?;
+                self.set_urgent(w, on);
+            }
+            R::Maximize(w, on) => {
+                window(self, w)?;
+                self.set_maximized(w, on);
             }
             R::WindowScale(w, s) => {
                 let i = window(self, w)?;
@@ -607,7 +738,22 @@ impl Uwc {
             R::Session { save: true } => self.session_save(true).map_err(|e| format!("{e:#}"))?,
             R::Session { save: false } => self.session_forget(),
             R::Overview => self.toggle_overview(),
+            R::History { back } => {
+                if !self.view_history(back) {
+                    return Err(format!("no view to go {} to", if back { "back" } else { "forward" }));
+                }
+            }
             R::Home => self.with_viewport_eased(|v, _| *v = Default::default()),
+            R::Action(action) => {
+                use crate::config::Action;
+                match &action {
+                    Action::NextLayout | Action::PowerOffMonitors => {}
+                    _ if self.is_locked() => return Err("the screen is locked".into()),
+                    Action::EnterMode(m) if self.config.mode(m).is_none() => return Err(format!("no mode `{m}`")),
+                    _ => {}
+                }
+                self.run_action(&action);
+            }
             R::Reload => self.reload_config()?,
             R::Quit => self.loop_signal.stop(),
         }
