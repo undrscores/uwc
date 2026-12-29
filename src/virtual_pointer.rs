@@ -187,6 +187,7 @@ impl Uwc {
                 frame = frame.stop(axis);
             }
         }
+        self.mouse_used(self.start_time.elapsed().as_millis() as u32);
         let ptr = self.pointer();
         ptr.axis(self, frame);
         ptr.frame(self);

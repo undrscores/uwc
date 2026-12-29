@@ -376,6 +376,8 @@ impl XdgShellHandler for Uwc {
                 }
                 if let Some(ptr) = seat.get_pointer() {
                     ptr.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+                    // The menu's grab replaces that of the press that opened it.
+                    self.press = None;
                 }
             }
             Err(e) => tracing::warn!("popup grab: {e}"),
@@ -550,7 +552,18 @@ impl DataDeviceHandler for Uwc {
     }
 }
 
-impl ClientDndGrabHandler for Uwc {}
+impl ClientDndGrabHandler for Uwc {
+    // A drag-and-drop goes by what is under the pointer or finger, not by what was pressed.
+    fn started(
+        &mut self,
+        _source: Option<smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource>,
+        _icon: Option<WlSurface>,
+        _seat: Seat<Self>,
+    ) {
+        self.press = None;
+        self.touch.held = None;
+    }
+}
 impl ServerDndGrabHandler for Uwc {}
 
 impl OutputHandler for Uwc {}

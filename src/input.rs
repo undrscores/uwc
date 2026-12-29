@@ -5,7 +5,8 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
         GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, ProximityState, TabletToolButtonEvent,
+        TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
     },
     input::{
         keyboard::{FilterResult, ModifiersState},
@@ -21,6 +22,7 @@ use crate::{
     config::{Action, ModKey, Mods, BTN_LEFT},
     layer::Under,
     state::{Drag, Gesture, Uwc},
+    tablet::{Act, Part},
 };
 
 fn mods_of(m: &ModifiersState) -> Mods {
@@ -42,6 +44,13 @@ impl Uwc {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         // Real user input, from whichever backend: it resets the idle timers (ext-idle-notify).
         self.idle_notifier.notify_activity(&self.seat);
+        if let InputEvent::PointerAxis { .. }
+        | InputEvent::GestureSwipeBegin { .. }
+        | InputEvent::GesturePinchBegin { .. }
+        | InputEvent::GestureHoldBegin { .. } = &event
+        {
+            self.mouse_used(self.start_time.elapsed().as_millis() as u32);
+        }
         match event {
             InputEvent::Keyboard { event } => {
                 let serial = SERIAL_COUNTER.next_serial();
@@ -142,29 +151,22 @@ impl Uwc {
                 ptr.axis(self, frame);
                 ptr.frame(self);
             }
-            // Graphics tablets act as an absolute mouse: the pen moves the pointer, touching down
-            // is the left button, the pen's buttons are the buttons they report. (Pressure and
-            // tilt are not forwarded: there is no tablet protocol yet.)
-            InputEvent::TabletToolAxis { event } => {
-                let g = self.global_rect();
-                let p = event.position_transformed(g.size.to_i32_round()) + g.loc;
-                self.pointer_moved_to(p, Event::time_msec(&event));
+            // Drawing tablets (tablet.rs).
+            InputEvent::DeviceAdded { device } => self.tablet_added(&device),
+            InputEvent::DeviceRemoved { device } => self.tablet_removed(&device),
+            InputEvent::TabletToolProximity { event } => {
+                let near = event.state() == ProximityState::In;
+                self.pen_input::<B, _>(&event, if near { Act::In } else { Act::Out });
             }
+            InputEvent::TabletToolAxis { event } => self.pen_input::<B, _>(&event, Act::Move),
             InputEvent::TabletToolTip { event } => {
-                use smithay::backend::input::{TabletToolTipEvent, TabletToolTipState};
-                let state = match event.tip_state() {
-                    TabletToolTipState::Down => ButtonState::Pressed,
-                    TabletToolTipState::Up => ButtonState::Released,
-                };
-                self.idle_notifier.notify_activity(&self.seat);
-                let g = self.global_rect();
-                let p = event.position_transformed(g.size.to_i32_round()) + g.loc;
-                self.pointer_moved_to(p, Event::time_msec(&event));
-                self.pointer_button(BTN_LEFT, state, Event::time_msec(&event));
+                self.pen_input::<B, _>(&event, Act::Tip(event.tip_state() == TabletToolTipState::Down));
             }
             InputEvent::TabletToolButton { event } => {
-                use smithay::backend::input::TabletToolButtonEvent;
-                self.pointer_button(event.button(), event.button_state(), Event::time_msec(&event));
+                self.pen_input::<B, _>(
+                    &event,
+                    Act::Button(event.button(), event.button_state() == ButtonState::Pressed),
+                );
             }
             InputEvent::TouchDown { event } => self.touch_input_down::<B>(event),
             InputEvent::TouchMotion { event } => self.touch_input_motion::<B>(event),
@@ -395,6 +397,7 @@ impl Uwc {
 
     /// The pointer moved by `(dx, dy)` (a mouse, or a virtual pointer).
     pub fn pointer_moved_by(&mut self, dx: f64, dy: f64, t: u32) {
+        self.mouse_used(t);
         let p: Point<f64, Logical> = (self.cursor.x + dx, self.cursor.y + dy).into();
         // A locked pointer consumes the motion (the client reads the deltas); a
         // confined one is kept inside the window.
@@ -404,8 +407,14 @@ impl Uwc {
         }
     }
 
-    /// The pointer was put at `p` (a tablet or other absolute device, or a virtual pointer).
+    /// The pointer was put at `p` (an absolute device, or a virtual pointer).
     pub fn pointer_moved_to(&mut self, p: Point<f64, Logical>, t: u32) {
+        self.mouse_used(t);
+        self.cursor_to(p, t);
+    }
+
+    /// The same for whatever moves the cursor there (a pen too).
+    pub fn cursor_to(&mut self, p: Point<f64, Logical>, t: u32) {
         let d = (p.x - self.cursor.x, p.y - self.cursor.y);
         if let Some(p) = self.apply_pointer_constraint(p, d, t) {
             self.cursor = crate::monitors::confine(&self.monitor_rects(), None, p);
@@ -430,7 +439,7 @@ impl Uwc {
         self.cur = self.mon_at(self.cursor);
         self.pointer_motion_to(self.cursor, time);
         // A popup grab keeps the focus where it is while the pointer moves over others.
-        if self.drag.is_none() && self.config.sloppy_focus && !self.pointer().is_grabbed() {
+        if self.drag.is_none() && self.config.sloppy_focus && !self.pointer().is_grabbed() && !self.pen_holds() {
             if let Some(i) = self.under(self.cursor).and_then(|u| u.window()) {
                 let id = self.clients[i].id;
                 if self.focus != Some(id) {
@@ -447,6 +456,7 @@ impl Uwc {
     pub fn pointer_motion_to(&mut self, pos: Point<f64, Logical>, time: u32) {
         // A session lock takes the pointer: it goes to the lock surface, nowhere else.
         if self.is_locked() {
+            self.pen_leave(time);
             let m = self.mon_at(pos);
             let local = pos - self.origin_of(m);
             let focus = self.lock_surface_on(m).map(|s| (s.wl_surface().clone(), (0.0, 0.0).into()));
@@ -473,6 +483,14 @@ impl Uwc {
             Some(Under::Window { surface, origin, location, .. }) => (location, Some((surface, origin))),
             Some(Under::Layer { surface, origin, .. }) => (local, Some((surface, origin))),
             None => (local, None),
+        };
+        // A pen may be talking to the client there itself.
+        let focus = if self.pen_motion(pos, location, focus.as_ref(), time) { None } else { focus };
+        // While a button is down the surface it went down on goes on getting the pointer (smithay's grab sees to
+        // that), and is told where it is in its own space.
+        let (location, focus) = match self.press.as_ref().and_then(|h| Some((h, self.held_at(h, pos)?))) {
+            Some((h, at)) => (h.origin + at, Some((h.surface.clone(), h.origin))),
+            None => (location, focus),
         };
         // A persistent constraint re-activates when the pointer enters its surface again.
         if let Some((surface, _)) = &focus {
@@ -557,16 +575,45 @@ impl Uwc {
     }
 
     pub fn pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {
-        let serial = SERIAL_COUNTER.next_serial();
+        self.mouse_used(time);
+        self.press_from(None, button, state, time);
+    }
+
+    /// Hand a button to whoever is there: a pen's to the client it talks to, else to the pointer.
+    fn deliver_button(&mut self, pen: Option<Part>, button: u32, state: ButtonState, time: u32) {
+        if pen.is_some_and(|part| self.pen_deliver(part, state, time)) {
+            return;
+        }
+        let ptr = self.pointer();
+        // A press with nothing held yet: from now on its surface has the pointer.
+        let held = if state == ButtonState::Pressed && !ptr.is_grabbed() { self.hold(self.cursor) } else { None };
+        ptr.button(self, &ButtonEvent { button, state, serial: SERIAL_COUNTER.next_serial(), time });
+        ptr.frame(self);
+        if let (Some(mut held), Some((s, origin))) = (held, ptr.grab_start_data().and_then(|d| d.focus)) {
+            held.origin = origin;
+            self.press = Some(held).filter(|h| h.surface == s);
+        }
+        if self.buttons_down.is_empty() {
+            if let Some(held) = self.press.take() {
+                // Let go over something else: that has the pointer now.
+                if self.hold(self.cursor).is_none_or(|h| h.surface != held.surface) {
+                    self.refresh_pointer();
+                }
+            }
+        }
+    }
+
+    /// A button was pressed or released: a mouse's, or the `pen` part that acts as `button`.
+    pub fn press_from(&mut self, pen: Option<Part>, button: u32, state: ButtonState, time: u32) {
         self.buttons_down.retain(|b| *b != button);
         if state == ButtonState::Pressed {
             self.buttons_down.push(button);
         }
         // A session lock takes the button: it goes to the lock surface, and nothing else happens.
         if self.is_locked() {
-            let ptr = self.pointer();
-            ptr.button(self, &ButtonEvent { button, state, serial, time });
-            ptr.frame(self);
+            if state == ButtonState::Pressed || !std::mem::take(&mut self.consumed_press) {
+                self.deliver_button(pen, button, state, time);
+            }
             return;
         }
         // A grab (a popup menu, a drag-and-drop) takes the button: a press outside a grabbed popup
@@ -575,10 +622,7 @@ impl Uwc {
         // client's own implicit grab (its press), and it must still end the drag below.
         let ends_drag = state == ButtonState::Released && self.drag.is_some();
         if self.pointer().is_grabbed() && !ends_drag {
-            let ptr = self.pointer();
-            ptr.button(self, &ButtonEvent { button, state, serial, time });
-            ptr.frame(self);
-            return;
+            return self.deliver_button(pen, button, state, time);
         }
         if state == ButtonState::Pressed {
             let mods = mods_of(&self.keyboard().modifier_state());
@@ -660,9 +704,7 @@ impl Uwc {
             // The press went to a bind, so its release does not reach the client either.
             return;
         }
-        let ptr = self.pointer();
-        ptr.button(self, &ButtonEvent { button, state, serial, time });
-        ptr.frame(self);
+        self.deliver_button(pen, button, state, time);
     }
 }
 

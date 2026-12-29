@@ -129,7 +129,7 @@ impl Uwc {
                         return Some(Under::Layer {
                             root: surface.clone(),
                             surface,
-                            origin: r.loc,
+                            origin: r.loc - self.origin_of(m),
                             interactive: false,
                             background: false,
                         });
@@ -137,7 +137,10 @@ impl Uwc {
                 }
             }
         }
-        if let Some(u) = self.ime_popup_under(p_global) {
+        if let Some(mut u) = self.ime_popup_under(p_global) {
+            if let Under::Layer { origin, .. } = &mut u {
+                *origin -= self.origin_of(m);
+            }
             return Some(u);
         }
         if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Overlay, p)) {

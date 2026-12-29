@@ -382,7 +382,8 @@ impl Uwc {
             cursor: P::Cursor {
                 x: self.cursor.x.round() as i64,
                 y: self.cursor.y.round() as i64,
-                hidden: false,
+                hidden: self.pointer_locked()
+                    || matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Hidden),
                 under: self.under_name(self.cursor),
             },
             windows,
@@ -525,6 +526,15 @@ impl Uwc {
             R::PinchBegin(n) => self.gesture_pinch_begin(n, 0),
             R::PinchUpdate(dx, dy, scale) => self.gesture_pinch_update(dx, dy, scale, 0.0, 0),
             R::PinchEnd(cancelled) => self.gesture_pinch_end(cancelled, 0),
+            R::Pen(cmd) => cmd.run(self),
+            R::Touch(finger, act) => {
+                use crate::protocol::TouchCmd;
+                match act {
+                    TouchCmd::Down(x, y) => self.touch_down(finger, (x, y).into(), 0),
+                    TouchCmd::Move(x, y) => self.touch_motion(finger, (x, y).into(), 0),
+                    TouchCmd::Up => self.touch_up(finger, 0),
+                }
+            }
             R::PanTo(x, y) => self.with_viewport_eased(|v, _| {
                 v.x = x;
                 v.y = y;

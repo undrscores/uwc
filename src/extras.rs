@@ -18,7 +18,7 @@ use smithay::{
         selection::{ext_data_control, wlr_data_control},
         shell::xdg::{dialog::XdgDialogHandler, dialog::XdgDialogState, ToplevelSurface},
         single_pixel_buffer::SinglePixelBufferState,
-        tablet_manager::TabletSeatHandler,
+        tablet_manager::TabletManagerState,
         virtual_keyboard::VirtualKeyboardManagerState,
         xdg_foreign::{XdgForeignHandler, XdgForeignState},
         xdg_system_bell::{XdgSystemBellHandler, XdgSystemBellState},
@@ -34,6 +34,7 @@ pub struct Extras {
     _single_pixel: SinglePixelBufferState,
     _virtual_keyboard: VirtualKeyboardManagerState,
     _system_bell: XdgSystemBellState,
+    _tablets: TabletManagerState,
     pub wlr_data_control: wlr_data_control::DataControlState,
     pub ext_data_control: ext_data_control::DataControlState,
     pub foreign: XdgForeignState,
@@ -52,6 +53,7 @@ impl Extras {
             _single_pixel: SinglePixelBufferState::new::<Uwc>(dh),
             _virtual_keyboard: VirtualKeyboardManagerState::new::<Uwc, _>(dh, |c| !crate::sandbox::is_sandboxed(c)),
             _system_bell: XdgSystemBellState::new::<Uwc>(dh),
+            _tablets: TabletManagerState::new::<Uwc>(dh),
             wlr_data_control: wlr_data_control::DataControlState::new::<Uwc, _>(dh, Some(primary), |c| {
                 !crate::sandbox::is_sandboxed(c)
             }),
@@ -65,7 +67,6 @@ impl Extras {
     }
 }
 
-impl TabletSeatHandler for Uwc {}
 delegate_cursor_shape!(Uwc);
 delegate_content_type!(Uwc);
 delegate_single_pixel_buffer!(Uwc);
