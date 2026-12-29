@@ -454,7 +454,7 @@ impl Uwc {
                 // A maximized window comes loose once it is really dragged, not at the first pixel.
                 let mut orig = orig;
                 if let Some(i) = self.client_index(id).filter(|&i| self.clients[i].maximized.is_some()) {
-                    if (pos.x - start.x).hypot(pos.y - start.y) < 8.0 {
+                    if (pos.x - start.x).hypot(pos.y - start.y) < crate::state::DRAG_THRESHOLD {
                         return;
                     }
                     let m = self.mon_at(start);

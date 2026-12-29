@@ -356,6 +356,10 @@ pub struct Config {
     pub snap_grid: f64,
     pub snap_color: Color,
     pub hint_scale: f64,
+    pub focus_on_activation: crate::activation::FocusOn,
+    pub offscreen_marks: crate::marks::Which,
+    /// Screen px.
+    pub offscreen_mark_size: f64,
     /// Screen px per font px of uwc's own messages (notice.rs).
     pub message_scale: f64,
     pub show_config_errors: bool,
@@ -538,6 +542,9 @@ impl Config {
             snap_grid: 0.0,
             snap_color: [1.0, 0.416, 0.757, 1.0],
             hint_scale: 3.0,
+            focus_on_activation: crate::activation::FocusOn::Input,
+            offscreen_marks: crate::marks::Which::All,
+            offscreen_mark_size: 4.0,
             message_scale: 2.0,
             show_config_errors: true,
             show_key_mode: true,

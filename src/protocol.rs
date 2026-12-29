@@ -78,6 +78,7 @@ pub enum Request {
     Minimize(u32, bool),
     Fullscreen(u32, bool),
     Maximize(u32, bool),
+    Urgent(u32, bool),
     WindowScale(u32, f64),
     Bookmark {
         save: bool,
@@ -144,6 +145,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pin ID | unpin ID", "keep a window on screen while the view moves"),
     ("minimize ID | restore ID", "hide a window / bring it back where you are"),
     ("fullscreen ID | unfullscreen ID", ""),
+    ("urgent ID | not-urgent ID", "a window wants attention (a script's own way to say so) / no longer"),
     ("maximize ID | unmaximize ID", "fill what the screen shows now, minus bars / back to where it was"),
     ("window-scale ID S", "a window's own scale on the canvas (0.1-4), around its centre"),
     ("bookmark save N | bookmark goto N", "remember / return to a view of the tag in use (1-9)"),
@@ -300,6 +302,7 @@ impl Request {
             }
             "pin" | "unpin" => Request::Pin(id(0)?, cmd == "pin"),
             "minimize" | "restore" => Request::Minimize(id(0)?, cmd == "minimize"),
+            "urgent" | "not-urgent" => Request::Urgent(id(0)?, cmd == "urgent"),
             "maximize" | "unmaximize" => Request::Maximize(id(0)?, cmd == "maximize"),
             "fullscreen" | "unfullscreen" => Request::Fullscreen(id(0)?, cmd == "fullscreen"),
             "window-scale" => {
@@ -695,6 +698,8 @@ mod tests {
             "restore",
             "fullscreen",
             "unfullscreen",
+            "urgent",
+            "not-urgent",
             "maximize",
             "unmaximize",
             "window-scale",

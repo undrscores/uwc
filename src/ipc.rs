@@ -612,6 +612,10 @@ impl Uwc {
                 window(self, w)?;
                 self.set_fullscreen(w, on);
             }
+            R::Urgent(w, on) => {
+                window(self, w)?;
+                self.set_urgent(w, on);
+            }
             R::Maximize(w, on) => {
                 window(self, w)?;
                 self.set_maximized(w, on);

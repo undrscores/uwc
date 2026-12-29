@@ -369,6 +369,9 @@ pub struct WindowHit {
     pub location: Point<f64, Logical>,
 }
 
+/// Screen px the pointer moves before it is dragging: less is a shaky click.
+pub const DRAG_THRESHOLD: f64 = 8.0;
+
 pub struct Monitor {
     pub output: Output,
     /// Logical size in px (this monitor's screen).
@@ -513,6 +516,7 @@ pub struct Uwc {
     pub config_path: Option<std::path::PathBuf>,
     pub config_error: Option<String>,
     pub notices: crate::notice::Notices,
+    pub marks: crate::marks::Marks,
     pub config_rev: u32,
 
     /// Bottom to top.
@@ -738,6 +742,7 @@ impl Uwc {
             config_path,
             config_error: None,
             notices: Default::default(),
+            marks: Default::default(),
             config_rev: 1,
             clients: Vec::new(),
             ghosts: Vec::new(),
@@ -1101,9 +1106,12 @@ impl Uwc {
 
     /// While a canvas window is dragged with the pointer against a screen edge: the view's velocity.
     fn edge_pan_velocity(&self) -> Option<(f64, f64)> {
-        let Some(Drag::Move { id, .. }) = self.drag else { return None };
+        let Some(Drag::Move { id, start, .. }) = self.drag else { return None };
         let i = self.client_index(id)?;
-        if self.clients[i].pin.is_some() || self.clients[i].fullscreen {
+        let c = &self.clients[i];
+        // Taking hold of a window by its title bar at the edge is not pushing against it yet.
+        let moved = self.cursor - start;
+        if c.pin.is_some() || c.fullscreen || c.maximized.is_some() || moved.x.hypot(moved.y) < DRAG_THRESHOLD {
             return None;
         }
         let v = crate::canvas::edge_pan_velocity(
@@ -1381,10 +1389,7 @@ impl Uwc {
         }
         // Being focused answers the attention request (xdg-activation) that flagged it.
         if let Some(i) = id.and_then(|id| self.client_index(id)) {
-            if self.clients[i].urgent {
-                self.clients[i].urgent = false;
-                self.deco_commit.increment();
-            }
+            self.clients[i].urgent = false;
         }
         for c in &self.clients {
             match &c.shell {
