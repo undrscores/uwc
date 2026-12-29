@@ -101,13 +101,13 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
         match request {
             R::Motion { time, dx, dy } => {
                 drop(f);
-                state.idle_notifier.notify_activity(&state.seat);
+                state.user_active();
                 state.pointer_moved_by(dx, dy, time);
             }
             R::MotionAbsolute { time, x, y, x_extent, y_extent } => {
                 drop(f);
                 if x_extent > 0 && y_extent > 0 {
-                    state.idle_notifier.notify_activity(&state.seat);
+                    state.user_active();
                     let g = state.global_rect();
                     let part = |v: u32, of: u32, len: f64| v.min(of) as f64 / of as f64 * len;
                     let p = (part(x, x_extent, g.size.w), part(y, y_extent, g.size.h));
@@ -120,7 +120,7 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
                     Ok(wl_pointer::ButtonState::Pressed) => ButtonState::Pressed,
                     _ => ButtonState::Released,
                 };
-                state.idle_notifier.notify_activity(&state.seat);
+                state.user_active();
                 state.pointer_button(button, s, time);
             }
             R::Axis { time, axis, value } => match axis_of(axis) {

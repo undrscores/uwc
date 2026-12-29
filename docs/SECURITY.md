@@ -15,7 +15,7 @@ does not. Report problems privately to the repository owner rather than in a pub
 - **Sandboxed apps get a restricted socket** (`wp_security_context_v1`: Flatpak, bubblewrap setups, anything that
   speaks it). A client that connected through one is not shown the privileged globals at all: layer shell, screencopy,
   both image-capture families and the toplevel lists and export, virtual keyboard and pointer, input methods, data
-  control, session lock, output and power management, workspaces, and security-context itself. It keeps what an
+  control, session lock, output, power and gamma management, workspaces, and security-context itself. It keeps what an
   ordinary app needs (xdg-shell, seat, clipboard and drag and drop through the data device, dmabuf, ...).
   `tests/headless.rs` checks the list. A **new privileged global must hide itself from sandboxed clients** (a
   smithay filter, or `can_view` on the `GlobalDispatch`, with `sandbox::is_sandboxed`). Not hidden, because

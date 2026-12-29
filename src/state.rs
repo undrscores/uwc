@@ -19,6 +19,7 @@ use smithay::{
     output::Output,
     reexports::{
         calloop::{LoopHandle, LoopSignal},
+        wayland_protocols_wlr::output_power_management::v1::server::zwlr_output_power_v1::ZwlrOutputPowerV1,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -497,7 +498,10 @@ pub struct Uwc {
     pub output_management: crate::output_management::OutputManagement,
     /// zwlr-output-power-management-v1 (swayidle): held so the global stays alive.
     #[allow(dead_code)]
-    pub output_power: crate::output_power::OutputPower,
+    /// The `zwlr_output_power_v1`s there are, with the name of the output each is about.
+    pub output_powers: Vec<(ZwlrOutputPowerV1, String)>,
+    /// The color ramps clients set (gamma.rs).
+    pub gamma: Vec<crate::gamma::Control>,
     #[allow(dead_code)] // held so the global stays alive
     pub idle_inhibit: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
     /// Live zwp-idle-inhibitor-v1 objects; any one pauses the idle notifications.
@@ -681,6 +685,8 @@ impl Uwc {
         let ipc = Ipc::new(&loop_handle, &socket_name)?;
         crate::virtual_pointer::create_global(&dh);
         Uwc::bg_effect_new(&dh);
+        Uwc::gamma_new(&dh);
+        Uwc::output_power_new(&dh);
         let primary_selection = smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Uwc>(&dh);
         let extras = crate::extras::Extras::new(&dh, &primary_selection);
 
@@ -722,7 +728,8 @@ impl Uwc {
             }),
             ime_popups: Vec::new(),
             output_management: Default::default(),
-            output_power: crate::output_power::OutputPower::new(&dh),
+            output_powers: Vec::new(),
+            gamma: Vec::new(),
             idle_inhibit: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Uwc>(&dh),
             idle_inhibitors: 0,
             frames_drawn: 0,
@@ -1919,6 +1926,11 @@ impl Uwc {
             Action::ViewPrevious => {
                 let p = self.prev_tagset;
                 self.set_tagset(p);
+            }
+            Action::PowerOffMonitors => {
+                for m in 0..self.monitors.len() {
+                    self.set_powered(m, false);
+                }
             }
             Action::ViewHistory { back } => {
                 self.view_history(*back);

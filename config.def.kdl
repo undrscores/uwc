@@ -13,6 +13,9 @@ options {
     // clicking a link in another window; otherwise its window is only marked as wanting attention (urgent-color).
     // "always" and "never" do what they say. Not uwm's option.
     focus-on-activation "input"
+    // When all monitors are off (power-off-monitors below, `uwc msg dpms off`, an idle daemon), a key, a click or
+    // moving the pointer turns them on again. Not uwm's option.
+    wake-on-input true
     warp-cursor true            // keyboard focus changes move the pointer into the window
     border-width 2              // px of canvas; 0 = no border
     root-color "#222222"        // "#rrggbb" or "#rrggbbaa"
@@ -369,6 +372,7 @@ binds {
     Mod+Shift+9 { send-to-tag 9; }
 
     Mod+R { enter-mode "resize"; }      // see `mode` below
+    Mod+Shift+P allow-when-locked=true { power-off-monitors; } // until the next input (wake-on-input)
 
     // Media keys: volume (wireplumber), player (playerctl), backlight (brightnessctl). Each does nothing without
     // its program.

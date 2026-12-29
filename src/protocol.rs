@@ -471,6 +471,8 @@ pub struct Monitor {
     pub scale: f64,
     /// Whether the output is lit (`dpms`).
     pub powered: bool,
+    /// The white a night light made of it: how much red, green and blue is left (0-1). Null without one.
+    pub white_point: Option<[f64; 3]>,
     pub modes: Vec<Mode>,
     pub viewport: View,
     pub work_area: Rect,

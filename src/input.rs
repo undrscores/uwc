@@ -28,8 +28,15 @@ use crate::{
 
 impl Uwc {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
-        // Real user input, from whichever backend: it resets the idle timers (ext-idle-notify).
-        self.idle_notifier.notify_activity(&self.seat);
+        // Real user input, from whichever backend. Letting go of the key that turned the monitors off is none.
+        let nothing = match &event {
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } => true,
+            InputEvent::Keyboard { event } => event.state() == smithay::backend::input::KeyState::Released,
+            _ => false,
+        };
+        if !nothing {
+            self.user_active();
+        }
         if let InputEvent::PointerAxis { .. }
         | InputEvent::GestureSwipeBegin { .. }
         | InputEvent::GesturePinchBegin { .. }

@@ -110,6 +110,8 @@ struct Out {
     drm_output: GbmDrmOutput,
     /// A frame is queued and its vblank has not arrived yet.
     pending: bool,
+    /// The monitor was turned off (`dpms`); the next frame turns it on.
+    dark: bool,
 }
 
 impl UdevData {
@@ -121,6 +123,33 @@ impl UdevData {
 
     pub fn renderer_mut(&mut self) -> Option<&mut GlesRenderer> {
         self.gpu.as_mut().map(|g| &mut g.renderer)
+    }
+
+    pub fn gamma_size(&self, output: &str) -> Option<usize> {
+        let gpu = self.gpu.as_ref()?;
+        let out = gpu.outs.iter().find(|o| o.output.name() == output)?;
+        gpu.manager.device().get_crtc(out.crtc).ok().map(|c| c.gamma_length() as usize)
+    }
+
+    pub fn set_gamma(&mut self, output: &str, ramps: Option<&[u16]>) -> bool {
+        let Some(size) = self.gamma_size(output).filter(|s| *s > 1) else { return false };
+        let Some(gpu) = self.gpu.as_ref() else { return false };
+        let Some(out) = gpu.outs.iter().find(|o| o.output.name() == output) else { return false };
+        // Another session has the screen: `udev_resume` sets it.
+        if !self.session.is_active() {
+            return true;
+        }
+        let plain: Vec<u16> = (0..3).flat_map(|_| (0..size).map(|i| (i * 0xffff / (size - 1)) as u16)).collect();
+        let ramps = ramps.unwrap_or(&plain);
+        if ramps.len() != size * 3 {
+            return false;
+        }
+        let (red, green, blue) = (&ramps[..size], &ramps[size..2 * size], &ramps[2 * size..]);
+        let res = gpu.manager.device().set_gamma(out.crtc, red, green, blue);
+        if let Err(e) = &res {
+            tracing::warn!("output {output}: setting the color ramps: {e}");
+        }
+        res.is_ok()
     }
 
     pub fn config_changed(&mut self, config: &Config) {
@@ -482,6 +511,11 @@ impl Uwc {
             }
         }
         self.backend = Backend::Udev(u);
+        // Another session, or the one before uwc, may have left its own colors.
+        let names: Vec<String> = self.monitors.iter().map(|m| m.output.name()).collect();
+        for name in names {
+            self.gamma_restore(&name);
+        }
         self.damage();
     }
 
@@ -588,7 +622,8 @@ impl Uwc {
                     );
                 }
             }
-            gpu.outs.push(Out { crtc, connector: info.handle(), output, global, drm_output, pending: false });
+            let dark = false;
+            gpu.outs.push(Out { crtc, connector: info.handle(), output, global, drm_output, pending: false, dark });
         }
         let gone: Vec<String> = self
             .monitors
@@ -664,6 +699,19 @@ impl Uwc {
                     continue;
                 }
                 let m = self.mon_by_output(&out.output).unwrap_or(0);
+                // Off: the monitor gets no signal, so its light goes out too.
+                if self.monitors.get(m).is_some_and(|m| !m.powered) {
+                    if !out.dark {
+                        match out.drm_output.with_compositor(|c| c.clear()) {
+                            Ok(()) => out.dark = true,
+                            Err(e) => tracing::warn!("turning {} off: {e}", out.output.name()),
+                        }
+                    }
+                    continue;
+                }
+                if std::mem::take(&mut out.dark) {
+                    out.drm_output.reset_buffers();
+                }
                 let elements = self.frame_elements(&mut gpu.renderer, m);
                 let queued =
                     match out.drm_output.render_frame(&mut gpu.renderer, &elements, self.tag_look().0, frame_flags) {

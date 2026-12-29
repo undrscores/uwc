@@ -55,7 +55,8 @@ src/session.rs     session restore (serde, JSON in XDG_STATE_HOME)
 src/sync.rs        explicit sync and dmabuf readiness (commits wait for the GPU)
 src/cursor.rs      the pointer image (xcursor theme, animated cursors, client surfaces, fallback arrow)
 src/output_management.rs  zwlr-output-management-v1: heads and apply
-src/output_power.rs       zwlr-output-power-management-v1: DPMS blanking
+src/output_power.rs       zwlr-output-power-management-v1: turning monitors off and on
+src/gamma.rs       zwlr-gamma-control-v1: the color ramps night lights set
 src/extras.rs      small protocols: cursor-shape, data-control, virtual keyboard, shortcuts inhibit, xdg-foreign, ...
 src/notice.rs      messages on the screen: config errors, the key mode
 src/text.rs        the pixel font uwc draws its own text with

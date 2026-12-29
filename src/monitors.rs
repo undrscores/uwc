@@ -238,6 +238,8 @@ impl Uwc {
         gone.settle(self.tagset);
         gone.overview = None;
         self.close_layers(&gone.output);
+        self.gamma_forget(name);
+        self.output_power_forget(name);
         self.gone_monitors.push(gone);
         // A coasting pan or a drag may be about the monitor that went.
         self.fling = None;
