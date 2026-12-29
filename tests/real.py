@@ -532,7 +532,7 @@ def browser():
     n.focus_x_window()
     for name, c in [("Alpha", "d03030"), ("Beta", "3050d0")]:
         n.write(name + ".html", f"<title>{name}</title><style>html{{background:#{c}}}</style><textarea autofocus "
-                f"style='width:300px;height:100px' oninput='document.title=\"{name} \"+value'></textarea>"
+                f"style='width:300px;height:300px' oninput='document.title=\"{name} \"+value'></textarea>"
                 "<script>onkeydown=e=>{if(e.key=='F2')document.documentElement.requestFullscreen()}</script>")
     prog(CHROME, "--no-sandbox", "--test-type", "--ozone-platform=wayland", "--disable-gpu", "--no-first-run",
          "--no-default-browser-check", "--disable-background-networking", "--disable-component-update",
@@ -577,7 +577,8 @@ def browser():
     check("a tab can be put back", lambda: [w["title"][:4] for w in cmd("state")["windows"]], ["Beta"])
 
     # The page has the keyboard: type, copy, and paste from elsewhere.
-    move(300, 300)
+    # (In the text box, with or without a bar above the page as Chrome for Testing has.)
+    move(300, 350)
     xdo("click", 1)
     xdo("type", "hello")
     check("what is typed arrives", lambda: bool(title("Beta hello")))
