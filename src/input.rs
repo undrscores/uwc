@@ -1,15 +1,15 @@
-//! Keyboard, pointer and drag handling. Everything the user does with an input device ends up here,
-//! whichever backend it came from.
+//! Pointer, gesture and drag handling. Everything the user does with an input device ends up here,
+//! whichever backend it came from (keys go on to keys.rs, pens to tablet.rs, touches to touch.rs).
 
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
-        GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyState, KeyboardKeyEvent,
-        PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, ProximityState, TabletToolButtonEvent,
-        TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
+        GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
+        PointerButtonEvent, PointerMotionEvent, ProximityState, TabletToolButtonEvent, TabletToolProximityEvent,
+        TabletToolTipEvent, TabletToolTipState,
     },
     input::{
-        keyboard::{FilterResult, ModifiersState},
+        keyboard::ModifiersState,
         pointer::{
             AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
             GesturePinchEndEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent, MotionEvent,
@@ -19,26 +19,12 @@ use smithay::{
 };
 
 use crate::{
-    config::{Action, ModKey, Mods, BTN_LEFT},
+    config::{Action, ModKey, BTN_LEFT},
+    keys::mods_of,
     layer::Under,
     state::{Drag, Gesture, Uwc},
     tablet::{Act, Part},
 };
-
-fn mods_of(m: &ModifiersState) -> Mods {
-    Mods { logo: m.logo, alt: m.alt, ctrl: m.ctrl, shift: m.shift }
-}
-
-/// Whether a key bind may run now. While the session is locked, or a client holds the shortcuts (a
-/// VM, a remote desktop), only the ways out do: switching VT (so a lock client that died, or took the
-/// lock without meaning well, cannot trap you) and, for inhibited shortcuts, taking them back.
-pub fn bind_runs(action: &Action, locked: bool, inhibited: bool) -> bool {
-    match action {
-        Action::SwitchVt(_) => true,
-        Action::ToggleShortcutsInhibit => !locked,
-        _ => !locked && !inhibited,
-    }
-}
 
 impl Uwc {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
@@ -52,58 +38,7 @@ impl Uwc {
             self.mouse_used(self.start_time.elapsed().as_millis() as u32);
         }
         match event {
-            InputEvent::Keyboard { event } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time_msec(&event);
-                let pressed = event.state() == KeyState::Pressed;
-                let kb = self.keyboard();
-                let action = kb.input::<Action, _>(
-                    self,
-                    event.key_code(),
-                    event.state(),
-                    serial,
-                    time,
-                    |state, modifiers, handle| {
-                        // Hint mode takes every key, pressed or released, away from binds and clients.
-                        if state.hints_active() && !state.is_locked() {
-                            let sym = handle.modified_sym();
-                            let key = if !pressed {
-                                crate::hints::HintKey::Ignore
-                            } else if sym == smithay::input::keyboard::Keysym::Escape {
-                                crate::hints::HintKey::Cancel
-                            } else if sym == smithay::input::keyboard::Keysym::BackSpace {
-                                crate::hints::HintKey::Backspace
-                            } else {
-                                match char::from_u32(smithay::input::keyboard::xkb::keysym_to_utf32(sym)) {
-                                    Some(c) if c.is_ascii_alphanumeric() => crate::hints::HintKey::Char(c),
-                                    _ => crate::hints::HintKey::Ignore,
-                                }
-                            };
-                            return FilterResult::Intercept(Action::Hint(key));
-                        }
-                        if pressed {
-                            let m = mods_of(modifiers);
-                            let (locked, inhibited) = (state.is_locked(), state.shortcuts_inhibited());
-                            for bind in &state.config.keys {
-                                if !bind_runs(&bind.action, locked, inhibited) {
-                                    continue;
-                                }
-                                if bind.mods == m
-                                    && handle.raw_syms().iter().any(|&s| crate::config::lower(s) == bind.sym)
-                                {
-                                    return FilterResult::Intercept(bind.action.clone());
-                                }
-                            }
-                        }
-                        FilterResult::Forward
-                    },
-                );
-                if let Some(a) = action {
-                    self.run_action(&a);
-                }
-                // A layout key (grp:alt_shift_toggle and friends) may have switched the layout.
-                self.refresh_layout();
-            }
+            InputEvent::Keyboard { event } => self.key(event.key_code(), event.state(), Event::time_msec(&event)),
             InputEvent::PointerMotion { event } => {
                 self.pointer_moved_by(event.delta_x(), event.delta_y(), Event::time_msec(&event));
             }
@@ -705,22 +640,5 @@ impl Uwc {
             return;
         }
         self.deliver_button(pen, button, state, time);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_ways_out_run_while_locked_or_inhibited() {
-        let (vt, quit, esc) = (Action::SwitchVt(2), Action::Quit, Action::ToggleShortcutsInhibit);
-        assert!(bind_runs(&quit, false, false));
-        assert!(!bind_runs(&quit, true, false), "no binds on a locked screen");
-        assert!(!bind_runs(&quit, false, true), "nor while a client holds the shortcuts");
-        assert!(bind_runs(&vt, true, false), "but you can always leave for another VT");
-        assert!(bind_runs(&vt, false, true));
-        assert!(bind_runs(&esc, false, true), "and take the shortcuts back");
-        assert!(!bind_runs(&esc, true, true), "nothing else unlocks a lock");
     }
 }

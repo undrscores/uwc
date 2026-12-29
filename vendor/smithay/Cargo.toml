@@ -433,3 +433,7 @@ optional = true
 [profile.release-with-debug]
 debug = 2
 inherits = "release"
+
+# uwc: warnings in vendored code are not ours to see (cargo silences them for registry crates only).
+[lints.rust]
+warnings = "allow"

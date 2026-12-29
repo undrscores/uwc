@@ -26,6 +26,7 @@ mod ime;
 mod input;
 mod ipc;
 mod kdl;
+mod keys;
 mod layer;
 mod layout;
 mod monitors;

@@ -551,6 +551,8 @@ pub struct Uwc {
     /// What the pointer's pressed button holds (held.rs), and the pen near a tablet (tablet.rs).
     pub press: Option<crate::held::Held>,
     pub pen: Option<crate::tablet::Pen>,
+    /// Which keys uwc took, what repeats, and the key mode (keys.rs).
+    pub keys: crate::keys::Keys,
     pub selection_owner: [SelectionOwner; 2],
     pub primary_selection: smithay::wayland::selection::primary_selection::PrimarySelectionState,
     /// Pointer position at the previous step of a pan drag.
@@ -745,6 +747,7 @@ impl Uwc {
             touch: Default::default(),
             press: None,
             pen: None,
+            keys: Default::default(),
             selection_owner: [SelectionOwner::None; 2],
             drag_last: (0.0, 0.0).into(),
             consumed_press: false,
@@ -1604,6 +1607,7 @@ impl Uwc {
         self.consumed_press = false;
         self.drag_from_client = false;
         self.hints_cancel();
+        self.keys_reset();
         self.touch_cancel();
         self.press = None;
         self.pen_away(self.start_time.elapsed().as_millis() as u32);
@@ -1950,7 +1954,11 @@ impl Uwc {
                     self.set_floating(id, on);
                 }
             }
-            Action::Hint(k) => self.hint_key(k.clone()),
+            Action::EnterMode(m) => {
+                let on = self.keys.mode.as_ref() != Some(m);
+                self.set_key_mode(on.then(|| m.clone()));
+            }
+            Action::LeaveMode => self.set_key_mode(None),
             Action::ToggleFullscreen => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let (id, on) = (self.clients[i].id, !self.clients[i].fullscreen);
@@ -2054,6 +2062,8 @@ impl Uwc {
         match Config::load(self.config_path.as_deref()) {
             Ok(c) => {
                 self.config = c;
+                // A mode that is gone could not be left with the keys it had.
+                self.keys_reset();
                 self.ipc_rules.clear();
                 // Shader files may have changed (saving one is what reloaded the config).
                 self.user_shaders.clear();
