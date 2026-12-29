@@ -472,6 +472,8 @@ pub struct Uwc {
     /// Keeps the Xwayland server source in the loop (dropping it would stop the server).
     #[allow(dead_code)]
     pub xwayland: Option<smithay::reexports::calloop::RegistrationToken>,
+    /// `DISPLAY` for the programs uwc starts, once it has an X server.
+    pub x11_display: Option<String>,
     /// Override-redirect X11 windows (menus, tooltips): drawn on top, not managed.
     pub or_windows: Vec<smithay::xwayland::X11Surface>,
     /// zwp-pointer-gestures-v1 (clients that want touchpad gestures); held so the global stays
@@ -704,6 +706,7 @@ impl Uwc {
             xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Uwc>(&dh),
             xwm: None,
             xwayland: None,
+            x11_display: None,
             or_windows: Vec::new(),
             pointer_gestures: smithay::wayland::pointer_gestures::PointerGesturesState::new::<Uwc>(&dh),
             text_input: smithay::wayland::text_input::TextInputManagerState::new::<Uwc>(&dh),
@@ -1293,19 +1296,13 @@ impl Uwc {
                 }
                 // An X11 window has no subsurfaces: the whole geometry is the hit rect.
                 Shell::X11(s) => {
-                    let g = s.geometry();
-                    let in_rect = local.x >= g.loc.x as f64
-                        && local.y >= g.loc.y as f64
-                        && local.x < (g.loc.x + g.size.w) as f64
-                        && local.y < (g.loc.y + g.size.h) as f64;
-                    if in_rect {
+                    if Rectangle::from_size(s.geometry().size.to_f64()).contains(local) {
                         if let Some(surface) = s.wl_surface() {
-                            let g = g.loc.to_f64();
                             let space = if pl.on_canvas { c.canvas } else { pl.origin };
                             return Some(WindowHit {
                                 idx,
                                 surface: surface.clone(),
-                                origin: space - g,
+                                origin: space,
                                 location: space + local,
                             });
                         }

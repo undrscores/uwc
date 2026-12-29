@@ -373,6 +373,7 @@ impl Uwc {
             config_rev: self.config_rev,
             shader_errors: self.shader_errors.clone(),
             backend: self.backend.name(),
+            x11_display: self.x11_display.clone(),
             keyboard_focus: self.keyboard_focus(),
             keyboard_layout: P::KeyboardLayout {
                 index: self.layout.0,
@@ -396,7 +397,7 @@ impl Uwc {
 
     /// Where the seat's keyboard really is.
     fn keyboard_focus(&self) -> Option<P::KeyboardFocus> {
-        let f = self.keyboard().current_focus()?;
+        let f = self.keyboard().current_focus()?.surface;
         if let Some(i) = self.client_by_surface(&f) {
             return Some(P::KeyboardFocus::Window(self.clients[i].id));
         }

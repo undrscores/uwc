@@ -9,6 +9,8 @@
 //!                                                     # fractional scale it is told (a HiDPI client)
 //!     cargo run --example paint -- --popup                 # a window with a grabbed popup (a menu);
 //!                                                     # prints "popup done" and exits when it is dismissed
+//!     cargo run --example paint -- --ime                   # an input method that shows a green 200x100 list of
+//!                                                     # candidates under the focused window
 //!     cargo run --example paint -- --wallpaper 202040      # a full-screen background layer
 //!     cargo run --example paint -- --mover "title" 300 200 ff3366   # a window that asks the compositor to
 //!                                                     # move it when a button is pressed on it (CSD title bar)
@@ -53,6 +55,9 @@ fn main() {
     }
     if a.get(1).map(String::as_str) == Some("--popup") {
         return popup();
+    }
+    if a.get(1).map(String::as_str) == Some("--ime") {
+        return ime();
     }
     if a.get(1).map(String::as_str) == Some("--wallpaper") {
         return wallpaper(a.get(2).map(String::as_str).unwrap_or("202040"));
@@ -226,6 +231,35 @@ fn popup() {
     psurface.attach(Some(&pbuf), 0, 0);
     psurface.commit();
     while !app.quit {
+        queue.blocking_dispatch(&mut app).unwrap();
+    }
+}
+
+/// An input method's popup, for whatever window has the keyboard (`--ime`).
+fn ime() {
+    use wayland_client::protocol::wl_seat;
+    use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
+
+    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
+    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
+    let qh = queue.handle();
+    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
+    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
+    let manager: ZwpInputMethodManagerV2 = globals.bind(&qh, 1..=1, ()).unwrap();
+    let mut app = App { quit: false, layer_size: None, new_scale: None };
+
+    let method = manager.get_input_method(&seat, &qh, ());
+    let surface = compositor.create_surface(&qh, ());
+    let _popup = method.get_input_popup_surface(&surface, &qh, ());
+    let (w, h) = (200, 100);
+    let mut f = tempfile_in_runtime();
+    f.write_all(&[0x20, 0xd0, 0x20, 255].repeat((w * h) as usize)).unwrap();
+    let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
+    let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+    surface.attach(Some(&buf), 0, 0);
+    surface.commit();
+    loop {
         queue.blocking_dispatch(&mut app).unwrap();
     }
 }
@@ -559,4 +593,9 @@ noop!(wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner);
 noop!(wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 noop!(wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);
 noop!(wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport);
+noop!(
+    wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+    wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2,
+    wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_popup_surface_v2::ZwpInputPopupSurfaceV2
+);
 noop!(wl_compositor::WlCompositor, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_buffer::WlBuffer, wl_surface::WlSurface);

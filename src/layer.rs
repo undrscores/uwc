@@ -34,7 +34,7 @@ use smithay::{
     },
 };
 
-use crate::{blur::BlurParams, canvas::Area, deco::Shaders, render::UwcElement, state::Uwc};
+use crate::{blur::BlurParams, canvas::Area, deco::Shaders, focus::KeyTarget, render::UwcElement, state::Uwc};
 
 /// What is under a screen point.
 pub enum Under {
@@ -173,11 +173,12 @@ impl Uwc {
     /// A session lock takes it over: the lock surface of the pointer's monitor gets every key.
     pub fn update_keyboard_focus(&mut self) {
         let target = if self.is_locked() {
-            self.lock_surface_on(self.cur).map(|s| s.wl_surface().clone())
+            self.lock_surface_on(self.cur).map(|s| KeyTarget::new(s.wl_surface().clone(), None))
+        } else if let Some(layer) = &self.layer_focus {
+            Some(KeyTarget::new(layer.clone(), None))
         } else {
-            self.layer_focus
-                .clone()
-                .or_else(|| self.focus.and_then(|id| self.client_index(id)).and_then(|i| self.clients[i].surface()))
+            let c = self.focus.and_then(|id| self.client_index(id)).map(|i| &self.clients[i]);
+            c.and_then(|c| Some(KeyTarget::new(c.surface()?, c.x11())))
         };
         let kb = self.keyboard();
         if kb.current_focus() != target {

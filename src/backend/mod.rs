@@ -127,7 +127,9 @@ pub fn send_frame_callbacks(state: &Uwc, output: &Output) {
         smithay::input::pointer::CursorImageStatus::Surface(s) => Some(s),
         _ => None,
     };
-    for s in cursor.into_iter().chain(state.dnd_icon.as_ref().map(|i| &i.surface)) {
+    let menus = state.or_windows.iter().filter_map(|w| w.wl_surface());
+    let menus: Vec<_> = menus.chain(state.ime_popups.iter().map(|p| p.wl_surface().clone())).collect();
+    for s in cursor.into_iter().chain(state.dnd_icon.as_ref().map(|i| &i.surface)).chain(&menus) {
         smithay::desktop::utils::send_frames_surface_tree(s, output, time, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });

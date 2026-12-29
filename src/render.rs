@@ -48,7 +48,8 @@ impl crate::state::Client {
     pub fn geo_loc(&self) -> Point<i32, smithay::utils::Logical> {
         match &self.shell {
             crate::state::Shell::Wayland(w) => w.geometry().loc,
-            crate::state::Shell::X11(s) => s.geometry().loc,
+            // The surface is the window; `X11Surface::geometry` says where on the X screen it is.
+            crate::state::Shell::X11(_) => (0, 0).into(),
         }
     }
 
@@ -202,6 +203,24 @@ impl Uwc {
         if with_cursor {
             out.extend(self.dnd_icon_elements(renderer, m, scale));
         }
+        out.extend(self.ime_popup_elements(renderer, m, scale));
+        // Override-redirect X11 windows (menus, tooltips) sit on top of everything, under the input method's popup.
+        for w in self.or_windows.iter().rev() {
+            let Some(r) = self.or_geometry(w) else { continue };
+            let at = (r.loc.x - self.origin_of(m).x, r.loc.y - self.origin_of(m).y);
+            out.extend(
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                    renderer,
+                    &w.wl_surface().expect("or window with a surface"),
+                    Point::<f64, Physical>::from((at.0 * scale, at.1 * scale)).to_i32_round(),
+                    Scale::from(scale),
+                    1.0,
+                    Kind::Unspecified,
+                )
+                .into_iter()
+                .map(UwcElement::Layer),
+            );
+        }
         out.extend(self.hint_elements(renderer, m, scale));
         out.extend(self.guide_elements(m, scale));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Overlay]));
@@ -237,24 +256,6 @@ impl Uwc {
                 vp.zoom * scale,
             )));
         }
-        // Override-redirect X11 windows (menus, tooltips) sit on top of everything.
-        for w in self.or_windows.iter().rev() {
-            let Some(r) = self.or_geometry(w) else { continue };
-            let at = (r.loc.x - self.origin_of(m).x, r.loc.y - self.origin_of(m).y);
-            out.extend(
-                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    &w.wl_surface().expect("or window with a surface"),
-                    Point::<f64, Physical>::from((at.0 * scale, at.1 * scale)).to_i32_round(),
-                    Scale::from(scale),
-                    1.0,
-                    Kind::Unspecified,
-                )
-                .into_iter()
-                .map(UwcElement::Layer),
-            );
-        }
-        out.extend(self.ime_popup_elements(renderer, m, scale));
         // Blurred backdrops need the whole scene, so they are made last (blur.rs).
         let clear = self.tag_look().0;
         self.fill_blurs(renderer, &mut out, scale, clear);

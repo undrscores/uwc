@@ -26,7 +26,7 @@ const MANAGER_VERSION: u32 = 4;
 
 /// What one head of a pending configuration says.
 #[derive(Debug, Clone)]
-pub(crate) struct HeadConfig {
+pub struct HeadConfig {
     monitor: String,
     enabled: bool,
     mode: Option<(i32, i32, i32)>,

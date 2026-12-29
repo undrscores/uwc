@@ -17,7 +17,7 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
   `XDG_STATE_HOME` (the session file) at temp dirs; keep it that way for anything new that writes state.
 - `tests/nested.py` checks drawing and real pointer input: uwc nested in Xvfb with software GL, `examples/paint`
   clients, `xdotool` moving the X pointer, pixels read from Xvfb's framebuffer file, focus read over IPC
-  (needs Xvfb, xdotool, python3-pil). Run it after touching rendering, stacking or hit-testing, and
+  (needs Xvfb, xdotool, python3-pil, and Xwayland for the `x11` section, which is skipped without). Run it after touching rendering, stacking or hit-testing, and
   extend it rather than looking at screenshots by hand. Sample pixels away from paint's 10 px lighter frame.
   Sections are independent (own Xvfb and uwc) and run in parallel; `nested.py blur drag` runs only those. Never
   sleep for something to happen (slow CI runners broke that): `check` with a function polls; `settle` is only for

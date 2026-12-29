@@ -113,7 +113,7 @@ impl KeyboardShortcutsInhibitHandler for Uwc {
     // A client that has the keyboard may take the shortcuts (a VM, a remote desktop). Mod+Shift+Escape
     // (`toggle-shortcuts-inhibit`) is the way out, and it keeps working while inhibited.
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
-        if self.keyboard().current_focus().as_ref() == Some(inhibitor.wl_surface()) {
+        if self.keyboard().current_focus().is_some_and(|f| &f.surface == inhibitor.wl_surface()) {
             inhibitor.activate();
         }
     }
@@ -131,7 +131,7 @@ impl Uwc {
     pub fn toggle_shortcuts_inhibit(&mut self) {
         use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
         let Some(focus) = self.keyboard().current_focus() else { return };
-        if let Some(i) = self.seat.keyboard_shortcuts_inhibitor_for_surface(&focus) {
+        if let Some(i) = self.seat.keyboard_shortcuts_inhibitor_for_surface(&focus.surface) {
             if i.is_active() {
                 i.inactivate();
             } else {

@@ -21,10 +21,10 @@ import atexit, glob, json, os, shutil, signal, socket, struct, subprocess, sys, 
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
-TIMEOUT = 15            # for one condition; only a failure ever waits this long
+TIMEOUT = float(os.environ.get("UWC_TEST_TIMEOUT", 15))   # for one condition; only a failure ever waits this long
 SECTION_TIMEOUT = 180   # for a whole section
 ROOT, BAR = (32, 32, 32), (0x24, 0x28, 0x3b)
-PAINT, CAPTURE = "./target/debug/examples/paint", "./target/debug/examples/capture"
+PAINT, XPAINT, CAPTURE = (f"./target/debug/examples/{e}" for e in ["paint", "xpaint", "capture"])
 
 # ---- the session a section runs in ---------------------------------------------------------
 
@@ -99,7 +99,7 @@ def start(config=""):
     # The session file and the icon cache must not touch the user's. One llvmpipe thread per section: the
     # sections already keep the cores busy.
     env = dict(os.environ, DISPLAY=":" + display, XDG_RUNTIME_DIR=run, XDG_STATE_HOME=SP + "/state",
-               XDG_CACHE_HOME=SP + "/cache", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="1", RUST_LOG="error")
+               XDG_CACHE_HOME=SP + "/cache", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="1", RUST_LOG=os.environ.get("UWC_TEST_LOG", "error"))
     env.pop("WAYLAND_DISPLAY", None)
     with open(SP + "/scen.kdl", "w") as f:
         f.write('tag 2 { root-color "#003366" }\noptions { mod-key "Alt"\n border-width 0\n corner-radius 0\n'
@@ -538,6 +538,69 @@ def dnd():
     check("the drop takes it away", at(860, 240), "blue")
 
 
+def x11():
+    """X11 windows (Xwayland): programs get DISPLAY, menus are on top, maximize, resizing by the top left corner."""
+    if not shutil.which("Xwayland"):
+        print("SKIP x11: no Xwayland here", flush=True)
+        return
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n}\n"
+          "hooks { tag-change \"echo $DISPLAY > $XDG_RUNTIME_DIR/display\"")
+    display = need("Xwayland", lambda: cmd("state")["x11_display"])
+    cmd("view 2"); cmd("view 1")
+    said = SP + "/run/display"
+    check("programs are told its display", lambda: os.path.exists(said) and open(said).read().strip(), display)
+    app = spawn([XPAINT, "X", "300", "200", "d03030", "0"], env=dict(wenv, DISPLAY=display), stdin=subprocess.PIPE, text=True)
+
+    def tell(line):
+        print(line, file=app.stdin, flush=True)
+
+    def rect():
+        w = find("X")
+        return round(w["x"]), round(w["y"]), w["width"], w["height"]
+
+    X = win("X")["id"]
+    check("it opens where it asked", rect, (100, 100, 300, 200))
+    check("and is drawn", at(250, 250), "red")
+    spawn([PAINT, "--wallpaper", "3050d0"])
+    check("a wallpaper is behind it", lambda: (color(px(250, 250)), color(px(600, 600))), ("red", "blue"))
+    tell("menu 350 250 200 100 20d020")
+    check("its menu is drawn over it and past its edge", lambda: (px(375, 275), px(500, 325)), ((0x20, 0xd0, 0x20),) * 2)
+    tell("close")
+    check("and gone when it closes", at(375, 275), "red")
+
+    move(110, 110)
+    xdo("mousedown", 1)
+    # The app asks after the press; what the pointer does before uwc heard it is not part of the drag.
+    need("the resize to begin", lambda: cmd("state")["cursor"].get("shape") == "nw-resize")
+    move(60, 80)
+    check("its top left corner follows the pointer", rect, (50, 70, 350, 230))
+    xdo("mouseup", 1)
+    check("drawn at its new size", lambda: (color(px(70, 110)), color(px(390, 290))), ("red", "red"))
+
+    tell("maximize")
+    check("its own button maximizes it", rect, (0, 0, 1280, 800))
+    # (uwc's window is taller than the X screen it is in.)
+    check("over the whole screen", lambda: (color(px(5, 5)), color(px(1270, 710))), ("red", "red"))
+    tell("unmaximize")
+    check("and puts it back", rect, (50, 70, 350, 230))
+    check("drawn there", lambda: (color(px(70, 110)), color(px(1270, 710))), ("red", "blue"))
+    focus_x_window()
+    xdo("key", "a")
+    check("what is typed reaches it", lambda: px(300, 200), (0x20, 0xd0, 0x20))
+    cmd(f"close {X}")
+    check("it closes", lambda: find("X"), None)
+
+
+def ime():
+    """An input method's list of candidates is drawn over the windows, under the one that is typed into."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    B, A = paint("B", 400, 200, "3050d0"), paint("A", 300, 200, "d03030")
+    cmd(f"move {A} 100 100"); cmd(f"move {B} 100 310"); settled()
+    check("the other window is below it", at(150, 380), "blue")
+    spawn([PAINT, "--ime"])
+    check("the candidates cover it", lambda: (px(150, 340), px(450, 340)), ((0x20, 0xd0, 0x20), (0x30, 0x50, 0xd0)))
+
+
 def drag():
     """Dragging with real pointer input: edge pan, client-requested moves, bare canvas; popup grabs."""
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
@@ -608,7 +671,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, dnd, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, dnd, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 
