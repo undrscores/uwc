@@ -122,5 +122,8 @@ a real one. (With xdg-desktop-portal-wlr before 0.8 it is offered anyway, as tha
   with seatd, join its group.
 - **NVIDIA:** the driver needs `nvidia_drm.modeset=1`; uwc refuses to start without it and says how to fix it. Driver 560
   or newer for explicit sync. docs/NVIDIA.md has the details.
+- **A monitor on another video card stays black or is slow:** `render-device` in the config chooses the card that
+  draws: take the one your main monitor is on. For drivers that go wrong sharing a picture, `UWC_GPU_COPY=memory` in
+  uwc's environment sends it through main memory.
 - **Reporting a failure:** attach what `uwc doctor` says, `~/.local/state/uwc.log` and `uwc.log.old`, your GPU and
   driver, and whether it was started from a TTY or a display manager.

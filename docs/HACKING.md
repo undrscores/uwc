@@ -35,7 +35,7 @@ src/state.rs        `Uwc`, which owns everything; the window list: closing, movi
 src/globals.rs      smithay's state for the protocols it speaks for us
 src/handlers.rs     wayland protocol handlers
 src/canvas.rs       Viewport maths (pure, unit-tested), tag constants
-src/backend/        udev (real session), winit (nested), headless (tests)
+src/backend/        udev (real session; across.rs: monitors on another video card), winit (nested), headless (tests)
 src/completions.rs  `uwc completions`, and "did you mean"
 src/doctor.rs       `uwc doctor`
 src/actions.rs      what each action does (binds, gestures, hot zones, `startup`, `uwc msg action`)
