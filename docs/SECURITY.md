@@ -25,7 +25,8 @@ does not. Report problems privately to the repository owner rather than in a pub
   they are not dangerous enough to break apps for: idle-notify, xdg-activation, pointer constraints, shortcuts
   inhibit. Screen sharing for a sandboxed app goes through the portal, which runs outside the sandbox.
 - **The control socket** (`$XDG_RUNTIME_DIR/uwc-*.sock`, mode 0600 in a private directory) can move, resize and
-  close windows and change options. It cannot run programs: hooks and key binds come from the config file only,
+  close windows and change options. It cannot run programs: hooks and key binds come from the config file only, `action`
+  refuses the ones that start something,
   and the commands that simulate a pen, a finger or a key need `UWC_DEBUG_INPUT=1` in uwc's environment.
   Anything that can write your config can run commands as you, as with any compositor.
 - **Xwayland** is started through smithay with no extra authority setup, so the X server's own defaults apply (I have
