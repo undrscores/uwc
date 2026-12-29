@@ -142,7 +142,7 @@ impl Uwc {
     /// Before the first configure: decide what the rules' `open { }` blocks say (app-id and title are
     /// set by then), and put the size and fullscreen state into that configure so the window never
     /// shows at the wrong size.
-    fn open_rules(&mut self, i: usize) {
+    pub fn open_rules(&mut self, i: usize) {
         use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
         let c = &self.clients[i];
         let (app_id, title) = (c.app_id(), c.title());
@@ -155,6 +155,9 @@ impl Uwc {
                 saved.apply(&mut open);
             }
         }
+        if let Shell::X11(s) = &self.clients[i].shell {
+            self.x11_open(s, &mut open);
+        }
         // What the client itself asked for, unless a rule or the session says otherwise.
         let maximized = open.maximized.or(self.clients[i].open.maximized) == Some(true);
         open.maximized = Some(maximized);
@@ -165,6 +168,15 @@ impl Uwc {
         });
         let screen = self.monitors.get(self.cur).map(|m| m.size).unwrap_or((1280, 720).into());
         let c = &mut self.clients[i];
+        if let Shell::X11(s) = &c.shell {
+            let size = if open.fullscreen { Some(screen) } else { full.or(open.size.map(Into::into)) };
+            c.prev_size = open.fullscreen.then(|| s.geometry().size);
+            let _ = s.set_maximized(maximized);
+            let _ = s.set_fullscreen(open.fullscreen);
+            if let Some(size) = size {
+                let _ = s.configure(Rectangle::new(s.geometry().loc, size));
+            }
+        }
         if let Shell::Wayland(w) = &c.shell {
             if let Some(t) = w.toplevel() {
                 t.with_pending_state(|s| {
@@ -185,14 +197,14 @@ impl Uwc {
         if open.fullscreen {
             c.fullscreen = true;
             c.fs_mon = open.fs_mon.min(self.monitors.len().saturating_sub(1));
-            c.prev_size = full.or(open.size.map(Into::into));
+            c.prev_size = full.or(open.size.map(Into::into)).or(c.prev_size);
         }
         c.open = open;
     }
 
     /// The first buffer arrived: place the window as its rules say (else where `new-window-placement` puts it),
     /// and focus it. A window that comes back after hiding itself maps where it was.
-    fn map_client(&mut self, i: usize) {
+    pub fn map_client(&mut self, i: usize) {
         self.clients[i].mapped = true;
         // It opened somewhere the screen does not show.
         let mut out_of_view = false;
@@ -368,40 +380,8 @@ impl XdgShellHandler for Uwc {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         let id = self.next_id;
         self.next_id += 1;
-        self.clients.push(UClient {
-            id,
-            shell: Shell::Wayland(Window::new_wayland_window(surface)),
-            canvas: (0.0, 0.0).into(),
-            tags: self.tagset(),
-            mapped: false,
-            ever_mapped: false,
-            floating: false,
-            limits: ((0, 0), (0, 0)),
-            anchor: None,
-            maximized: None,
-            tile_min: (0, 0),
-            tile_want: None,
-            urgent: false,
-            pin: None,
-            pin_mon: 0,
-            fullscreen: false,
-            fs_mon: 0,
-            prev_size: None,
-            minimized: 0,
-            swallowed_by: None,
-            waiting: false,
-            open: Default::default(),
-            scale: 1.0,
-            fx: crate::state::Fx::REST,
-            sent_scale: None,
-            commits: 0,
-            used: 0,
-            border_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
-            deco_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
-            icon_name: None,
-            icon_path: None,
-            icon_hash: 0,
-        });
+        let shell = Shell::Wayland(Window::new_wayland_window(surface));
+        self.clients.push(UClient::new(id, shell, self.tagset()));
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {

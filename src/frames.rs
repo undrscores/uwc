@@ -124,7 +124,7 @@ impl Uwc {
         if let Some(icon) = &self.dnd_icon {
             self.surface_frame(&icon.surface, output);
         }
-        for s in self.or_windows.iter().filter_map(|w| w.wl_surface()) {
+        for s in self.or_windows.iter().filter_map(|w| w.surface.wl_surface()) {
             self.surface_frame(&s, output);
         }
         for p in &self.ime_popups {

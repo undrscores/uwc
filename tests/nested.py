@@ -578,7 +578,8 @@ def x11():
         print("SKIP x11: no Xwayland here", flush=True)
         return
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n}\n"
-          "hooks { tag-change \"echo $DISPLAY > $XDG_RUNTIME_DIR/display\"")
+          "hooks { tag-change \"echo $DISPLAY > $XDG_RUNTIME_DIR/display\"\n"
+          "window-open \"echo $UWC_TITLE >> $XDG_RUNTIME_DIR/opened\"")
     display = need("Xwayland", lambda: cmd("state")["x11_display"])
     cmd("view 2"); cmd("view 1")
     said = SP + "/run/display"
@@ -601,6 +602,43 @@ def x11():
     check("its menu is drawn over it and past its edge", lambda: (px(375, 275), px(500, 325)), ((0x20, 0xd0, 0x20),) * 2)
     tell("close")
     check("and gone when it closes", at(375, 275), "red")
+
+    # It lives on the canvas: it moves with the view and grows with it, and so do its menus.
+    check("it is not pinned", find("X")["pinned"], False)
+    green = (0x20, 0xd0, 0x20)
+    tell("menu-at 280 150 100 100 20d020")
+    check("a menu where the program meant it", lambda: (px(385, 255), px(475, 345)), (green, green))
+    cmd("pan -200 0")
+    check("moves along with the view", lambda: (px(585, 255), px(675, 345), color(px(385, 255))), (green, green, "red"))
+    cmd("zoom 1.5 0 0"); cmd("panto 0 0")
+    # The window is at 150,150 now and half as large again; the menu goes from 570,375 to 720,525.
+    check("and is as large as its window", lambda: (px(575, 380), px(715, 520), color(px(565, 370)), color(px(725, 530))),
+          (green, green, "red", "blue"))
+    move(690, 420)
+    xdo("click", 1)
+    check("a press on it arrives at the right place", lambda: (px(685, 415), px(685, 400)), ((255, 255, 255), green))
+    tell("close")
+    check("the menu is gone", lambda: color(px(685, 415)), "blue")
+
+    def told():
+        tell("where")
+        settle(0.05)
+        return next((w["title"] for w in cmd("state")["windows"] if w["title"].startswith("at ")), "")
+    check("it learns where it is on the screen now", told, "at 150,150")
+    tell("title X")
+    need("its title back", lambda: find("X"))
+    cmd("zoom 1 0 0"); cmd("panto 0 0")
+
+    # Rules, hooks and a free spot, like other windows.
+    cmd('rule { match app-id="xpaint"; open { size 260 140; tag 1 3 } }')
+    spawn([XPAINT, "Y", "300", "200", "30d030"], env=dict(wenv, DISPLAY=display, XPAINT_FREE="1"))
+    Y = need("another", lambda: find("Y"))
+    check("the rules count", (Y["width"], Y["height"], Y["tags"]), (260, 140, 5))
+    check("it does not cover the first", Y["x"] >= 400 or Y["x"] + 260 <= 100 or Y["y"] >= 300 or Y["y"] + 140 <= 100)
+    check("its hook ran", lambda: os.path.exists(SP + "/run/opened") and "Y" in open(SP + "/run/opened").read(), True)
+    cmd(f"close {Y['id']}")
+    need("it to close", lambda: find("Y") is None)
+    cmd("panto 0 0")
 
     move(110, 110)
     xdo("mousedown", 1)

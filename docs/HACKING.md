@@ -80,7 +80,7 @@ src/touch.rs       touchscreen input and its pan/pinch gesture maths
 src/virtual_pointer.rs  wlr-virtual-pointer
 src/ext_capture.rs ext-foreign-toplevel-list and ext-image-copy-capture (portal screen sharing)
 src/focus.rs       what the keyboard is on: a surface, and its X11 window (which needs X input focus too)
-src/xwayland.rs    Xwayland: X11 windows as clients, clipboard/primary bridging
+src/xwayland.rs    Xwayland: X11 windows as clients, their menus, where they are told to be, clipboard/primary bridging
 src/backend/       udev (real session), winit (nested), headless (tests)
 tests/headless.rs  end-to-end: spawn uwc --headless, connect real wayland clients, drive over IPC
 ```

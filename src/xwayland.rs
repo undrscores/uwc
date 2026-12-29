@@ -1,29 +1,39 @@
 //! Xwayland: X11 apps on the canvas. The server is spawned at startup (when the `xwayland`
 //! option is on, in a real session); the window manager attaches once it is ready. An X11
-//! window becomes a client like any other, pinned to the monitor it asked to be on (X windows
-//! think in screen coordinates, so they stay put on screen, unzoomed, on every tag): it gets
-//! uwc's decoration, focus, move / resize / fullscreen and the IPC. Override-redirect windows
-//! (X menus, tooltips) are not managed: they are drawn on top and take the pointer by their
-//! own geometry. The clipboard and primary selection are bridged both ways: when an X client
+//! window becomes a client like any other: on the canvas, with the rules, layouts, decoration and the IPC.
+//!
+//! X programs think in screen coordinates, and put their menus and tooltips (override-redirect windows) there
+//! themselves. A window tells them it is where it was on the screen when the view last came to rest
+//! (`x11_sync`), and what they put on the screen is drawn as far from the window as they meant, at the zoom of the
+//! window (`or_place`), and takes the pointer there: like the popups of a Wayland program.
+//!
+//! The clipboard and primary selection are bridged both ways: when an X client
 //! takes a selection it is re-published to wayland clients as a compositor selection, and when
 //! a wayland client takes one the X server is told, so pasting works across the divide.
 
 use smithay::{
-    reexports::{calloop::LoopHandle, wayland_server::protocol::wl_surface::WlSurface},
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            LoopHandle,
+        },
+        wayland_server::protocol::wl_surface::WlSurface,
+        x11rb::properties::{WmSizeHints, WmSizeHintsSpecification},
+    },
     utils::{Logical, Point, Rectangle, Size},
     wayland::{
         selection::{data_device, primary_selection, SelectionTarget},
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
-        xwm::{Reorder, ResizeEdge, WmWindowProperty, XwmId},
+        xwm::{Reorder, ResizeEdge, WmWindowProperty, WmWindowType, XwmId},
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
     },
 };
-use std::os::unix::io::OwnedFd;
+use std::{os::unix::io::OwnedFd, time::Duration};
 
 use crate::{
-    canvas::ALLTAGS,
+    layer::Under,
     state::{sel_idx, Client, Fx, SelectionOwner, Shell, Uwc},
 };
 
@@ -33,77 +43,169 @@ fn x11_limits(s: &X11Surface) -> crate::tiling::Limits {
     (size(s.min_size()), size(s.max_size()))
 }
 
+/// An override-redirect window: a menu, a tooltip. X programs put these on the screen themselves.
+pub struct OrWindow {
+    pub surface: X11Surface,
+    /// The window it belongs to.
+    owner: Option<u32>,
+}
+
+pub struct OrPlace {
+    /// On the monitor, logical px.
+    pub origin: Point<f64, Logical>,
+    pub zoom: f64,
+    /// The client it belongs to (an index), and where it is in the space that one's pointer location is in.
+    owner: Option<(usize, Point<f64, Logical>)>,
+}
+
 impl Uwc {
     /// The client that is this X11 window, if any, by its X window id.
     pub fn x11_client(&self, s: &X11Surface) -> Option<usize> {
         self.clients.iter().position(|c| c.x11().is_some_and(|x| x.window_id() == s.window_id()))
     }
 
-    /// An X11 window asked to be mapped: make it a client, on the monitor it asked for (its X
-    /// position is a point in the global input space), else centred in the pointer's monitor.
+    /// An X11 window asked to be mapped: it opens as any window does, with the rules, in a free spot. Where it asked
+    /// to be on the screen only counts when the user said so (`-geometry`).
     fn map_x11(&mut self, s: X11Surface) {
         let _ = s.set_mapped(true);
-        let g = s.geometry();
-        let global: Point<f64, Logical> = (g.loc.x as f64, g.loc.y as f64).into();
-        let m = self.mon_at(global);
-        let o = self.origin_of(m);
-        let size = self.monitors.get(m).map(|x| x.size).unwrap_or((1280, 720).into());
-        let on_screen =
-            global.x >= o.x && global.y >= o.y && global.x < o.x + size.w as f64 && global.y < o.y + size.h as f64;
-        let (ax, ay, aw, ah) = self.work_area_of(m);
-        let pin = if on_screen {
-            global - o
-        } else {
-            ((ax + aw / 2.0 - g.size.w as f64 / 2.0).max(ax), (ay + ah / 2.0 - g.size.h as f64 / 2.0).max(ay)).into()
-        };
+        if self.x11_client(&s).is_some() {
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
-        self.clients.push(Client {
-            id,
-            shell: Shell::X11(Box::new(s.clone())),
-            canvas: (0.0, 0.0).into(),
-            tags: ALLTAGS,
-            mapped: true,
-            ever_mapped: true,
-            floating: false,
-            limits: x11_limits(&s),
-            anchor: None,
-            maximized: None,
-            tile_min: (0, 0),
-            tile_want: None,
-            urgent: false,
-            pin: Some(pin),
-            pin_mon: m,
-            fullscreen: false,
-            fs_mon: m,
-            prev_size: None,
-            minimized: 0,
-            swallowed_by: None,
-            waiting: false,
-            open: Default::default(),
-            scale: 1.0,
-            fx: Fx::REST,
-            commits: 0,
-            used: 0,
-            sent_scale: None,
-            border_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
-            deco_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
-            icon_name: None,
-            icon_path: None,
-            icon_hash: 0,
-        });
-        // Tell it where it ended up on our screen.
-        let _ = s.configure(Rectangle::new((o + pin).to_i32_round(), g.size));
-        self.focus_client(Some(id));
-        self.ipc.dirty = true;
-        self.damage();
+        let mut c = Client::new(id, Shell::X11(Box::new(s.clone())), self.tagset());
+        c.limits = x11_limits(&s);
+        // What it asked for before it was mapped.
+        c.open.maximized = s.is_maximized().then_some(true);
+        self.clients.push(c);
+        self.open_rules(self.clients.len() - 1);
+        self.map_client(self.clients.len() - 1);
+        if let Some(i) = self.client_index(id) {
+            // Tell it where it ended up on our screen.
+            let _ = s.configure(Rectangle::new(self.x11_screen_pos(&self.clients[i]), s.geometry().size));
+        }
     }
 
-    /// An override-redirect window's rectangle on the global input space, if it has a surface.
-    pub fn or_geometry(&self, s: &X11Surface) -> Option<Rectangle<f64, Logical>> {
-        s.wl_surface()?;
-        let g = s.geometry();
-        Some(Rectangle::new((g.loc.x as f64, g.loc.y as f64).into(), Size::from((g.size.w as f64, g.size.h as f64))))
+    /// What an X11 window asks for itself goes into the rules' answer.
+    pub fn x11_open(&self, s: &X11Surface, open: &mut crate::rules::Open) {
+        open.fullscreen |= s.is_fullscreen();
+        // Splash screens, tool boxes and the like are no part of a layout.
+        open.float |= !matches!(s.window_type(), None | Some(WmWindowType::Normal));
+        let by_user = |h: WmSizeHints| matches!(h.position, Some((WmSizeHintsSpecification::UserSpecified, ..)));
+        if open.position.is_none() && s.size_hints().is_some_and(by_user) {
+            let at = s.geometry().loc.to_f64();
+            let m = self.mon_at(at);
+            let local = at - self.origin_of(m);
+            open.pin_mon = m;
+            open.position =
+                Some(if open.pinned { local.into() } else { self.viewport_of(m).screen_to_canvas((local.x, local.y)) });
+        }
+    }
+
+    /// Where an X11 window is told to be: its top left corner on the screen, in the global input space. X itself
+    /// has 16 bits for a coordinate, which a canvas does not fit in.
+    pub fn x11_screen_pos(&self, c: &Client) -> Point<i32, Logical> {
+        let m = self.mon_of(c);
+        let at = self.place_on(m, c, &Fx::REST).origin + self.origin_of(m);
+        (at.x.round().clamp(-16000.0, 16000.0) as i32, at.y.round().clamp(-16000.0, 16000.0) as i32).into()
+    }
+
+    /// X11 programs compute where a menu goes from where they were told to be, and keep it on the screen. So they
+    /// are told again when the view has come to rest somewhere else. (`or_place` goes by what they were told, so
+    /// a menu is in the right place on its window whether or not they know.)
+    pub fn x11_sync(&mut self) {
+        if self.x11_armed || self.x11_moved().is_empty() {
+            return;
+        }
+        self.x11_armed = true;
+        let _ = self.loop_handle.insert_source(Timer::from_duration(Duration::from_millis(100)), |_, _, state| {
+            state.x11_armed = false;
+            // Still going: the next turn of the event loop looks again.
+            state.touched = true;
+            if !state.anim_running() && state.drag.is_none() && state.gesture.is_none() {
+                for (s, to) in state.x11_moved() {
+                    let _ = s.configure(Rectangle::new(to, s.geometry().size));
+                }
+            }
+            TimeoutAction::Drop
+        });
+    }
+
+    /// The X11 windows in view that are not where they were told to be, and where they are.
+    fn x11_moved(&self) -> Vec<(X11Surface, Point<i32, Logical>)> {
+        let moved = |c: &Client| {
+            let (s, to) = (c.x11()?, self.x11_screen_pos(c));
+            // A menu that is open was put where it is by what its window was told.
+            let menu = self.or_windows.iter().any(|w| w.owner == Some(c.id));
+            (s.geometry().loc != to && !menu && self.seen(c)).then(|| (s.clone(), to))
+        };
+        self.clients.iter().filter_map(moved).collect()
+    }
+
+    /// The window a menu or tooltip belongs to: the one it says, else one of the same program, first the one with
+    /// the keyboard, then the one under the pointer, then the one used last.
+    fn or_owner(&self, s: &X11Surface) -> Option<u32> {
+        if let Some(parent) = s.is_transient_for() {
+            if let Some(c) = self.clients.iter().find(|c| c.x11().is_some_and(|x| x.window_id() == parent)) {
+                return Some(c.id);
+            }
+            // A submenu.
+            if let Some(w) = self.or_windows.iter().find(|w| w.surface.window_id() == parent) {
+                return w.owner;
+            }
+        }
+        let pointed = self.under(self.cursor).and_then(|u| u.window());
+        let same = |c: &Client| {
+            c.x11().is_some_and(|x| match (x.pid(), s.pid()) {
+                (Some(a), Some(b)) => a == b,
+                // It does not say: then only the one in use will do.
+                _ => self.focus == Some(c.id),
+            })
+        };
+        let its = self.clients.iter().enumerate().filter(|(_, c)| self.visible(c) && same(c));
+        its.max_by_key(|(i, c)| (self.focus == Some(c.id), pointed == Some(*i), c.used)).map(|(_, c)| c.id)
+    }
+
+    /// Where a menu or tooltip is on monitor `m`: with its window, as far from it as the program meant and as large
+    /// as it is drawn, or just at its place on the screen. None when it is not to be seen there.
+    pub fn or_place(&self, m: usize, w: &OrWindow) -> Option<OrPlace> {
+        w.surface.wl_surface()?;
+        let at = w.surface.geometry().loc.to_f64();
+        let Some(idx) = w.owner.and_then(|id| self.client_index(id)) else {
+            return Some(OrPlace { origin: at - self.origin_of(m), zoom: 1.0, owner: None });
+        };
+        let c = &self.clients[idx];
+        if !self.visible_on(m, c) {
+            return None;
+        }
+        let off = at - c.x11()?.geometry().loc.to_f64();
+        let pl = self.place_on(m, c, &c.fx);
+        let origin = (pl.origin.x + off.x * pl.zoom, pl.origin.y + off.y * pl.zoom).into();
+        let space = if pl.on_canvas { c.canvas } else { pl.origin };
+        Some(OrPlace { origin, zoom: pl.zoom, owner: Some((idx, space + off)) })
+    }
+
+    /// The menu or tooltip at `p` on monitor `m`.
+    pub fn or_under(&self, m: usize, p: Point<f64, Logical>) -> Option<Under> {
+        self.or_windows.iter().rev().find_map(|w| {
+            let pl = self.or_place(m, w)?;
+            let local = Point::<f64, Logical>::from(((p.x - pl.origin.x) / pl.zoom, (p.y - pl.origin.y) / pl.zoom));
+            if !Rectangle::from_size(w.surface.geometry().size.to_f64()).contains(local) {
+                return None;
+            }
+            let surface = w.surface.wl_surface()?;
+            Some(match pl.owner {
+                // Part of its window, as an xdg popup is.
+                Some((idx, origin)) => Under::Window { idx, surface, origin, location: origin + local },
+                None => Under::Layer {
+                    root: surface.clone(),
+                    surface,
+                    origin: pl.origin,
+                    interactive: false,
+                    background: false,
+                },
+            })
+        })
     }
 
     /// Start Xwayland: spawn the server; the window manager attaches once it is ready. The child
@@ -220,8 +322,9 @@ impl XwmHandler for Uwc {
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
     fn mapped_override_redirect_window(&mut self, _: XwmId, s: X11Surface) {
-        self.or_windows.retain(|w| w.window_id() != s.window_id());
-        self.or_windows.push(s);
+        self.or_windows.retain(|w| w.surface.window_id() != s.window_id());
+        let owner = self.or_owner(&s);
+        self.or_windows.push(OrWindow { surface: s, owner });
         self.damage();
     }
 
@@ -234,7 +337,7 @@ impl XwmHandler for Uwc {
             self.remove_client(i);
         }
         // Toolkits keep a menu's window and map it again.
-        self.or_windows.retain(|w| w.window_id() != s.window_id());
+        self.or_windows.retain(|w| w.surface.window_id() != s.window_id());
         self.refresh_pointer();
         self.damage();
     }
@@ -243,7 +346,7 @@ impl XwmHandler for Uwc {
         if let Some(i) = self.x11_client(&s) {
             self.remove_client(i);
         }
-        self.or_windows.retain(|w| w.window_id() != s.window_id());
+        self.or_windows.retain(|w| w.surface.window_id() != s.window_id());
         self.damage();
     }
 
@@ -257,26 +360,20 @@ impl XwmHandler for Uwc {
         h: Option<u32>,
         _reorder: Option<Reorder>,
     ) {
-        // Grant the request, in our coordinates for a managed window. An X client controls these
-        // numbers: sizes are kept to what a window can sensibly be (a u32 above i32::MAX would be
-        // negative here, and a negative `Size` is a bug).
+        // An X client controls these numbers: sizes are kept to what a window can sensibly be (a u32 above i32::MAX
+        // would be negative here, and a negative `Size` is a bug).
         let clamp = |v: u32| v.clamp(1, 16384) as i32;
         let g = s.geometry();
+        let asked =
+            Size::from((clamp(w.unwrap_or(g.size.w.max(1) as u32)), clamp(h.unwrap_or(g.size.h.max(1) as u32))));
         let rect = match self.x11_client(&s) {
+            // Where it is on the canvas is not its business; how large it is, unless something else decides that.
             Some(i) => {
-                let at = self.x11_screen_pos(&self.clients[i]);
-                Rectangle::new(
-                    (x.unwrap_or(at.x), y.unwrap_or(at.y)).into(),
-                    Size::from((
-                        clamp(w.unwrap_or(g.size.w.max(1) as u32)),
-                        clamp(h.unwrap_or(g.size.h.max(1) as u32)),
-                    )),
-                )
+                let c = &self.clients[i];
+                let set = c.fullscreen || c.maximized.is_some() || self.tile_region(i).is_some();
+                Rectangle::new(g.loc, if set { g.size } else { asked })
             }
-            None => Rectangle::new(
-                (x.unwrap_or(g.loc.x), y.unwrap_or(g.loc.y)).into(),
-                Size::from((clamp(w.unwrap_or(g.size.w.max(1) as u32)), clamp(h.unwrap_or(g.size.h.max(1) as u32)))),
-            ),
+            None => Rectangle::new((x.unwrap_or(g.loc.x), y.unwrap_or(g.loc.y)).into(), asked),
         };
         let _ = s.configure(rect);
         self.damage();
