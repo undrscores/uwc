@@ -1,7 +1,10 @@
-//! Dragging with the pointer: what is being dragged, and the view that goes along at the edge of the screen
+//! Dragging with the pointer or a finger: what is being dragged, and the view that goes along at the edge of the screen
 //! (`edge-pan-size`). The drag itself is started and moved in input.rs.
 
-use smithay::utils::{Logical, Point, Size};
+use smithay::{
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
+    utils::{Logical, Point, Size},
+};
 
 use crate::state::Uwc;
 
@@ -13,6 +16,8 @@ pub struct Dragging {
     /// It was asked for by a client (xdg move/resize request): its press already reached the client, so the
     /// release must too, or the client's implicit grab never ends.
     pub from_client: bool,
+    /// A finger drags, not the pointer.
+    pub by_finger: bool,
     /// The windows that move along with the one being dragged.
     pub along: crate::group::Along,
     /// `drag_motion` is running (see `pointer_motion_to`).
@@ -54,19 +59,47 @@ pub enum Drag {
 }
 
 impl Uwc {
-    /// While a canvas window is dragged with the pointer against a screen edge: the view's velocity.
+    /// Where the pointer or finger that drags is.
+    pub fn drag_at(&self) -> Point<f64, Logical> {
+        if self.drag.by_finger {
+            self.touch.last
+        } else {
+            self.cursor
+        }
+    }
+
+    /// Whether a client that asks for its window to be moved or resized by whoever is on it has a button or a finger
+    /// down, and which of the two. Without one (a late request) that would be a drag nothing can end.
+    pub fn drag_asked(&mut self, surface: &WlSurface) -> bool {
+        if self.is_locked() || self.drag.by_finger {
+            return false;
+        }
+        let its = |h: &crate::held::Held| h.surface.id().same_client_as(&surface.id());
+        self.drag.by_finger =
+            self.buttons.down.is_empty() && self.touch.lead.is_some() && self.touch.held.as_ref().is_some_and(its);
+        self.drag.by_finger || !self.buttons.down.is_empty()
+    }
+
+    /// The drag a client asked for is there, or not (a fullscreen window stays where it is).
+    pub fn drag_answered(&mut self) {
+        self.drag.from_client = self.drag.what.is_some();
+        self.drag.by_finger &= self.drag.from_client;
+    }
+
+    /// While a canvas window is dragged against a screen edge: the view's velocity.
     pub fn edge_pan_velocity(&self) -> Option<(f64, f64)> {
         let Some(Drag::Move { id, start, .. }) = self.drag.what else { return None };
         let i = self.client_index(id)?;
         let c = &self.clients[i];
         // Taking hold of a window by its title bar at the edge is not pushing against it yet.
-        let moved = self.cursor - start;
+        let at = self.drag_at();
+        let moved = at - start;
         if c.pin.is_some() || c.fullscreen || c.maximized.is_some() || moved.x.hypot(moved.y) < DRAG_THRESHOLD {
             return None;
         }
         let v = crate::canvas::edge_pan_velocity(
             {
-                let p = self.cursor - self.origin_of(self.cur);
+                let p = at - self.origin_of(self.cur);
                 (p.x, p.y)
             },
             self.screen_size(),
@@ -94,7 +127,10 @@ impl Uwc {
             orig.y += dy;
         }
         // Re-apply the drag at the unchanged pointer position: the window follows the view.
-        self.pointer_motion_to(self.cursor, 0);
+        match self.touch.lead.filter(|_| self.drag.by_finger) {
+            Some(finger) => self.touch_motion(finger, self.touch.last, 0),
+            None => self.pointer_motion_to(self.cursor, 0),
+        }
         true
     }
 }

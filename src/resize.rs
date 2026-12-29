@@ -104,7 +104,7 @@ impl Anchor {
 }
 
 impl Uwc {
-    /// Start resizing window `i` with the pointer, by `edges` (None: the corner nearest to the pointer).
+    /// Start resizing window `i` with the pointer or finger, by `edges` (None: the corner nearest to the pointer).
     /// Fullscreen windows are not resized.
     pub fn begin_resize(&mut self, i: usize, edges: Option<Edges>) {
         let c = &self.clients[i];
@@ -114,7 +114,7 @@ impl Uwc {
         let (id, orig, scale) = (c.id, c.size(), c.scale);
         self.forget_maximized(id);
         let pl = self.place_at_rest(&self.clients[i]);
-        let start = self.cursor;
+        let start = self.drag_at();
         // A tile moves the split of its layout; anything else changes its own size.
         if let Some((region, ratio0)) = self.tile_begin_resize(id) {
             self.drag.what = Some(Drag::TileResize { id, region, start, ratio0, zoom: pl.zoom });

@@ -80,7 +80,9 @@ pub struct TouchState {
     pub forwarded: HashSet<i32>,
     /// What the first of them went down on: it gets them all until the last one lifts.
     pub held: Option<Held>,
-    /// Where a finger was last.
+    /// The one that did, while it is down: a drag goes by it.
+    pub lead: Option<i32>,
+    /// Where that finger was last.
     pub last: Point<f64, Logical>,
 }
 
@@ -108,9 +110,11 @@ impl Uwc {
         self.touch.pinch = Pinch::default();
         self.touch.forwarded.clear();
         self.touch.held = None;
+        self.touch.lead = None;
         if let Some(t) = self.seat.get_touch() {
             t.cancel(self);
         }
+        self.finger_drag_ends();
     }
 
     pub fn touch_down(&mut self, slot: i32, pos: Point<f64, Logical>, time: u32) {
@@ -118,12 +122,12 @@ impl Uwc {
         self.not_a_tap();
         self.cursor_hide();
         self.cur = self.mon_at(pos);
-        self.touch.last = pos;
         let local = pos - self.origin_of(self.cur);
         let tslot = TouchSlot::from(Some(slot as u32));
         let serial = SERIAL_COUNTER.next_serial();
         if self.touch.forwarded.is_empty() {
             self.touch.held = self.hold(pos);
+            (self.touch.lead, self.touch.last) = (Some(slot), pos);
         }
         if self.is_locked() {
             let focus = self.lock_surface_on(self.cur).map(|s| (s.wl_surface().clone(), (0.0, 0.0).into()));
@@ -173,7 +177,6 @@ impl Uwc {
     }
 
     pub fn touch_motion(&mut self, slot: i32, pos: Point<f64, Logical>, time: u32) {
-        self.touch.last = pos;
         self.user_active();
         // The finger may have crossed onto another monitor; local coordinates are per-monitor.
         self.cur = self.mon_at(pos);
@@ -192,6 +195,12 @@ impl Uwc {
         }
         if !self.touch.forwarded.contains(&slot) {
             return;
+        }
+        if self.touch.lead == Some(slot) {
+            self.touch.last = pos;
+            if self.drag.by_finger && self.drag_takes(pos) {
+                return;
+            }
         }
         // The client keeps the touch it started, in the space of what it went down on; only a drag-and-drop
         // goes by what is under the finger now.
@@ -226,6 +235,19 @@ impl Uwc {
                 t.up(self, &UpEvent { slot: tslot, serial, time });
                 t.frame(self);
             }
+            if self.touch.lead == Some(slot) {
+                self.touch.lead = None;
+                self.finger_drag_ends();
+            }
+        }
+    }
+
+    /// The finger that moved or resized a window for its client is gone. (A drag-and-drop ends by itself.)
+    fn finger_drag_ends(&mut self) {
+        if self.drag.by_finger && self.carried().is_none() {
+            self.drag.from_client = false;
+            self.end_drag();
+            self.drag.by_finger = false;
         }
     }
 
