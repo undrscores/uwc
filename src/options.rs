@@ -209,6 +209,7 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "snap-distance" => snap_distance (0, 200),
     "snap-grid" => snap_grid (0, 2000),
     "snap-color" => snap_color,
+    "maximize-gap" => maximize_gap (0, 500),
     "tile-gap" => tile_gap (0, 500),
     "tile-inner-gap" => tile_inner_gap (0, 500),
     "tile-ratio" => tile_ratio (0.1, 0.9),

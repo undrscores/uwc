@@ -9,7 +9,7 @@
 //! tag, and when the layout or its options change. `tile-once`
 //! arranges the windows one time and leaves it at that.
 //!
-//! Tiled: mapped, not pinned, not fullscreen, not minimized, not a dialog (it has a parent), not a
+//! Tiled: mapped, not pinned, not fullscreen or maximized, not minimized, not a dialog (it has a parent), not a
 //! fixed-size window (its minimum and maximum size are the same), not floating. A window is
 //! floating when a rule says `open { float }`, `toggle-float` (or IPC `float ID`) says so, or it was
 //! moved or resized with the keys or IPC. With the mouse a tile is *lifted*: let go over another
@@ -133,7 +133,7 @@ impl Uwc {
     /// The region whose layout places client `i`, if it is tiled.
     pub fn tile_region(&self, i: usize) -> Option<Region> {
         let c = &self.clients[i];
-        if !c.mapped || c.floating || c.minimized != 0 || c.pin.is_some() || c.fullscreen {
+        if !c.mapped || c.floating || c.minimized != 0 || c.pin.is_some() || c.fullscreen || c.maximized.is_some() {
             return None;
         }
         // A window with one fixed size cannot be laid out.
@@ -355,6 +355,7 @@ impl Uwc {
     /// A window moved or resized with the keys or IPC leaves its layout, so the layout does not
     /// fight it and the others close up around the gap.
     pub fn release_from_tiling(&mut self, id: u32) {
+        self.forget_maximized(id);
         if self.client_index(id).is_some_and(|i| self.tile_region(i).is_some()) {
             self.set_floating(id, true);
         }

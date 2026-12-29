@@ -57,6 +57,7 @@ src/cursor.rs      the pointer image (xcursor theme, animated cursors, client su
 src/output_management.rs  zwlr-output-management-v1: heads and apply
 src/output_power.rs       zwlr-output-power-management-v1: DPMS blanking
 src/extras.rs      small protocols: cursor-shape, data-control, virtual keyboard, shortcuts inhibit, xdg-foreign, ...
+src/maximize.rs    maximizing: filling the view, and going back
 src/resize.rs      resizing by dragging a corner or edge; the pointer's look during uwc's own drags
 src/dnd.rs         the drag-and-drop icon
 src/held.rs        what a pressed button, pen or finger holds, and where the pointer is for it

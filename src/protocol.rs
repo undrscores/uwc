@@ -77,6 +77,7 @@ pub enum Request {
     Pin(u32, bool),
     Minimize(u32, bool),
     Fullscreen(u32, bool),
+    Maximize(u32, bool),
     WindowScale(u32, f64),
     Bookmark {
         save: bool,
@@ -143,6 +144,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pin ID | unpin ID", "keep a window on screen while the view moves"),
     ("minimize ID | restore ID", "hide a window / bring it back where you are"),
     ("fullscreen ID | unfullscreen ID", ""),
+    ("maximize ID | unmaximize ID", "fill what the screen shows now, minus bars / back to where it was"),
     ("window-scale ID S", "a window's own scale on the canvas (0.1-4), around its centre"),
     ("bookmark save N | bookmark goto N", "remember / return to a view of the tag in use (1-9)"),
     ("session save | session forget", "write the remembered canvas now / forget it"),
@@ -298,6 +300,7 @@ impl Request {
             }
             "pin" | "unpin" => Request::Pin(id(0)?, cmd == "pin"),
             "minimize" | "restore" => Request::Minimize(id(0)?, cmd == "minimize"),
+            "maximize" | "unmaximize" => Request::Maximize(id(0)?, cmd == "maximize"),
             "fullscreen" | "unfullscreen" => Request::Fullscreen(id(0)?, cmd == "fullscreen"),
             "window-scale" => {
                 let s = num(1)?;
@@ -487,6 +490,7 @@ pub struct Window {
     pub focused: bool,
     pub floating: bool,
     pub fullscreen: bool,
+    pub maximized: bool,
     pub urgent: bool,
     /// Canvas px (where a pinned window's screen spot is over the canvas now).
     #[serde(flatten)]
@@ -689,6 +693,8 @@ mod tests {
             "restore",
             "fullscreen",
             "unfullscreen",
+            "maximize",
+            "unmaximize",
             "window-scale",
             "bookmark",
             "session",

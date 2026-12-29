@@ -103,6 +103,7 @@ pub enum Action {
     EnterMode(String),
     LeaveMode,
     ToggleFullscreen,
+    ToggleMaximize,
     TogglePin,
     MinimizeWindow,
     RestoreWindow,
@@ -347,6 +348,8 @@ pub struct Config {
     pub hint_keys: String,
     pub tile_gap: i32,
     pub tile_inner_gap: i32,
+    /// Canvas px between a maximized window and what it fills.
+    pub maximize_gap: f64,
     pub tile_ratio: f64,
     pub tile_masters: u32,
     pub snap_distance: f64,
@@ -495,6 +498,7 @@ impl Config {
             swipe_threshold: 60.0,
             edge_pan_size: 12.0,
             hint_keys: "asdfghjkl".into(),
+            maximize_gap: 0.0,
             tile_gap: 12,
             tile_inner_gap: 12,
             tile_ratio: 0.55,
@@ -1191,6 +1195,7 @@ fn parse_action(n: &Node) -> Result<Action> {
         }
         "toggle-float" => Action::ToggleFloat,
         "toggle-fullscreen" => Action::ToggleFullscreen,
+        "toggle-maximize" => Action::ToggleMaximize,
         "toggle-pin" => Action::TogglePin,
         "minimize-window" => Action::MinimizeWindow,
         "restore-window" => Action::RestoreWindow,

@@ -429,11 +429,16 @@ impl Client {
 
     /// A toplevel that declares `parent` as the window it is a dialog of (xdg_toplevel.set_parent).
     fn window_with_parent(&mut self, title: &str, w: i32, h: i32, parent: Option<&Window>) -> Window {
+        self.window_asking(title, w, h, |t| t.set_parent(parent.map(|p| &p.toplevel)))
+    }
+
+    /// A toplevel that makes these requests before its first commit.
+    fn window_asking(&mut self, title: &str, w: i32, h: i32, ask: impl Fn(&xdg_toplevel::XdgToplevel)) -> Window {
         let qh = self.queue.handle();
         let surface = self.app.compositor.create_surface(&qh, ());
         let xdg = self.app.wm.get_xdg_surface(&surface, &qh, ());
         let toplevel = xdg.get_toplevel(&qh, ());
-        toplevel.set_parent(parent.map(|p| &p.toplevel));
+        ask(&toplevel);
         toplevel.set_title(title.into());
         toplevel.set_app_id("uwc.test".into());
         surface.commit();
@@ -3203,6 +3208,7 @@ fn a_tags_tiling_layout_comes_back_after_a_restart() {
 fn taskbars_list_and_control_windows() {
     const ACTIVATED: u32 = 2;
     const MINIMIZED: u32 = 1;
+    const MAXIMIZED: u32 = 0;
     const FULLSCREEN: u32 = 3;
     let mut uwc = Uwc::start("foreign-toplevel", None);
     let mut c = uwc.connect();
@@ -3239,6 +3245,13 @@ fn taskbars_list_and_control_windows() {
     ha.activate(&seat);
     c.sync();
     assert_eq!(win(&uwc.state(), "A")["minimized"], false, "activating a minimized window restores it");
+
+    hb.set_maximized();
+    c.sync();
+    assert_eq!(win(&uwc.state(), "B")["maximized"], true);
+    c.sync();
+    assert!(c.tl("B").1.states.contains(&MAXIMIZED));
+    hb.unset_maximized();
 
     hb.set_fullscreen(None);
     c.sync();
@@ -5308,4 +5321,144 @@ fn a_client_that_asks_to_be_resized_gets_the_edge_it_named() {
     c.sync();
     // Only the left side moved, and a pinned window keeps its other side on the screen.
     assert_eq!(rect4(&uwc.state(), "A"), (70, 100, 330, 200));
+}
+
+// ---- maximizing ---------------------------------------------------------------------------
+
+const STILL: &str = "options { open-ms 0\n move-ms 0\n view-ms 0 }\n";
+
+fn top_bar(c: &mut Client, height: u32) -> Layer {
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+    let anchor = Anchor::Top | Anchor::Left | Anchor::Right;
+    c.layer("bar", zwlr_layer_shell_v1::Layer::Top, anchor, (0, height), height as i32, KeyboardInteractivity::None)
+}
+
+#[test]
+fn a_maximized_window_fills_the_view_under_the_bar_and_goes_back() {
+    let mut uwc = Uwc::start("maximize", Some(STILL));
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    let maximized = |uwc: &mut Uwc| win(&uwc.state(), "A")["maximized"] == true;
+    // 1000x600, minus its own 2 px border on every side.
+    w.toplevel.set_maximized();
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (2, 2, 996, 596));
+    assert!(maximized(&mut uwc));
+    // A bar comes: there is less room now.
+    let mut b = uwc.connect();
+    let bar = top_bar(&mut b, 40);
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (2, 42, 996, 556));
+    // The view goes elsewhere: the window is on the canvas and stays there, whatever the bar does.
+    uwc.ok("pan 500 0");
+    drop(bar);
+    drop(b);
+    uwc.wait("the bar to go", |s| s["monitors"][0]["work_area"]["height"] == 600);
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (2, 42, 996, 556));
+    uwc.ok("home");
+    w.toplevel.unset_maximized();
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (100, 100, 300, 200), "back where it was");
+    assert!(!maximized(&mut uwc));
+
+    // Zoomed out, what the screen shows is bigger. And a gap around it.
+    uwc.ok("set maximize-gap 8");
+    uwc.ok("zoom 0.5 0 0");
+    uwc.ok(&format!("maximize {id}"));
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (10, 10, 1980, 1180));
+    // A script (or a key) that moves it makes it an ordinary window, as big as it is.
+    uwc.ok(&format!("move {id} 50 60"));
+    assert!(!maximized(&mut uwc));
+    assert_eq!(rect4(&uwc.state(), "A"), (50, 60, 1980, 1180));
+    // Pinned ones fill the screen, whatever the zoom (10,10 on it is 20,20 on the canvas now).
+    uwc.ok(&format!("pin {id}"));
+    uwc.ok(&format!("maximize {id}"));
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (20, 20, 980, 580));
+}
+
+#[test]
+fn a_maximized_window_comes_loose_when_it_is_dragged() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("maximize-drag", Some(&format!("{STILL}binds {{ MouseRight {{ drag-move; }} }}")));
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("maximize {id}"));
+    c.follow_configure("A", &mut w);
+    let mut mouse = Pointer::new(&uwc);
+    mouse.to(&mut uwc, 500.0, 2.0);
+    mouse.press(&mut uwc, 0x111, Pressed);
+    mouse.by(&mut uwc, 3.0, 3.0);
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (2, 2, 996, 596), "a shaky click does not");
+    mouse.by(&mut uwc, 97.0, 97.0);
+    c.follow_configure("A", &mut w);
+    mouse.press(&mut uwc, 0x111, Released);
+    // It was held at its top centre and still is: 600 - 150, 102 - 2 + 2.
+    assert_eq!(rect4(&uwc.state(), "A"), (450, 102, 300, 200));
+    assert_eq!(win(&uwc.state(), "A")["maximized"], false);
+}
+
+#[test]
+fn windows_can_open_maximized() {
+    let rules = "rule { match title=\"no\"; open { maximized false } }
+        rule { match title=\"rule\"; open { maximized; size 400 300 } }
+        rule { match maximized=true; border-width 0 }";
+    let state = std::env::temp_dir().join(format!("uwc-test-{}-maximize-state", std::process::id()));
+    {
+        let mut uwc = Uwc::start_with_state("maximize-open", Some(&format!("{STILL}{rules}")), &state);
+        let mut c = uwc.connect();
+        // The client asks, as one does that was maximized when it was closed. (No border: the last rule.)
+        let mut w = c.window_asking("A", 300, 200, |t| t.set_maximized());
+        assert_eq!(rect4(&uwc.state(), "A"), (0, 0, 1000, 600));
+        // It has no other size to go back to: it picks one, and is put in the middle.
+        w.toplevel.unset_maximized();
+        c.redraw("A", &mut w, 320, 240);
+        assert_eq!(rect4(&uwc.state(), "A"), (340, 180, 320, 240));
+        let _no = c.window_asking("no", 300, 200, |t| t.set_maximized());
+        assert_eq!(rect4(&uwc.state(), "no").2, 300, "the rule refuses it");
+        let mut w = c.window("rule", 100, 100);
+        assert_eq!(rect4(&uwc.state(), "rule"), (0, 0, 1000, 600));
+        w.toplevel.unset_maximized();
+        c.follow_configure("rule", &mut w);
+        assert_eq!(rect4(&uwc.state(), "rule"), (300, 150, 400, 300));
+        // Over a restart it stays maximized, and still knows where it was.
+        w.toplevel.set_maximized();
+        c.follow_configure("rule", &mut w);
+        uwc.ok("session save");
+        uwc.ok("quit");
+        let _ = uwc.child.wait();
+    }
+    let mut uwc = Uwc::start_with_state("maximize-again", Some(STILL), &state);
+    let mut c = uwc.connect();
+    let mut w = c.window("rule", 100, 100);
+    let s = uwc.state();
+    assert_eq!((rect4(&s, "rule"), &win(&s, "rule")["maximized"]), ((0, 0, 1000, 600), &Value::Bool(true)));
+    w.toplevel.unset_maximized();
+    c.follow_configure("rule", &mut w);
+    assert_eq!(rect4(&uwc.state(), "rule"), (300, 150, 400, 300));
+    drop(uwc);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn a_maximized_tile_goes_back_to_its_slot() {
+    let mut uwc = tiling_uwc("maximize-tile");
+    let mut apps = Apps(Vec::new());
+    apps.open(&mut uwc, "A");
+    apps.open(&mut uwc, "B");
+    uwc.ok("set move-ms 0");
+    uwc.ok("tile master-stack");
+    apps.follow();
+    let slot = rect4(&uwc.state(), "B");
+    let id = win(&uwc.state(), "B")["id"].clone();
+    uwc.ok(&format!("maximize {id}"));
+    apps.wait_rect(&mut uwc, "B", (2, 2, 996, 596));
+    uwc.ok(&format!("unmaximize {id}"));
+    apps.wait_rect(&mut uwc, "B", slot);
 }

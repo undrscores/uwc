@@ -451,6 +451,21 @@ impl Uwc {
         };
         match drag {
             Drag::Move { id, start, orig } => {
+                // A maximized window comes loose once it is really dragged, not at the first pixel.
+                let mut orig = orig;
+                if let Some(i) = self.client_index(id).filter(|&i| self.clients[i].maximized.is_some()) {
+                    if (pos.x - start.x).hypot(pos.y - start.y) < 8.0 {
+                        return;
+                    }
+                    let m = self.mon_at(start);
+                    let local = start - self.origin_of(m);
+                    let held = match self.clients[i].pin {
+                        Some(_) => local,
+                        None => self.viewport_of(m).screen_to_canvas((local.x, local.y)).into(),
+                    };
+                    orig = self.unmaximize_under(i, held);
+                    self.drag = Some(Drag::Move { id, start, orig });
+                }
                 let (dx, dy) = delta(start, zooms(self, id).0);
                 match self.client_index(id) {
                     Some(i) if self.clients[i].pin.is_some() => {

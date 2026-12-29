@@ -1,8 +1,8 @@
 //! wlr-foreign-toplevel-management-v1: the window list for taskbars and shells (Quickshell's
 //! ToplevelManager, Waybar's taskbar). Each mapped window gets a handle with its title, app-id,
-//! output and state (activated, minimized, fullscreen); the handle's requests map onto uwc's own
+//! output and state (activated, minimized, maximized, fullscreen); the handle's requests map onto uwc's own
 //! actions: activate (restores a minimized window, focuses and reveals it), close, minimize,
-//! fullscreen. Maximize does not exist on the canvas and is ignored; so is set_rectangle.
+//! fullscreen, maximize. set_rectangle is ignored.
 //!
 //! Like the workspace protocol, changes go out once per event-loop turn (`toplevels_refresh`), and a
 //! new manager hears about the existing windows at once.
@@ -64,6 +64,9 @@ impl Uwc {
         }
         if c.fullscreen {
             states.push(TlState::Fullscreen as u32);
+        }
+        if c.maximized.is_some() {
+            states.push(TlState::Maximized as u32);
         }
         let outputs: Vec<_> = (0..self.monitors.len())
             .filter(|&m| self.visible_on(m, c))
@@ -212,7 +215,9 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, u32> for Uwc {
             R::UnsetMinimized => state.set_minimized(id, false),
             R::SetFullscreen { .. } => state.set_fullscreen(id, true),
             R::UnsetFullscreen => state.set_fullscreen(id, false),
-            // No maximize on a canvas; the rectangle is for minimize animations uwc does not have.
+            R::SetMaximized => state.set_maximized(id, true),
+            R::UnsetMaximized => state.set_maximized(id, false),
+            // The rectangle is for minimize animations uwc does not have.
             _ => {}
         }
     }

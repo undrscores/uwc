@@ -245,6 +245,7 @@ impl Uwc {
         } else if self.layer_focus.as_ref() == Some(root) && (wants == KeyboardInteractivity::None || !mapped) {
             self.set_layer_focus(None);
         }
+        self.refit_maximized();
         self.refresh_pointer();
         self.damage();
         true
@@ -428,6 +429,7 @@ impl WlrLayerShellHandler for Uwc {
         if self.layer_focus.as_ref() == Some(surface.wl_surface()) {
             self.set_layer_focus(None);
         }
+        self.refit_maximized();
         self.refresh_pointer();
         self.damage();
     }
