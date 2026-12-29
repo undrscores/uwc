@@ -5273,6 +5273,10 @@ fn a_bar_goes_on_the_monitor_it_asks_for() {
 
 // evdev codes
 const K_ESC: u32 = 1;
+const K_TAB: u32 = 15;
+const K_SHIFT: u32 = 42;
+const K_ALT: u32 = 56;
+const K_LEFT: u32 = 105;
 const K_W: u32 = 17;
 const K_R: u32 = 19;
 const K_A: u32 = 30;
@@ -5395,6 +5399,86 @@ fn the_pointer_goes_into_the_window_the_keyboard_picked() {
     uwc.ok(&format!("focus {id}"));
     over(&mut uwc, "on the second monitor");
     assert!(cursor(&uwc.state()).0 >= 1000.0);
+}
+
+#[test]
+fn alt_tab_goes_through_the_windows_as_they_were_used() {
+    let config = "binds { Alt+Tab { switch-windows; }\n Mod+Tab { view-previous; }\n Alt+Shift+Q { close-window; } }";
+    let mut uwc = Uwc::start("switcher", Some(config));
+    let mut c = uwc.connect();
+    c.keyboard();
+    uwc.ok("view 3");
+    let _d = c.window("D", 200, 100);
+    uwc.wait("D", |s| s["windows"].as_array().unwrap().len() == 1);
+    uwc.ok("view 1");
+    let w: Vec<Window> = ["A", "B", "C"].iter().map(|t| c.window(t, 200, 100)).collect();
+    let s = uwc.wait("four", |s| s["windows"].as_array().unwrap().len() == 4);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    // Last used first: B, A, C, and D on tag 3.
+    for t in ["C", "A", "B"] {
+        uwc.ok(&format!("focus {}", id(t)));
+    }
+    let focused = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let w = s["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true);
+        w.map(|w| w["title"].as_str().unwrap().to_string()).unwrap_or_default()
+    };
+    let up = |uwc: &mut Uwc| uwc.state()["switcher"].clone();
+    let picked = |uwc: &mut Uwc| up(uwc)["selected"].as_u64().unwrap_or(0);
+    let alt = |uwc: &mut Uwc, down: bool| uwc.ok(&format!("key {} {K_ALT}", if down { "down" } else { "up" }));
+
+    // A tap: the one before, and back again.
+    for want in ["A", "B"] {
+        alt(&mut uwc, true);
+        uwc.tap(K_TAB);
+        assert_eq!(focused(&mut uwc), if want == "A" { "B" } else { "A" }, "nothing moves while Alt is held");
+        alt(&mut uwc, false);
+        assert_eq!((focused(&mut uwc).as_str(), up(&mut uwc)), (want, Value::Null));
+    }
+
+    // Through them all and round, with Shift the other way, and the arrows.
+    alt(&mut uwc, true);
+    uwc.tap(K_TAB);
+    let order = [id("B"), id("A"), id("C"), id("D")];
+    assert_eq!(up(&mut uwc)["windows"], serde_json::json!(order));
+    for want in [2, 3, 0, 1] {
+        uwc.tap(K_TAB);
+        assert_eq!(picked(&mut uwc), order[want]);
+    }
+    uwc.ok(&format!("key down {K_SHIFT}"));
+    uwc.tap(K_TAB);
+    uwc.ok(&format!("key up {K_SHIFT}"));
+    assert_eq!(picked(&mut uwc), order[0]);
+    uwc.tap(K_LEFT);
+    assert_eq!(picked(&mut uwc), order[3]);
+    // Other keys do nothing, not even their binds; a window that goes away is taken out.
+    uwc.tap(K_W);
+    w[2].toplevel.destroy();
+    w[2].xdg.destroy();
+    w[2].surface.destroy();
+    c.sync();
+    uwc.wait("C gone", |s| s["windows"].as_array().unwrap().len() == 3);
+    assert_eq!(up(&mut uwc)["windows"], serde_json::json!([id("B"), id("A"), id("D")]));
+    assert_eq!(picked(&mut uwc), id("D"));
+    // To a window on another tag.
+    alt(&mut uwc, false);
+    assert_eq!(focused(&mut uwc), "D");
+    assert_eq!(uwc.state()["monitors"][0]["tags"][2]["active"], true);
+
+    // Escape stays; also when Alt is let go after it.
+    alt(&mut uwc, true);
+    uwc.tap(K_TAB);
+    uwc.tap(K_ESC);
+    assert_eq!(up(&mut uwc), Value::Null);
+    alt(&mut uwc, false);
+    assert_eq!(focused(&mut uwc), "D");
+
+    // Only this tag: there is nowhere to go.
+    uwc.ok("set switcher-windows \"tag\"");
+    alt(&mut uwc, true);
+    uwc.tap(K_TAB);
+    assert_eq!(up(&mut uwc), Value::Null);
+    alt(&mut uwc, false);
 }
 
 #[test]

@@ -540,6 +540,12 @@ pub struct Cursor {
     pub under: Option<String>,
 }
 
+#[derive(Serialize)]
+pub struct Switcher {
+    pub windows: Vec<u32>,
+    pub selected: u32,
+}
+
 /// Where the seat's keyboard is.
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -568,6 +574,8 @@ pub enum Event {
         hints: bool,
         /// The key mode in use (`enter-mode`).
         key_mode: Option<String>,
+        /// The window switcher while it is up: its windows, last used first, and the one it would go to.
+        switcher: Option<Switcher>,
         /// Something in view keeps the screen on (a video, a window with `inhibit-idle`).
         idle_inhibited: bool,
         monitors: Vec<Monitor>,

@@ -221,6 +221,7 @@ impl Uwc {
                 .map(UwcElement::Layer),
             );
         }
+        out.extend(self.switcher_elements(renderer, shaders.as_ref(), m, scale));
         out.extend(self.notice_elements(renderer, m, scale));
         out.extend(self.hint_elements(renderer, m, scale));
         out.extend(self.guide_elements(m, scale));

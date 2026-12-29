@@ -17,6 +17,7 @@ use crate::{
     config::{Action, KeyBind, Mods},
     hints::HintKey,
     state::Uwc,
+    switcher::SwitchKey,
 };
 
 pub fn mods_of(m: &ModifiersState) -> Mods {
@@ -40,6 +41,7 @@ pub fn bind_runs(bind: &KeyBind, locked: bool, inhibited: bool) -> bool {
 enum Take {
     Run(KeyBind),
     Hint(HintKey),
+    Switch(SwitchKey),
     LeaveMode,
     /// Not for the client, and nothing to do.
     Swallow,
@@ -99,12 +101,18 @@ impl Uwc {
                 if bind.repeats() {
                     self.key_repeat_start(code, mods, bind.clone());
                 }
-                self.run_action(&bind.action);
+                match bind.action {
+                    // Up for as long as the modifiers of the bind are held.
+                    Action::SwitchWindows(by) => self.switch_windows(by, Some(bind.mods)),
+                    _ => self.run_action(&bind.action),
+                }
             }
+            Some(Take::Switch(k)) => self.switch_key(k),
             Some(Take::Hint(k)) => self.hint_key(k),
             Some(Take::LeaveMode) => self.set_key_mode(None),
             Some(Take::Swallow) | None => {}
         }
+        self.switch_held(mods);
         // A layout key (grp:alt_shift_toggle and friends) may have switched the layout.
         self.refresh_layout();
     }
@@ -134,6 +142,26 @@ impl Uwc {
                 .find(|b| bind_runs(b, locked, inhibited) && b.mods == mods && syms.contains(&b.sym))
                 .map(|b| Take::Run(b.clone()))
         };
+        // The switcher has every key too. Its own binds step; with only one, Shift turns it around.
+        if self.switcher.is_some() && !locked {
+            let bare = Mods { shift: false, ..mods };
+            let steps = |m: Mods| {
+                let b = self.config.keys.iter().find(|b| b.mods == m && syms.contains(&b.sym));
+                b.and_then(|b| if let Action::SwitchWindows(by) = b.action { Some((by, b.clone())) } else { None })
+            };
+            return match (steps(mods), steps(bare)) {
+                (Some((_, bind)), _) => Some(Take::Run(bind)),
+                (None, Some((by, _))) => Some(Take::Switch(SwitchKey::Step(-by))),
+                _ => Some(Take::Switch(match sym {
+                    _ if modifier => return None,
+                    Keysym::Escape => SwitchKey::Cancel,
+                    Keysym::Return | Keysym::KP_Enter => SwitchKey::Go,
+                    Keysym::Left | Keysym::Up => SwitchKey::Step(-1),
+                    Keysym::Right | Keysym::Down => SwitchKey::Step(1),
+                    _ => return Some(Take::Swallow),
+                })),
+            };
+        }
         if locked || inhibited {
             self.set_key_mode(None);
         }
@@ -185,6 +213,7 @@ impl Uwc {
     pub fn keys_reset(&mut self) {
         self.key_repeat_stop();
         self.set_key_mode(None);
+        self.switch_key(SwitchKey::Cancel);
     }
 }
 

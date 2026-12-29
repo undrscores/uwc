@@ -258,7 +258,13 @@ impl Uwc {
             }
             best.map(|(_, i)| self.clients[i].id).ok_or_else(|| format!("no window matches `{query}`"))?
         };
-        let i = self.client_index(id).ok_or("the window is gone")?;
+        self.go_to(id);
+        Ok(id)
+    }
+
+    /// Bring window `id` into view wherever it is, and focus it.
+    pub fn go_to(&mut self, id: u32) {
+        let Some(i) = self.client_index(id) else { return };
         if self.clients[i].minimized != 0 {
             self.set_minimized(id, false);
         } else if !self.visible(&self.clients[i]) {
@@ -267,7 +273,6 @@ impl Uwc {
         }
         self.hints_cancel();
         self.focus_and_reveal(id);
-        Ok(id)
     }
 }
 

@@ -322,6 +322,7 @@ impl Uwc {
         self.clients[i].mapped = false;
         let id = self.clients[i].id;
         self.export_on_close(id);
+        self.switch_forget(id);
         if self.focus == Some(id) {
             self.focus = None;
             let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
@@ -381,6 +382,7 @@ impl XdgShellHandler for Uwc {
             fx: crate::state::Fx::REST,
             sent_scale: None,
             commits: 0,
+            used: 0,
             border_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
             deco_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
             icon_name: None,

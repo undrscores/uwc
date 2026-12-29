@@ -56,7 +56,9 @@ impl Uwc {
         let refresh = |m: &usize| self.monitors[*m].output.current_mode().map_or(0, |mode| mode.refresh);
         let shown = (0..self.monitors.len()).filter(|m| self.seen_on(*m, c)).max_by_key(refresh);
         shown.or_else(|| {
-            let watched = self.export.watches(c.id) || self.ext_capture.watches(c.id);
+            let watched = self.export.watches(c.id)
+                || self.ext_capture.watches(c.id)
+                || self.switcher.as_ref().is_some_and(|s| s.ids.contains(&c.id));
             Some(self.mon_of(c)).filter(|m| watched && self.monitors.get(*m).is_some_and(|m| m.powered))
         })
     }

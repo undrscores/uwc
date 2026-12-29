@@ -385,6 +385,7 @@ impl Uwc {
             },
             hints: self.hints_active(),
             key_mode: self.keys.mode.clone(),
+            switcher: self.switcher.as_ref().map(|s| P::Switcher { windows: s.ids.clone(), selected: s.ids[s.at] }),
             idle_inhibited: self.idle_inhibited,
             monitors,
             cursor: P::Cursor {
