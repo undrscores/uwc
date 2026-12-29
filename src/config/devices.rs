@@ -132,6 +132,10 @@ pub struct MonitorConfig {
     /// The monitor whose picture it shows (mirror.rs).
     pub mirror: Option<String>,
     pub vrr: Vrr,
+    /// HDR mode (hdr.rs), the light of white and the most there is, in cd/m².
+    pub hdr: bool,
+    pub hdr_white: Option<f64>,
+    pub hdr_peak: Option<f64>,
 }
 
 impl MonitorConfig {
@@ -145,6 +149,9 @@ impl MonitorConfig {
             off: false,
             mirror: None,
             vrr: Vrr::Off,
+            hdr: false,
+            hdr_white: None,
+            hdr_peak: None,
         }
     }
 }
@@ -350,6 +357,12 @@ pub(super) fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
             "vrr" => {
                 let word = f.arg_str(0).unwrap_or("");
                 m.vrr = Vrr::parse(word).ok_or_else(|| anyhow!("unknown vrr `{word}` (off, on, fullscreen)"))?;
+            }
+            "hdr" => m.hdr = flag(f)?,
+            "hdr-white" | "hdr-peak" => {
+                let light = num(0).ok_or_else(|| anyhow!("{} needs an amount of light in cd/m²", f.name))?;
+                let light = Some(range(light, 40.0, 10000.0)?);
+                *(if f.name == "hdr-white" { &mut m.hdr_white } else { &mut m.hdr_peak }) = light;
             }
             // uwm settings for its built-in wallpaper; accepted so uwm configs load.
             "wallpaper" | "wallpaper-fit" => {}

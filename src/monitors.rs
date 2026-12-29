@@ -45,6 +45,7 @@ pub struct Monitor {
     pub vrr_wanted: bool,
     /// Its frames do not wait for its refresh (tearing.rs).
     pub tearing: bool,
+    pub hdr: crate::hdr::Mode,
     /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
     pub powered: bool,
     /// The zoom seen last turn, and a counter so only the last zoom change of a burst settles.
@@ -314,6 +315,7 @@ impl Uwc {
             self.monitors[i].size = size;
             self.monitors[i].vrr = false;
             self.monitors[i].vrr_wanted = false;
+            self.monitors[i].hdr = Default::default();
             Self::move_layers(&old, &output);
         } else {
             let gone = self.away.gone.iter().position(|m| m.output.name() == name);
@@ -334,6 +336,7 @@ impl Uwc {
                     vrr: false,
                     vrr_wanted: false,
                     tearing: false,
+                    hdr: Default::default(),
                 },
             };
             m.output = output;
@@ -341,6 +344,7 @@ impl Uwc {
             m.powered = true;
             m.vrr = false;
             m.vrr_wanted = false;
+            m.hdr = Default::default();
             self.monitors.push(m);
             if self.monitors.len() == 1 {
                 self.cur = 0;

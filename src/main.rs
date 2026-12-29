@@ -11,6 +11,8 @@ mod canvas;
 mod capture;
 mod client;
 mod coast;
+mod color;
+mod color_management;
 mod completions;
 mod config;
 mod constraints;
@@ -30,6 +32,7 @@ mod ghosts;
 mod globals;
 mod group;
 mod handlers;
+mod hdr;
 mod held;
 mod hints;
 mod history;
@@ -349,11 +352,13 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
             event_loop.run(None, &mut *state, |state| {
                 state.vrr_update();
                 state.tearing_update();
+                state.hdr_update();
                 state.udev_render();
                 state.winit_wake();
                 let started = std::time::Instant::now();
                 if state.turn_changed() {
                     state.sync_scales();
+                    state.color_refresh();
                     state.x11_sync();
                     state.workspace_refresh();
                     state.toplevels_refresh();

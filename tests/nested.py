@@ -1198,7 +1198,80 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, titles]}
+def colors():
+    """Pictures with other colors than those of an ordinary monitor, on one and on one in HDR mode."""
+    os.environ["UWC_DEBUG_HDR"] = "1"   # what would go to the monitor is in the window then
+    start("corner-radius 12")
+
+    def pq(nits):
+        """ST 2084: the number (0-1) for an amount of light."""
+        p = (max(nits, 0) / 10000) ** 0.1593017578125
+        return ((0.8359375 + 18.8515625 * p) / (1 + 18.6875 * p)) ** 78.84375
+
+    def fit(light, room, peak=10000 / 203):
+        """What is made of light (white is 1) where there is room for `room` times white."""
+        knee, much = 0.6 * room, (peak - 0.6 * room) / (0.4 * room)
+        t = (light - knee) / (0.4 * room)
+        return light if t <= 0 else knee + 0.4 * room * t * (1 + t / much ** 2) / (1 + t)
+
+    def sdr(*light):
+        return tuple(round(255 * min(max(v, 0), 1) ** (1 / 2.2)) for v in light)
+
+    def hdr(r, g, b, white=203):
+        """The numbers for a monitor in HDR mode of light in sRGB's colors."""
+        bt2020 = [(0.6274, 0.3293, 0.0433), (0.0691, 0.9195, 0.0114), (0.0164, 0.0880, 0.8956)]
+        return tuple(round(255 * pq(white * (r * x + g * y + b * z))) for x, y, z in bt2020)
+
+    def is_about(name, x, y, want, by=2):
+        def near(p):
+            return all(abs(a - b) <= by for a, b in zip(p, want))
+        got = lambda: True if near(px(x, y)) else px(x, y)
+        check(f"{name} is about {want}", got, True)
+
+    def nits(v):
+        """The other way round, from 0-255."""
+        p = (v / 255) ** (1 / 78.84375)
+        return 10000 * (max(p - 0.8359375, 0) / (18.8515625 - 18.6875 * p)) ** (1 / 0.1593017578125)
+
+    # In PQ: what is about white (203 cd/m²), and something far above it. Then light by itself.
+    white = round(255 * pq(203))
+    for name, kind, v, (x, y) in [("page", "pq", white, (50, 50)), ("sun", "pq", 200, (400, 50)),
+                                  ("half", "linear", 128, (750, 50)), ("leaf", "p3", 128, (50, 350))]:
+        spawn([PAINT, "--colors", kind, name, "300", "200", f"{v:02x}" * 3])
+        cmd(f"move {win(name)['id']} {x} {y}")
+    red = paint("red", 300, 200, "ff0000")
+    cmd(f"move {red} 400 350")
+    settled()
+    page, sun = nits(white) / 203, nits(200) / 203
+    is_about("on an ordinary monitor, a page in a film", 200, 150, sdr(*[fit(page, 1)] * 3))
+    is_about("the sun in it", 550, 150, sdr(*[fit(sun, 1)] * 3))
+    is_about("half the light", 900, 150, sdr(0.5, 0.5, 0.5))
+    is_about("a gray of another monitor", 200, 450, (128, 128, 128))
+    is_about("an ordinary window", 550, 450, (255, 0, 0), 0)
+    is_about("the corner of one is round", 51, 51, ROOT, 0)
+
+    cmd("hdr winit on")
+    check("in HDR mode", lambda: (mon()["hdr"] or {}).get("peak"), 812.0)
+    room = 812 / 203
+    is_about("a page is as bright as it says", 200, 150, hdr(*[fit(page, room)] * 3))
+    is_about("the sun is brighter", 550, 150, hdr(*[fit(sun, room)] * 3))
+    is_about("half the light still is", 900, 150, hdr(0.5, 0.5, 0.5))
+    is_about("the ordinary window is the same red", 550, 450, hdr(1, 0, 0))
+    is_about("the background", 1200, 650, hdr(*[(32 / 255) ** 2.2] * 3))
+    cmd(f"move {red} 850 350")
+    is_about("a window moves", 1000, 450, hdr(1, 0, 0))
+    is_about("and leaves nothing", 550, 450, hdr(*[(32 / 255) ** 2.2] * 3))
+    out = SP + "/cap.ppm"
+    subprocess.run([CAPTURE, "--output", out], env=wenv, timeout=30, stdout=subprocess.DEVNULL)
+    shown = Image.open(out).convert("RGB")
+    want = [sdr(*[fit(page, 1)] * 3)[0], sdr(*[fit(sun, 1)] * 3)[0], ROOT[0]]
+    got = [shown.getpixel(at)[0] for at in [(200, 150), (550, 150), (550, 450)]]
+    check(f"a picture of it is an ordinary one, {want}", all(abs(a - b) <= 2 for a, b in zip(got, want)) or got)
+    cmd("hdr winit off")
+    is_about("and an ordinary monitor again", 200, 150, sdr(*[fit(page, 1)] * 3))
+
+
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, titles, colors]}
 
 # ---- running them --------------------------------------------------------------------------------
 

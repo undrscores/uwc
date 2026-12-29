@@ -10,12 +10,17 @@
 
 pub mod across;
 pub mod headless;
+pub mod signal;
 pub mod udev;
 pub mod winit;
 
 use smithay::{backend::allocator::dmabuf::Dmabuf, output::Output};
 
-use crate::{config::Config, state::Uwc};
+use crate::{
+    config::Config,
+    hdr::{Can, Light},
+    state::Uwc,
+};
 
 #[derive(Default)]
 pub enum Backend {
@@ -79,6 +84,30 @@ impl Backend {
             Backend::Headless(_) => Some(true),
             Backend::Udev(u) => u.set_vrr(output, on),
             _ => Some(false),
+        }
+    }
+
+    /// What an output can do in HDR mode (hdr.rs), or why it has none.
+    pub fn hdr(&self, output: &str) -> Result<Can, String> {
+        match self {
+            // For the tests: the second one does not say so.
+            Backend::Headless(_) => {
+                Ok(Can { pq: !output.ends_with('2'), peak: Some(812.0), average: Some(500.0), ..Can::default() })
+            }
+            // For the tests as well: what would go to the monitor is in the window then.
+            Backend::Winit(_) if std::env::var_os("UWC_DEBUG_HDR").is_some() => {
+                Ok(Can { pq: true, peak: Some(812.0), ..Can::default() })
+            }
+            Backend::Udev(u) => u.hdr(output),
+            _ => Err("only a real session has HDR".into()),
+        }
+    }
+
+    /// Put an output in HDR mode, or out of it; None when it has to wait.
+    pub fn set_hdr(&mut self, output: &str, light: Option<Light>) -> Option<Result<(), String>> {
+        match self {
+            Backend::Udev(u) => u.set_hdr(output, light),
+            _ => Some(Ok(())),
         }
     }
 

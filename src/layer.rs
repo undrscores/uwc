@@ -303,7 +303,15 @@ impl Uwc {
                 }
                 let loc = geo.loc.to_f64().to_physical(scale).to_i32_round();
                 let fade = l.user_data().get::<Drawn>().map_or(1.0, |d| d.fade.get());
-                let o = crate::menus::Owner { at: loc, scale, zoom: 1.0, inset: (0, 0).into(), alpha: 1.0, fade: 1.0 };
+                let o = crate::menus::Owner {
+                    mon: m,
+                    at: loc,
+                    scale,
+                    zoom: 1.0,
+                    inset: (0, 0).into(),
+                    alpha: 1.0,
+                    fade: 1.0,
+                };
                 out.extend(self.menu_elements(renderer, shaders.as_ref(), l.wl_surface(), o, &deco));
                 // (Before its first buffer there is nothing to decorate.)
                 let drawn = l.user_data().get::<Drawn>().filter(|_| with_buffer(l.wl_surface()));
@@ -312,9 +320,10 @@ impl Uwc {
                     let content = geo.to_f64().to_physical(scale);
                     let f = Framed::new(&deco, &look, &drawn.ids, content, scale).faded(fade);
                     let els = own_elements(renderer, l, loc, scale, look.alpha);
+                    let colors = self.colors_on(m, l.wl_surface());
                     out.extend(els.into_iter().map(|e| {
                         let e = RescaleRenderElement::from_element(e, loc, 1.0);
-                        RoundedElement::wrap(e, Some(s), content, f.inner_radius, Scale::from(scale))
+                        RoundedElement::wrap(e, Some(s), &colors, content, f.inner_radius, Scale::from(scale))
                     }));
                     let all = (deco.blur_radius > 0.0 && s.blur.is_some()).then(|| {
                         let p = BlurParams::from_deco(&deco, deco.blur_radius * scale, f.inner_radius, fade as f32);
@@ -326,7 +335,9 @@ impl Uwc {
                     out.extend(self.behind(s, &Default::default(), &f, all, false));
                     continue;
                 }
-                out.extend(own_elements(renderer, l, loc, scale, fade as f32).into_iter().map(UwcElement::Layer));
+                let colors = self.colors_on(m, l.wl_surface());
+                let els = own_elements(renderer, l, loc, scale, fade as f32);
+                out.extend(crate::render::in_colors(els, shaders.as_ref(), &colors, scale));
                 // Elements are topmost first, so the blur goes after (under) the surface and its popups.
                 // A surface that asked for a background effect (ext-background-effect) gets the
                 // blur of what is behind it, under itself, like a blurred window (blur.rs). The

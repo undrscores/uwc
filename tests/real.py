@@ -159,6 +159,19 @@ def bar():
     check("a maximized window keeps clear of the bar", lambda: px(1200, 5), (0x10, 0x20, 0x30))
 
 
+def fuzzel(env):
+    """fuzzel, once it has the keyboard. Version 1.9.2 closes a file twice while it looks for programs in a thread
+    (scan_dir in its xdg.c), and now and then the second time that is its connection to uwc: then it hangs or stops."""
+    for _ in range(3):
+        p = prog("fuzzel", "--selection-color=d03030ff", env=env)
+        n.wait(lambda: keyboard("launcher") or p.poll() is not None)
+        if keyboard("launcher"):
+            return p
+        print("NOTE fuzzel did not take the keyboard, exit status", p.poll(), flush=True)
+        p.kill()
+    sys.exit("FAIL fuzzel does not take the keyboard")
+
+
 def launcher():
     """fuzzel: takes the keyboard, starts a program, gives it back; Escape."""
     start(QUICK)
@@ -168,15 +181,13 @@ def launcher():
             f"Exec=touch {n.SP}/started\n")
     e = dict(n.wenv, XDG_DATA_HOME=n.SP + "/data")
     foot("sh")
-    p = prog("fuzzel", "--selection-color=d03030ff", env=e)
-    need("fuzzel to have the keyboard", lambda: keyboard("launcher"))
+    p = fuzzel(e)
     xdo("type", "zebr")
     need("the program in its list", lambda: any(color(px(640, y)) == "red" for y in range(200, 600, 5)))
     xdo("key", "Return")
     check("it starts the program", lambda: os.path.exists(n.SP + "/started"))
     check("and goes away", lambda: (layer("launcher"), p.poll()), (None, 0))
-    prog("fuzzel", "--selection-color=d03030ff", env=e)
-    need("fuzzel to have the keyboard", lambda: keyboard("launcher"))
+    fuzzel(e)
     xdo("key", "Escape")
     check("Escape closes it", lambda: layer("launcher"), None)
     xdo("type", f"touch {n.SP}/back")

@@ -378,6 +378,7 @@ impl Uwc {
                     powered: m.powered,
                     vrr: self.vrr_of(&m.output.name()).word(),
                     vrr_active: m.vrr,
+                    hdr: m.hdr.on.map(|l| P::Hdr { white: l.white, peak: l.peak }),
                     tearing: m.tearing,
                     mirrors: {
                         let its = self.away.mirrors.iter().filter(|(_, of)| *of == m.output.name());
@@ -533,6 +534,7 @@ impl Uwc {
             R::Scale(name, s) => self.output_set(&name, None, Some(s), None, None)?,
             R::Position(name, x, y) => self.output_set(&name, None, None, Some((x, y)), None)?,
             R::Mirror(name, of) => self.set_mirror(&name, of.as_deref())?,
+            R::Hdr(name, on) => self.set_hdr(&name, on)?,
             R::Vrr(name, vrr) => self.output_set(&name, None, None, None, Some(vrr))?,
             R::Subscribe => {
                 if let Some(c) = self.ipc.conns.iter_mut().find(|c| c.id == id) {

@@ -39,6 +39,7 @@ proven.
 | zwlr-output-power-management-v1 (swayidle's DPMS): `on`/`off` per output; one that is off gets no signal (its light goes out; nested it is blank) and draws nothing. Input turns the monitors on when all are off (`wake-on-input`); action `power-off-monitors` (Mod+Shift+P) | done; the signal part only seen in a virtual machine |
 | Variable refresh rate (vrr.rs): `monitor { vrr "off"/"on"/"fullscreen" }`, IPC `vrr OUTPUT ...`, and output-management's adaptive sync; `vrr` and `vrr_active` per monitor in the state | done; the hardware part unproven |
 | Tearing (wp-tearing-control-v1, tearing.rs): with `tearing "asked"` (a rule for games) the frames of a fullscreen window that asks for it go to the monitor at once instead of at its next refresh, `"on"` also without asking; `tearing` per monitor in the state. Only while nothing but the picture changes (a moving pointer or window over the game waits for the refresh), and it stops trying when the driver keeps refusing | when it applies is tested, and in a virtual machine that a driver that refuses does no harm; **a frame that tears has not been seen yet**: that needs a real card and Linux 6.8 |
+| HDR mode (hdr.rs): `monitor { hdr; hdr-white 203; hdr-peak 1000 }`, IPC `hdr OUTPUT on/off` and the action `toggle-hdr`. The monitor gets PQ and BT.2020 (`HDR_OUTPUT_METADATA`, `Colorspace`), in 10 bits where the driver can; what it can comes from its EDID. Everything is drawn in the colors of an ordinary desktop, in half floats with room above white, and turned into the monitor's numbers at the end, so a desktop looks the same as without, and night lights still work. Captures are ordinary pictures. `hdr` per monitor in the state | done, the numbers checked pixel by pixel nested and in a virtual machine; **untried on a real monitor**, and on NVIDIA. Not on a monitor of another video card than the one that draws; no direct scan-out in this mode |
 | zwlr-gamma-control-v1 (gamma.rs): night lights (gammastep, wlsunset) set an output's color ramps; restored when they go, after a VT switch and when the output is set up again; `white_point` per monitor in the state. Not nested (no such hardware), hidden from sandboxed clients | done; the hardware part unproven |
 
 ### Windows
@@ -122,6 +123,7 @@ proven.
 | wlr-layer-shell: bars, docks, launchers, notifications, wallpapers; exclusive zones shrink the work area (where windows open and what reveal/center/fit use); exclusive and on-demand keyboard interactivity; layer popups | done |
 | wlr-foreign-toplevel-management: the window list for taskbars and shells (Quickshell's ToplevelManager, Waybar): title, app-id, output, activated/minimized/fullscreen; activate (restores and reveals), close, minimize, fullscreen | done |
 | ext-workspace-v1: the tags as workspaces "1".."9" (ids `uwc-tag-N`, 1-D coordinates, active/urgent) for bars that speak it; activate/deactivate applied per commit (only activations = view those tags, with a deactivation = toggle) | done |
+| wp-color-management-v1 (color.rs, color_management.rs): programs say what the numbers in their pictures mean (named or their own primaries, gamma, sRGB, PQ, HLG and linear curves, light, mastering metadata, scRGB), and hear what suits the monitor their window is on. Pictures are turned into the monitor's colors as they are drawn; light that does not fit is bent gently instead of cut off. ICC profiles are not taken, and pointers, the lock screen and menus of X11 windows are shown as if they had said nothing | done, checked pixel by pixel with a test client |
 | Drag-and-drop between clients, with the client's icon under the pointer or finger (dnd.rs) | done |
 | xdg-toplevel-drag-v1 (toplevel_drag.rs): a browser tab that is torn off is a window under the pointer right away, and can be dropped into another window; it pans at the edges, snaps and drops into a layout like any dragged window | done (tried with Chromium; with the pointer only, not by touch) |
 | Everyday protocols: cursor-shape-v1 (GTK/Qt cursors), data-control (wlr and ext: wl-clipboard, clipboard managers), virtual-keyboard-v1 (wtype, on-screen keyboards), wlr-virtual-pointer (wayvnc, wlrctl, input sharing), single-pixel-buffer, xdg-foreign, xdg-dialog, content-type, xdg-system-bell | done |
@@ -160,11 +162,11 @@ one monitor, and the connector handling as rewritten since for monitor positions
 its mode, scale or transform changes).
 
 **In a virtual machine** (`tests/vm.py`) the same backend runs on a virtual card with two monitors: plugging them in
-and out (also while another terminal is in front), modes, scale, turning, blanking, mirroring, a card that goes away
-and comes back, a second card with a monitor of its own, Ctrl+Alt+F3, and libinput with a trackpad that looks like
-Apple's to Linux, a touchscreen, a pen, a second keyboard with its lights and a lid. Not there: gamma, variable
-refresh rate, tearing, the hardware cursor (it cannot be seen), NVIDIA, and two cards that can share a buffer (one
-card stands in for both).
+and out (also while another terminal is in front), modes, scale, turning, blanking, mirroring, the picture of HDR
+mode, a card that goes away and comes back, a second card with a monitor of its own, Ctrl+Alt+F3, and libinput with a
+trackpad that looks like Apple's to Linux, a touchscreen, a pen, a second keyboard with its lights and a lid. Not
+there: gamma, variable refresh rate, tearing, telling a monitor about HDR, the hardware cursor (it cannot be seen),
+NVIDIA, and two cards that can share a buffer (one card stands in for both).
 
 Multiple outputs are scanned out per connector, each with its own view of the shared canvas.
 
@@ -182,4 +184,4 @@ Not yet (roughly in the order to do them):
 1. **Dmabuf captures on a real GPU**: `capture-dmabuf true` with OBS, wf-recorder and a portal screen share, fix what
    it turns up and make it the default.
 2. **Real hardware for what only simulations have tested**: several monitors (positions, hotplug, one with another
-   scale), several video cards (`src/backend/across.rs`) and a drawing tablet.
+   scale), several video cards (`src/backend/across.rs`), a drawing tablet, a monitor with HDR and a game that tears.

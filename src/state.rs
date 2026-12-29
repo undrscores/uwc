@@ -74,6 +74,7 @@ pub struct Uwc {
     pub ghosts: crate::ghosts::Ghosts,
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub shaders: crate::deco::UserShaders,
+    pub color: crate::color_management::ColorManagement,
     pub blur: crate::blur::Blur,
     pub pacing: crate::presentation::Pacing,
     pub away: crate::monitors::Away,
@@ -192,6 +193,7 @@ impl Uwc {
         Uwc::output_power_new(&dh);
         Uwc::pointer_warp_new(&dh);
         Uwc::tearing_new(&dh);
+        Uwc::color_management_new(&dh);
         Uwc::global_shortcuts_new(&dh);
         Uwc::toplevel_drag_new(&dh);
         let globals = crate::globals::Globals::new(&dh, seat_state);
@@ -213,6 +215,7 @@ impl Uwc {
             kb: Default::default(),
             ghosts: Default::default(),
             shortcuts: Default::default(),
+            color: Default::default(),
             shaders: Default::default(),
             blur: Default::default(),
             pacing: Default::default(),
