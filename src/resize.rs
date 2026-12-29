@@ -117,7 +117,7 @@ impl Uwc {
         let start = self.cursor;
         // A tile moves the split of its layout; anything else changes its own size.
         if let Some((region, ratio0)) = self.tile_begin_resize(id) {
-            self.drag = Some(Drag::TileResize { region, start, ratio0, zoom: pl.zoom });
+            self.drag = Some(Drag::TileResize { id, region, start, ratio0, zoom: pl.zoom });
         } else {
             let on_screen = |size: i32| (size as f64 * pl.zoom).max(1.0);
             let p = start - self.origin_of(self.cur) - pl.origin;

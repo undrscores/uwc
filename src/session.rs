@@ -109,6 +109,9 @@ pub struct SavedTiling {
     /// The windows in layout order, first = master, as indices into `Session::windows`.
     #[serde(default)]
     pub order: Vec<usize>,
+    /// The row layout: the windows with a width of their own, by the same indices.
+    #[serde(default)]
+    pub widths: Vec<(usize, f64)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -239,6 +242,7 @@ impl Uwc {
                         w: t.area.size.w,
                         h: t.area.size.h,
                         order: t.state.order.iter().filter_map(place).collect(),
+                        widths: t.state.widths.iter().filter_map(|(id, w)| Some((place(id)?, *w))).collect(),
                     })
                 })
                 .collect(),
@@ -324,6 +328,9 @@ impl Uwc {
             let mut seen = std::collections::HashSet::new();
             let order = st.order.iter().filter(|&&w| w < s.windows.len() && seen.insert(w));
             t.state.order = order.map(|&w| STAND_INS + w as u32).collect();
+            let widths = st.widths.iter().filter(|(w, _)| *w < s.windows.len());
+            let share = |w: f64| w.clamp(crate::tiling::MIN_RATIO, 1.0);
+            t.state.widths = widths.map(|&(w, s)| (STAND_INS + w as u32, share(s))).collect();
         }
         tracing::info!("session: {} remembered windows from {}", s.windows.len(), path.display());
         self.session_pool = s.windows;
@@ -341,7 +348,7 @@ impl Uwc {
         let saved = take(&mut self.session_pool, &c.app_id(), &c.title())?;
         let id = c.id;
         for t in &mut self.tiling.tags {
-            t.state.order.iter_mut().filter(|o| **o == saved.stand_in).for_each(|o| *o = id);
+            t.state.rename(saved.stand_in, id);
         }
         Some(saved)
     }
@@ -415,6 +422,7 @@ mod tests {
                     w: 1920,
                     h: 1080,
                     order: vec![0],
+                    widths: vec![(0, 0.75)],
                 }),
             ],
             windows: vec![w("foot", "a")],

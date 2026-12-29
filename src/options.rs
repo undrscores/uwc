@@ -253,6 +253,7 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "tile-inner-gap" => tile_inner_gap (0, 500),
     "tile-ratio" => tile_ratio (0.1, 0.9),
     "tile-masters" => tile_masters (1, 16),
+    "tile-row-width" => tile_row_width (0.1, 1),
     "hint-scale" => hint_scale (1, 12),
     "offscreen-marks" => offscreen_marks,
     "offscreen-mark-size" => offscreen_mark_size (1, 100),

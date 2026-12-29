@@ -3352,6 +3352,101 @@ fn the_canvas_comes_back_after_a_restart() {
 }
 
 #[test]
+fn a_row_of_windows_goes_on_and_the_view_goes_along() {
+    let state = std::env::temp_dir().join(format!("uwc-test-{}-row-state", std::process::id()));
+    let cfg = r#"options { tile-gap 10; tile-inner-gap 10; view-ms 0; move-ms 0 }
+        binds {
+            MouseLeft { drag-move; }
+            MouseRight { drag-resize; }
+            H { move-window "left"; }
+            L { resize-window "right"; }
+            W { focus-direction "left"; }
+            R { close-window; }
+        }"#;
+    let mut uwc = Uwc::start_with_state("row1", Some(cfg), &state);
+    let mut apps = Apps(vec![]);
+    uwc.ok("tile row");
+    for t in ["A", "B", "C"] {
+        apps.open(&mut uwc, t);
+    }
+    // Two fit on the screen; the third is next to them, and the view goes there.
+    apps.wait_rect(&mut uwc, "A", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "B", (505, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "C", (1000, 10, 485, 580));
+    uwc.wait("the view to follow", |s| s["monitors"][0]["viewport"]["x"] == 495.0);
+    // Keyboard focus takes the view back, only as far as it has to.
+    uwc.tap(K_W);
+    assert_eq!(uwc.view_x(), 495.0, "B is in view already");
+    uwc.tap(K_W);
+    uwc.wait("A in view", |s| s["monitors"][0]["viewport"]["x"] == 0.0);
+    // A new window opens beside the focused one.
+    apps.open(&mut uwc, "D");
+    apps.wait_rect(&mut uwc, "D", (505, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "B", (1000, 10, 485, 580));
+    // Keys that move and resize windows stay within the row.
+    uwc.tap(K_H);
+    apps.wait_rect(&mut uwc, "D", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "A", (505, 10, 485, 580));
+    uwc.tap(K_H);
+    uwc.tap(K_L);
+    apps.wait_rect(&mut uwc, "D", (10, 10, 535, 580));
+    apps.wait_rect(&mut uwc, "A", (555, 10, 485, 580));
+    uwc.ok("tile ratio 1");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 980, 580));
+    uwc.ok("tile ratio 0.25");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 238, 580));
+    apps.wait_rect(&mut uwc, "A", (258, 10, 485, 580));
+    let s = uwc.state();
+    assert!(s["windows"].as_array().unwrap().iter().all(|w| w["floating"] == false));
+    settle(&mut uwc);
+
+    // Dropped between two others, and made wider by its edge.
+    pointer_drag(&mut apps.0[3].0, 0x110, (100, 300), (700, 300));
+    apps.wait_rect(&mut uwc, "A", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "D", (505, 10, 238, 580));
+    settle(&mut uwc);
+    pointer_drag(&mut apps.0[3].0, 0x111, (700, 300), (799, 300));
+    apps.wait_rect(&mut uwc, "D", (505, 10, 337, 580));
+    apps.wait_rect(&mut uwc, "B", (852, 10, 485, 580));
+
+    // Order and widths are there again after a restart, whatever comes first.
+    uwc.ok("session save");
+    uwc.ok("quit");
+    let start = Instant::now();
+    while uwc.child.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(apps);
+    let mut uwc = Uwc::start_with_state("row2", Some(cfg), &state);
+    let mut apps = Apps(vec![]);
+    for t in ["C", "D", "B", "A"] {
+        apps.open(&mut uwc, t);
+    }
+    apps.wait_rect(&mut uwc, "D", (505, 10, 337, 580));
+    apps.wait_rect(&mut uwc, "B", (852, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "C", (1347, 10, 485, 580));
+
+    // Closing the last one: the view does not stay on nothing.
+    let c = win(&uwc.state(), "C")["id"].as_u64().unwrap();
+    uwc.ok(&format!("focus {c}"));
+    uwc.wait("the end of the row", |s| s["monitors"][0]["viewport"]["x"] == 842.0);
+    drop(apps.0.remove(0));
+    let s = uwc.wait("C to close", |s| s["windows"].as_array().unwrap().iter().all(|w| w["title"] != "C"));
+    assert_eq!(win(&s, "B")["focused"], true, "its neighbour, though A was used last");
+    assert!(uwc.view_x() <= 842.0);
+    let a = win(&s, "A")["id"].as_u64().unwrap();
+    uwc.ok(&format!("focus {a}"));
+    uwc.wait("the start of the row", |s| s["monitors"][0]["viewport"]["x"] == 0.0);
+    let b = win(&s, "B")["id"].as_u64().unwrap();
+    uwc.ok(&format!("focus {b}"));
+    uwc.wait("B whole", |s| s["monitors"][0]["viewport"]["x"] == 347.0);
+    drop(apps);
+    drop(uwc);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
 fn a_tags_tiling_layout_comes_back_after_a_restart() {
     let state = std::env::temp_dir().join(format!("uwc-test-{}-tiling-state", std::process::id()));
     {
@@ -3894,12 +3989,12 @@ fn tiling_lays_windows_out_and_keeps_them_there() {
     // Stepping through the layouts ends in off, which leaves the windows where they are.
     uwc.ok("tile ratio 0.5");
     let mut seen = vec![];
-    for _ in 0..5 {
+    for _ in 0..6 {
         uwc.ok("tile cycle");
         seen.push(uwc.state()["monitors"][0]["tags"][0]["tiling"]["layout"].clone());
     }
     let want: Vec<Value> =
-        vec!["dwindle".into(), "spiral".into(), "columns".into(), Value::Null, "master-stack".into()];
+        vec!["dwindle".into(), "spiral".into(), "columns".into(), "row".into(), Value::Null, "master-stack".into()];
     assert_eq!(seen, want);
     uwc.ok("tile off");
     apps.follow();
