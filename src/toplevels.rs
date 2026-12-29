@@ -90,7 +90,7 @@ impl Uwc {
                 alive
             });
             for i in 0..self.clients.len() {
-                if !self.clients[i].mapped {
+                if !self.clients[i].mapped || self.clients[i].widget {
                     continue;
                 }
                 let id = self.clients[i].id;

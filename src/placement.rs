@@ -65,14 +65,16 @@ impl Uwc {
         let corner: Point<f64, Logical> = vp.screen_to_canvas((ax, ay)).into();
         let view = Rect::new(corner, (aw / vp.zoom, ah / vp.zoom).into());
         if self.config.new_window_placement == Placement::Center {
-            let n = self.clients.iter().filter(|o| o.mapped && o.id != c.id).count() as i32;
+            let n = self.clients.iter().filter(|o| o.mapped && !o.widget && o.id != c.id).count() as i32;
             let off = ((n % 8) * self.config.new_window_offset) as f64;
             let mid = view.loc + Point::from(((view.size.w - size.w) / 2.0, (view.size.h - size.h) / 2.0));
             return (mid + Point::from((off, off)), true);
         }
         // What is on the same tags, and what is pinned to this screen where it is over the canvas now.
         let mut taken: Vec<Rect> = Vec::new();
-        for o in self.clients.iter().filter(|o| o.id != c.id && o.mapped && o.minimized == 0 && !o.fullscreen) {
+        for o in
+            self.clients.iter().filter(|o| o.id != c.id && o.mapped && !o.widget && o.minimized == 0 && !o.fullscreen)
+        {
             if let Some(p) = o.pin {
                 if o.pin_mon == self.cur {
                     let r = o.rect().size;

@@ -80,7 +80,9 @@ impl Uwc {
             let (ax, ay, aw, ah) = self.work_area_of(m);
             let screen = Rect::new((ax, ay).into(), (aw, ah).into());
             let mut marks: Vec<(u32, bool, Rect, [f32; 4])> = Vec::new();
-            for c in self.clients.iter().filter(|c| c.pin.is_none() && !c.fullscreen && self.visible_on(m, c)) {
+            for c in
+                self.clients.iter().filter(|c| c.pin.is_none() && !c.widget && !c.fullscreen && self.visible_on(m, c))
+            {
                 if which == Which::Urgent && !c.urgent {
                     continue;
                 }

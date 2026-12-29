@@ -114,7 +114,7 @@ impl Uwc {
         if entered_overview {
             self.toggle_overview();
         }
-        for c in self.clients.iter().filter(|c| self.visible_on(cur, c)) {
+        for c in self.clients.iter().filter(|c| self.visible_on(cur, c) && !c.widget) {
             let p = self.place_on(cur, c, &crate::state::Fx::REST);
             wins.push((c.id, p.origin.x, p.origin.y));
         }
@@ -248,7 +248,7 @@ impl Uwc {
         } else {
             // Later in `clients` is higher in the stack: it wins ties.
             let mut best: Option<(i32, usize)> = None;
-            for (i, c) in self.clients.iter().enumerate().filter(|(_, c)| c.mapped || c.minimized != 0) {
+            for (i, c) in self.clients.iter().enumerate().filter(|(_, c)| (c.mapped || c.minimized != 0) && !c.widget) {
                 let text = format!("{} {}", c.app_id(), c.title());
                 if let Some(s) = fuzzy_score(query, &text) {
                     if best.is_none_or(|(b, _)| s >= b) {

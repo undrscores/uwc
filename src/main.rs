@@ -74,6 +74,7 @@ mod touch;
 mod virtual_pointer;
 mod vrr;
 mod wheel;
+mod widgets;
 mod windowed;
 mod workspace;
 mod xwayland;

@@ -188,6 +188,8 @@ pub struct Client {
     pub windowed: bool,
     /// Kept above the other windows.
     pub above: bool,
+    /// Part of the canvas rather than a window on it (widgets.rs).
+    pub widget: bool,
     /// Which monitor a fullscreen window covers (its own screen).
     pub fs_mon: usize,
     /// The size to go back to when leaving fullscreen.
@@ -292,6 +294,7 @@ impl Client {
             fullscreen: false,
             windowed: false,
             above: false,
+            widget: false,
             fs_mon: 0,
             prev_size: None,
             minimized: 0,
@@ -1092,15 +1095,21 @@ impl Uwc {
         let cover = self.cover_of(m);
         let its = move |i: usize, c: &Client| match cover {
             _ if c.fullscreen => Pass::Fullscreen,
+            _ if c.widget => Pass::Canvas,
             Some(f) if i > f => Pass::Over,
             _ => Pass::Canvas,
         };
-        // The ones kept above come first.
-        let kept = self.clients.iter().any(|c| c.above);
-        let rounds: &[bool] = if kept { &[true, false] } else { &[false] };
-        rounds.iter().flat_map(move |&above| {
+        // The ones kept above come first, widgets last. (Mostly there are none of either.)
+        let level = |i: usize| match &self.clients[i] {
+            c if c.widget => 0,
+            _ if self.is_above(i) => 2,
+            _ => 1,
+        };
+        let kept = self.clients.iter().any(|c| c.above || c.widget);
+        let rounds: &[u8] = if kept { &[2, 1, 0] } else { &[1] };
+        rounds.iter().flat_map(move |&round| {
             let here = move |(i, c): &(usize, &Client)| {
-                its(*i, c) == pass && self.visible_on(m, c) && (!kept || self.is_above(*i) == above)
+                its(*i, c) == pass && self.visible_on(m, c) && (!kept || level(*i) == round)
             };
             self.clients.iter().enumerate().rev().filter(here).map(|(_, c)| c)
         })
@@ -1601,6 +1610,9 @@ impl Uwc {
 
     /// Give a client keyboard focus, optionally raising it (sloppy focus does not).
     pub fn set_focus(&mut self, id: Option<u32>, raise: bool) {
+        if id.and_then(|id| self.client_index(id)).is_some_and(|i| self.clients[i].widget) {
+            return;
+        }
         let changed = self.focus != id;
         let old = self.focus;
         if changed && self.config.per_window_layout {
@@ -1722,7 +1734,7 @@ impl Uwc {
     }
 
     pub fn focus_visible_cycle(&mut self, forward: bool) {
-        let ids: Vec<u32> = self.clients.iter().filter(|c| self.visible(c)).map(|c| c.id).collect();
+        let ids: Vec<u32> = self.clients.iter().filter(|c| self.visible(c) && !c.widget).map(|c| c.id).collect();
         if ids.is_empty() {
             return;
         }
@@ -1744,7 +1756,8 @@ impl Uwc {
         if let Some(id) = self.monocle_step(self.clients[cur].id, dir) {
             return self.focus_and_reveal(id);
         }
-        let others = self.clients.iter().enumerate().filter(|(i, c)| *i != cur && self.visible(c) && !c.fullscreen);
+        let others =
+            self.clients.iter().enumerate().filter(|(i, c)| *i != cur && self.visible(c) && !c.widget && !c.fullscreen);
         if let Some(id) = neighbour(self.clients[cur].rect(), dir, others.map(|(_, c)| (c.id, c.rect()))) {
             self.focus_and_reveal(id);
         }
@@ -1798,7 +1811,7 @@ impl Uwc {
     pub fn focus_after(&mut self, i: usize) -> Option<u32> {
         let id = self.clients[i].id;
         let near = self.swallowed_back(i).or_else(|| self.row_neighbour(id));
-        near.or_else(|| self.clients.iter().rev().find(|c| c.id != id && self.visible(c)).map(|c| c.id))
+        near.or_else(|| self.topmost(Some(id)))
     }
 
     /// Window `id` closed, or hid itself.
@@ -1953,7 +1966,7 @@ impl Uwc {
         // Keyboard focus follows the tag: keep it if still visible, else take the top window.
         let keep = self.focus.and_then(|id| self.client_index(id)).is_some_and(|i| self.visible(&self.clients[i]));
         if !keep {
-            let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
+            let top = self.topmost(None);
             self.focus_client(top);
         }
         self.refresh_pointer();
@@ -2015,7 +2028,7 @@ impl Uwc {
             self.minimize_stamp += 1;
             self.clients[i].minimized = self.minimize_stamp;
             if self.focus == Some(id) {
-                let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
+                let top = self.topmost(None);
                 self.focus_client(top);
             }
             self.retile_all();
@@ -2036,7 +2049,8 @@ impl Uwc {
     pub fn cycle_tag(&mut self, by: i32, used: bool) {
         let now = lowest_tag(self.tagset()) as i32;
         let n = TAGCOUNT as i32;
-        let windows = |t: i32| self.clients.iter().any(|c| c.mapped && c.pin.is_none() && c.tags & (1 << t) != 0);
+        let windows =
+            |t: i32| self.clients.iter().any(|c| c.mapped && !c.widget && c.pin.is_none() && c.tags & (1 << t) != 0);
         let next = (1..n).map(|k| (now + by * k).rem_euclid(n)).find(|&t| !used || windows(t));
         if let Some(t) = next {
             self.set_tagset(1 << t);
@@ -2368,6 +2382,7 @@ impl Uwc {
             fullscreen: c.fullscreen,
             maximized: c.maximized.is_some(),
             above: c.above,
+            widget: c.widget,
             urgent: c.urgent,
         }
     }
