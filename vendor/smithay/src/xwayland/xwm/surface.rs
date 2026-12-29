@@ -539,6 +539,23 @@ impl X11Surface {
         Ok(())
     }
 
+    /// uwc: give the window the X server's own input focus without the seat's keyboard going to it, or take it away.
+    ///
+    /// The X server has done it when this returns, so a key that is sent next finds it.
+    pub fn lend_input_focus(&self, lend: bool) {
+        let Some(conn) = self.conn.upgrade() else { return };
+        let focus = |window| {
+            let cookie = conn.set_input_focus(InputFocus::NONE, window, x11rb::CURRENT_TIME).ok()?;
+            cookie.check().ok()
+        };
+        if !lend {
+            focus(x11rb::NONE);
+        } else if focus(self.window).is_none() {
+            // It is not on the screen. The root window (1: PointerRoot) will do for keys it has grabbed.
+            focus(1);
+        }
+    }
+
     /// Sets the window as activated or not.
     ///
     /// Allows the client to reflect this state in their UI.

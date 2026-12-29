@@ -833,6 +833,7 @@ def x11():
         print("SKIP x11: no Xwayland here", flush=True)
         return
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n}\n"
+          "binds { F12 { send-key \"F9\" \"xpaint\"; } }\n"
           "hooks { tag-change \"echo $DISPLAY > $XDG_RUNTIME_DIR/display\"\n"
           "window-open \"echo $UWC_TITLE >> $XDG_RUNTIME_DIR/opened\"")
     display = need("Xwayland", lambda: cmd("state")["x11_display"])
@@ -914,6 +915,18 @@ def x11():
     focus_x_window()
     xdo("key", "a")
     check("what is typed reaches it", lambda: px(300, 200), (0x20, 0xd0, 0x20))
+    # A key for a program that does not have the keyboard: the X server has to believe that it does.
+    tell("hotkey 75")
+    paint("Front", 900, 400, "30d030")
+    front = win("Front")["id"]
+    cmd(f"focus {front}")
+    cmd("key down 88")
+    check("a hotkey of an X11 program works in the background", lambda: find("down") is not None, True)
+    cmd("key up 88")
+    check("until it is let go", lambda: find("up") is not None, True)
+    check("the focus did not move", find("Front")["focused"], True)
+    tell("title X")
+    cmd(f"close {front}")
     # Bars follow along through `subscribe`.
     news = SP + "/run/news"
     with open(news, "w") as f:

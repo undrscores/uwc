@@ -23,3 +23,24 @@ pub mod hyprland_toplevel_export {
         wayland_scanner::generate_server_code!("protocols/hyprland-toplevel-export-v1.xml");
     }
 }
+
+/// hyprland-global-shortcuts-v1 (hyprwm/hyprland-protocols, BSD-3): what a program can do when a key is pressed that
+/// it does not get itself. What Quickshell and xdg-desktop-portal-hyprland use.
+pub mod hyprland_global_shortcuts {
+    #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables)]
+    #![allow(non_upper_case_globals, non_snake_case, unused_imports)]
+    #![allow(missing_docs, clippy::all)]
+
+    pub mod server {
+        use smithay::reexports::wayland_server;
+        use smithay::reexports::wayland_server::protocol::*;
+
+        pub mod __interfaces {
+            use smithay::reexports::wayland_server::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("protocols/hyprland-global-shortcuts-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_server_code!("protocols/hyprland-global-shortcuts-v1.xml");
+    }
+}

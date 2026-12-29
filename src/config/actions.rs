@@ -44,6 +44,17 @@ pub enum Action {
         used: bool,
     },
     PowerOffMonitors,
+    /// What a program in the background offers to do (shortcuts.rs); both may be patterns.
+    GlobalShortcut {
+        app_id: String,
+        id: String,
+    },
+    /// A key for a program that does not have the keyboard.
+    SendKey {
+        mods: super::Mods,
+        sym: smithay::input::keyboard::Keysym,
+        to: String,
+    },
     /// All other monitors show the current one, or are their own again.
     MirrorMonitors,
     ViewHistory {
@@ -115,7 +126,7 @@ pub enum Action {
 
 impl Action {
     /// One written on a line, as in a bind: `focus-direction "left"`. For the control socket, so not the ones that run
-    /// a program (docs/SECURITY.md) or need a mouse button.
+    /// a program or type into one (docs/SECURITY.md), or need a mouse button.
     pub fn from_line(line: &str) -> Result<Action> {
         let nodes = kdl::parse(line).map_err(|e| anyhow!("{e}"))?;
         let [n] = nodes.as_slice() else { bail!("expected one action") };
@@ -124,7 +135,9 @@ impl Action {
         }
         let action = parse_action(n)?;
         match &action {
-            Action::Spawn(_) | Action::SpawnSh(_) => bail!("`{}` is for the config file only", n.name),
+            Action::Spawn(_) | Action::SpawnSh(_) | Action::SendKey { .. } => {
+                bail!("`{}` is for the config file only", n.name)
+            }
             Action::ToggleApp { command, .. } if !command.is_empty() => {
                 bail!("`toggle-app` takes no command here, only the app-id: programs are started from the config")
             }
@@ -150,6 +163,8 @@ pub const ACTIONS: &[&str] = &[
     "view-previous",
     "cycle-tag",
     "power-off-monitors",
+    "global-shortcut",
+    "send-key",
     "mirror-monitors",
     "view-back",
     "view-forward",
@@ -256,6 +271,17 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
             Action::CycleTag { by, used }
         }
         "power-off-monitors" => Action::PowerOffMonitors,
+        "global-shortcut" => match <[String; 2]>::try_from(strs()?) {
+            Ok([app_id, id]) => Action::GlobalShortcut { app_id, id },
+            Err(_) => bail!("global-shortcut needs an app-id and a shortcut (`uwc msg shortcuts` lists them)"),
+        },
+        "send-key" => match <[String; 2]>::try_from(strs()?) {
+            Ok([key, to]) => {
+                let (mods, sym) = super::binds::parse_key(&key)?;
+                Action::SendKey { mods, sym, to }
+            }
+            Err(_) => bail!("send-key needs a key and an app-id, for example send-key \"Ctrl+F9\" \"discord\""),
+        },
         "mirror-monitors" => Action::MirrorMonitors,
         "view-back" => Action::ViewHistory { back: true },
         "view-forward" => Action::ViewHistory { back: false },
