@@ -273,6 +273,56 @@ void main() {
 }
 "#;
 
+/// The picture behind the canvas (picture.rs): the texture is the picture with a frame of one pixel.
+const PICTURE: &str = r#"
+//_DEFINES
+
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+
+uniform vec2 u_from;     // where in the picture the monitor's top-left corner is (1 = its far edge)
+uniform vec2 u_span;     // how much of it the monitor shows
+uniform vec2 u_size;     // its size on the monitor, px
+uniform vec2 u_texels;   // the texture's size without the frame
+uniform float u_tile;
+
+void main() {
+    vec2 at = u_from + v_coords * u_span;
+    float inside = 1.0;
+    if (u_tile > 0.5) {
+        at = fract(at);
+    } else {
+        vec2 edge = min(at, vec2(1.0) - at) * u_size;
+        inside = clamp(min(edge.x, edge.y) + 0.5, 0.0, 1.0);
+        at = clamp(at, 0.0, 1.0);
+    }
+    vec4 color = texture2D(tex, (at * u_texels + 1.0) / (u_texels + 2.0)) * inside * alpha;
+#if defined(DEBUG_FLAGS)
+    if (tint == 1.0) color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
+#endif
+    gl_FragColor = color;
+}
+"#;
+
 /// The two passes of the dual Kawase blur (blur.rs): taps around each pixel, at `u_halfpixel * u_offset`.
 const BLUR_HEAD: &str = r#"
 //_DEFINES
@@ -376,6 +426,8 @@ pub struct Shaders {
     pub blur: Option<(GlesTexProgram, GlesTexProgram)>,
     /// The brightness/saturation/noise pass over a blurred backdrop; `None` if it did not compile.
     pub tweak: Option<GlesTexProgram>,
+    /// The picture behind the canvas (picture.rs).
+    pub picture: Option<GlesTexProgram>,
 }
 
 /// Cached per GL context; `None` once compiling failed.
@@ -504,12 +556,24 @@ impl Shaders {
                 None
             }
         };
-        Ok(Shaders { boxes, shadow, round, blur, tweak })
+        let uniforms = [f2("u_from"), f2("u_span"), f2("u_size"), f2("u_texels"), f1("u_tile")];
+        let picture = match r.compile_custom_texture_shader(PICTURE, &uniforms) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                tracing::error!("the picture shader failed to compile, background-image shows nothing: {e}");
+                None
+            }
+        };
+        Ok(Shaders { boxes, shadow, round, blur, tweak, picture })
     }
 }
 
 pub fn u4(name: &'static str, v: [f32; 4]) -> Uniform<'static> {
     Uniform::new(name, UniformValue::_4f(v[0], v[1], v[2], v[3]))
+}
+
+pub fn u2(name: &'static str, v: (f64, f64)) -> Uniform<'static> {
+    Uniform::new(name, UniformValue::_2f(v.0 as f32, v.1 as f32))
 }
 
 pub fn u1(name: &'static str, v: f32) -> Uniform<'static> {

@@ -46,6 +46,7 @@ mod options;
 mod output_management;
 mod output_power;
 mod pick;
+mod picture;
 mod placement;
 mod pointer_warp;
 mod presentation;

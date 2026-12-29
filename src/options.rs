@@ -14,6 +14,7 @@ use crate::{
     config::{parse_color, range, Color, Config, Gradient, ModKey},
     kdl::{Node, Val},
     marks::Which,
+    picture::Mode,
     placement::Placement,
     rules::{parse_gradient, Deco},
     switcher::Offer,
@@ -149,6 +150,7 @@ macro_rules! words {
 words!(Which: "all" => Which::All, "urgent" => Which::Urgent, "off" => Which::Off);
 words!(FocusOn: "input" => FocusOn::Input, "always" => FocusOn::Always, "never" => FocusOn::Never);
 words!(Offer: "all" => Offer::All, "tag" => Offer::Tag);
+words!(Mode: "tile" => Mode::Tile, "once" => Mode::Once, "fill" => Mode::Fill);
 words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
 
 impl OptValue for ModKey {
@@ -290,6 +292,10 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "explicit-sync" => explicit_sync,
     "capture-dmabuf" => capture_dmabuf,
     "background-shader" => background_shader,
+    "background-image" => background_image,
+    "background-image-mode" => background_image_mode,
+    "background-image-scale" => background_image_scale (0.01, 100),
+    "background-image-parallax" => background_image_parallax (0, 2),
     "session-restore" => session_restore,
     "xwayland" => xwayland,
 );

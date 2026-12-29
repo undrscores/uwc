@@ -37,6 +37,7 @@ render_elements! {
     Rounded=RoundedElement,
     Blur=crate::blur::BlurElement,
     Shader=ShaderElement,
+    Picture=crate::picture::PictureElement,
     Solid=SolidColorRenderElement,
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     Layer=WaylandSurfaceRenderElement<GlesRenderer>,
@@ -328,6 +329,7 @@ impl Uwc {
                 vp.zoom * scale,
             )));
         }
+        out.extend(self.picture_elements(renderer, shaders.as_ref(), m, scale));
         // Blurred backdrops need the whole scene, so they are made last (blur.rs).
         let clear = self.tag_look().0;
         self.fill_blurs(renderer, &mut out, scale, clear);

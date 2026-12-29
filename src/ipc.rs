@@ -550,6 +550,7 @@ impl Uwc {
                 self.config = c;
                 self.user_shaders.clear();
                 self.shader_errors.clear();
+                self.pictures_refresh();
                 // Like a reload for whoever follows config_rev, without re-reading the file.
                 self.config_rev += 1;
                 self.cursor_theme.configure(&self.config.cursor_theme, self.config.cursor_size);

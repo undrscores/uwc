@@ -19,7 +19,7 @@ IPC, improved where uwm was awkward.
   the views you had. Zoom is sharp: clients re-render at the zoomed size instead of being stretched. Panning never
   resizes or refocuses a window.
 - **Tags, not just workspaces.** Nine tags, each with its own canvas, viewport and zoom, and a name, layout, colour and
-  wallpaper shader if you like; view, toggle and send windows to any combination.
+  wallpaper shader or a picture on the canvas if you like; view, toggle and send windows to any combination.
 - **Everything floats.** Windows open in the nearest free spot, snap to the edges and centres of their neighbours with
   guide lines, and move in groups. They can have their own scale on the canvas, be pinned to the screen, kept above the
   others, maximized, minimized to a scratchpad, or go fullscreen (also inside their own window). Tiling is opt-in per

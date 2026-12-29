@@ -779,6 +779,7 @@ pub struct Uwc {
     >,
     pub shader_errors: std::collections::BTreeMap<String, String>,
     pub background_id: Id,
+    pub pictures: crate::picture::Pictures,
     /// Remembered windows no window has claimed yet (session restore), and the last text written.
     pub session_pool: Vec<crate::session::SavedWindow>,
     pub session_written: Option<String>,
@@ -971,6 +972,7 @@ impl Uwc {
             user_shaders: Default::default(),
             shader_errors: Default::default(),
             background_id: Id::new(),
+            pictures: Default::default(),
             session_pool: Vec::new(),
             session_written: None,
             animating: false,
@@ -1326,6 +1328,7 @@ impl Uwc {
             || self.clients.iter().any(|c| !c.fx.at_rest())
             || !self.ghosts.is_empty()
             || self.layers_fading()
+            || self.picture_fading()
     }
 
     /// Call before starting an animation when none was running: time counts from now, not from the
@@ -1343,7 +1346,8 @@ impl Uwc {
         let fx = self.step_fx(dt);
         let ghosts = self.step_ghosts(dt);
         let layers = self.step_layers(dt);
-        view || fx || ghosts || layers
+        let picture = self.step_picture(dt);
+        view || fx || ghosts || layers || picture
     }
 
     /// While a canvas window is dragged with the pointer against a screen edge: the view's velocity.
@@ -2441,6 +2445,7 @@ impl Uwc {
                 // Shader files may have changed (saving one is what reloaded the config).
                 self.user_shaders.clear();
                 self.shader_errors.clear();
+                self.pictures_refresh();
                 self.apply_input_config(Some(before.keyboard.clone()));
                 self.cursor_theme.configure(&self.config.cursor_theme, self.config.cursor_size);
                 self.backend.config_changed(&self.config);

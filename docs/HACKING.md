@@ -95,6 +95,7 @@ src/idle.rs        when the screen may go off: inhibitors and activity
 src/ime.rs         input methods: their popup and where it goes
 src/menus.rs       menus of windows and bars, and their looks
 src/pick.rs        `uwc msg pick-window`
+src/picture.rs     `background-image`: a picture on the canvas
 src/pointer_warp.rs  wp-pointer-warp-v1
 src/sessionlock.rs ext-session-lock: the lock screen
 src/snap.rs        snapping while dragging, with guide lines
