@@ -12,7 +12,10 @@ use smithay::{
         gles::GlesRenderer,
     },
     output::Output,
-    reexports::wayland_server::{protocol::wl_output::WlOutput, DisplayHandle},
+    reexports::wayland_server::{
+        protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+        DisplayHandle,
+    },
     utils::Scale,
     wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
 };
@@ -51,6 +54,19 @@ impl Uwc {
         self.session_lock.locked.as_ref()?.surfaces.iter().find(|(mi, s)| *mi == m && s.alive()).map(|(_, s)| s)
     }
 
+    /// A surface went away. If it was the lock screen's (it crashed), the screen goes blank: the last picture of it
+    /// would ask for a password that nothing listens for any more.
+    pub fn lock_surface_gone(&mut self, surface: &WlSurface) {
+        let Some(l) = &mut self.session_lock.locked else { return };
+        let before = l.surfaces.len();
+        l.surfaces.retain(|(_, s)| s.wl_surface() != surface);
+        if l.surfaces.len() != before {
+            self.update_keyboard_focus();
+            self.refresh_pointer();
+            self.damage();
+        }
+    }
+
     /// The lock surface of monitor `m` as render elements, at output scale `scale`.
     pub fn lock_surface_elements(&self, renderer: &mut GlesRenderer, m: usize, scale: f64) -> Vec<UwcElement> {
         let Some(s) = self.lock_surface_on(m) else { return vec![] };
@@ -74,6 +90,9 @@ impl SessionLockHandler for Uwc {
         self.session_lock.locked = Some(Locked { surfaces: Vec::new(), confirmation: Some(confirmation) });
         self.switch_key(crate::switcher::SwitchKey::Cancel);
         self.pick_cancel("the screen was locked");
+        self.hints_cancel();
+        // No press, drag or menu may keep the pointer or the keyboard from the lock screen.
+        self.let_go();
         self.update_keyboard_focus();
         self.damage();
     }
@@ -101,6 +120,7 @@ impl SessionLockHandler for Uwc {
             }
         }
         self.update_keyboard_focus();
+        self.refresh_pointer();
         self.damage();
     }
 }

@@ -1126,6 +1126,23 @@ noop!(zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1);
 noop!(zwp_text_input_manager_v3::ZwpTextInputManagerV3);
 noop!(zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1);
 noop!(xdg_positioner::XdgPositioner);
+mod unheard {
+    //! Objects no test needs to hear from.
+    use super::*;
+    use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client as inhibit;
+    use wayland_protocols::wp::{alpha_modifier::v1::client as alpha, viewporter::client as viewport};
+    use wayland_protocols::xdg::{decoration::zv1::client as deco, toplevel_icon::v1::client as icon};
+    noop!(
+        alpha::wp_alpha_modifier_v1::WpAlphaModifierV1,
+        alpha::wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1
+    );
+    noop!(viewport::wp_viewporter::WpViewporter, viewport::wp_viewport::WpViewport);
+    noop!(inhibit::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1);
+    noop!(inhibit::zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1);
+    noop!(deco::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+    noop!(deco::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1);
+    noop!(icon::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1, icon::xdg_toplevel_icon_v1::XdgToplevelIconV1);
+}
 
 impl Dispatch<sc_frame::ZwlrScreencopyFrameV1, ()> for App {
     fn event(
@@ -4239,6 +4256,104 @@ fn a_session_lock_covers_the_screen_and_unlocks() {
 }
 
 #[test]
+fn nothing_gets_past_the_lock_screen() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("lock-input", Some("options { open-ms 0; move-ms 0; view-ms 0; snap-distance 0 }"));
+    let (mut c, mut l) = (uwc.connect(), uwc.connect());
+    let seat = c.bind_seat();
+    let w = c.window("A", 300, 200);
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok("home");
+    for x in [&mut c, &mut l] {
+        x.mouse();
+        x.keyboard();
+    }
+    let output = l.bind_output();
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 200.0, 200.0);
+    let presses = |log: Vec<String>| log.iter().filter(|e| e.starts_with("press")).count();
+    let lock = |l: &mut Client| {
+        l.app.lock_events.clear();
+        let lock = l.lock(&output);
+        l.wait_lock("locked");
+        lock
+    };
+
+    // The mouse has not moved since the screen was locked: a click is the lock screen's all the same.
+    let held = lock(&mut l);
+    c.mouse_log();
+    p.press(&mut uwc, 0x110, Pressed);
+    p.press(&mut uwc, 0x110, Released);
+    assert_eq!((presses(c.mouse_log()), presses(l.mouse_log())), (0, 1));
+    held.unlock_and_destroy();
+    l.sync();
+    p.press(&mut uwc, 0x110, Pressed);
+    p.press(&mut uwc, 0x110, Released);
+    assert_eq!((presses(c.mouse_log()), presses(l.mouse_log())), (1, 0), "the window's again");
+
+    // An open menu holds the keyboard: it closes, and the lock screen gets the keys.
+    let menu = c.popup(&w, &seat, true);
+    let held = lock(&mut l);
+    c.sync();
+    assert!(c.app.popup_done, "the menu closes");
+    menu.destroy();
+    c.key_log();
+    l.key_log();
+    uwc.tap(K_A);
+    assert_eq!((c.key_log(), l.key_log()), (vec![], vec!["down 30".to_string(), "up 30".to_string()]));
+    // Nor does one that opens now get them.
+    c.app.popup_done = false;
+    let menu = c.popup(&w, &seat, true);
+    assert!(c.app.popup_done);
+    uwc.tap(K_A);
+    assert_eq!((c.key_log(), l.key_log()), (vec![], vec!["down 30".to_string(), "up 30".to_string()]));
+    menu.destroy();
+    held.unlock_and_destroy();
+    l.sync();
+
+    // A window that is being moved stays where it is then.
+    uwc.ok("key down 125");
+    p.press(&mut uwc, 0x110, Pressed);
+    p.to(&mut uwc, 250.0, 200.0);
+    let held = lock(&mut l);
+    p.to(&mut uwc, 400.0, 400.0);
+    p.press(&mut uwc, 0x110, Released);
+    uwc.ok("key up 125");
+    held.unlock_and_destroy();
+    l.sync();
+    p.to(&mut uwc, 200.0, 200.0);
+    assert_eq!(rect4(&uwc.state(), "A"), (150, 100, 300, 200));
+
+    // A drag-and-drop does not drop what it carries.
+    let qh = c.queue.handle();
+    let manager: wl_data_device_manager::WlDataDeviceManager = c.globals.bind(&qh, 3..=3, ()).unwrap();
+    let device = manager.get_data_device(&seat, &qh, ());
+    let source = manager.create_data_source(&qh, ());
+    source.offer("text/plain".into());
+    source.set_actions(wl_data_device_manager::DndAction::Move);
+    let _pointer = seat.get_pointer(&qh, ());
+    c.sync();
+    p.press(&mut uwc, 0x110, Pressed);
+    c.sync();
+    device.start_drag(Some(&source), &w.surface, None, c.app.button_serial);
+    c.sync();
+    p.to(&mut uwc, 210.0, 210.0);
+    c.sync();
+    assert_eq!(c.app.dnd, [format!("enter {}", w.surface.id())]);
+    let held = lock(&mut l);
+    c.sync();
+    assert_eq!(c.app.dnd.last().map(String::as_str), Some("cancelled"), "{:?}", c.app.dnd);
+    p.press(&mut uwc, 0x110, Released);
+    held.unlock_and_destroy();
+    l.sync();
+    c.mouse_log();
+    p.press(&mut uwc, 0x110, Pressed);
+    p.press(&mut uwc, 0x110, Released);
+    assert!(presses(c.mouse_log()) > 0, "and the pointer goes about as before");
+}
+
+#[test]
 fn pointer_constraints_activate_over_the_window() {
     let mut uwc = Uwc::start("constraints", None);
     let mut c = uwc.connect();
@@ -4325,7 +4440,8 @@ fn a_program_can_put_the_pointer_elsewhere_on_its_window() {
 #[test]
 fn a_torn_off_tab_goes_along_with_the_drag() {
     use wl_pointer::ButtonState::{Pressed, Released};
-    let mut uwc = Uwc::start("tabs", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0; snap 0 }"));
+    let mut uwc =
+        Uwc::start("tabs", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0; snap-distance 0 }"));
     let mut c = uwc.connect();
     let qh = c.queue.handle();
     let seat = c.bind_seat();
@@ -4940,6 +5056,122 @@ fn presentation_feedback_is_answered_with_a_monotonic_time() {
         c.sync();
     }
     assert_eq!(c.app.presentation.len(), 3, "every request is answered: {:?}", c.app.presentation);
+}
+
+/// Programs send a lot at once; and what they are done with, like the picture of an icon, they free.
+#[test]
+fn what_is_taken_away_can_be_made_again_at_once() {
+    use wayland_protocols::wp::alpha_modifier::v1::client::wp_alpha_modifier_v1::WpAlphaModifierV1;
+    use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
+    use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
+        Lifetime, ZwpPointerConstraintsV1,
+    };
+    use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+    use wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1;
+
+    let mut uwc = Uwc::start("at-once", Some("options { open-ms 0; close-ms 0; move-ms 0; view-ms 0 }"));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let seat = c.bind_seat();
+    let pointer = seat.get_pointer(&qh, ());
+    let w = c.window("W", 200, 150);
+    let id = win(&uwc.state(), "W")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok("home");
+    Pointer::new(&uwc).to(&mut uwc, 150.0, 150.0);
+
+    // An icon: its picture may go once the icon object has (Chromium does this).
+    let icons: XdgToplevelIconManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let icon = icons.create_icon(&qh, ());
+    let picture = c.buffer("icon", 16, 16);
+    icon.add_buffer(&picture, 1);
+    icons.set_icon(&w.toplevel, Some(&icon));
+    icon.destroy();
+    picture.destroy();
+    w.surface.commit();
+    c.sync();
+    let icon = win(&uwc.state(), "W")["icon"].clone();
+    assert!(icon.is_string(), "and it is still the window's: {icon}");
+
+    // The pointer held in place, and again: what is taken away last is not the new one.
+    let constraints: ZwpPointerConstraintsV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let held = |uwc: &mut Uwc| uwc.state()["cursor"]["hidden"] == true;
+    for _ in 0..2 {
+        let first = constraints.lock_pointer(&w.surface, &pointer, None, Lifetime::Persistent, &qh, ());
+        first.destroy();
+        let conf = constraints.confine_pointer(&w.surface, &pointer, None, Lifetime::Persistent, &qh, ());
+        conf.destroy();
+        let last = constraints.lock_pointer(&w.surface, &pointer, None, Lifetime::Persistent, &qh, ());
+        c.sync();
+        assert!(held(&mut uwc));
+        last.destroy();
+        c.sync();
+        assert!(!held(&mut uwc));
+    }
+
+    let inhibit: ZwpKeyboardShortcutsInhibitManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    inhibit.inhibit_shortcuts(&w.surface, &seat, &qh, ()).destroy();
+    let _last = inhibit.inhibit_shortcuts(&w.surface, &seat, &qh, ());
+    c.sync();
+    let alpha: WpAlphaModifierV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    alpha.get_surface(&w.surface, &qh, ()).destroy();
+    alpha.get_surface(&w.surface, &qh, ()).destroy();
+    let viewporter: WpViewporter = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    viewporter.get_viewport(&w.surface, &qh, ()).destroy();
+    viewporter.get_viewport(&w.surface, &qh, ()).destroy();
+    let scales: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    scales.get_fractional_scale(&w.surface, &qh, ()).destroy();
+    scales.get_fractional_scale(&w.surface, &qh, ()).destroy();
+    let fifo: wp_fifo_manager_v1::WpFifoManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    fifo.get_fifo(&w.surface, &qh, ()).destroy();
+    fifo.get_fifo(&w.surface, &qh, ()).destroy();
+    let timing: wp_commit_timing_manager_v1::WpCommitTimingManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    timing.get_timer(&w.surface, &qh, ()).destroy();
+    timing.get_timer(&w.surface, &qh, ()).destroy();
+    let blur: ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    blur.get_background_effect(&w.surface, &qh, ()).destroy();
+    blur.get_background_effect(&w.surface, &qh, ()).destroy();
+    let deco: ZxdgDecorationManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    deco.get_toplevel_decoration(&w.toplevel, &qh, ()).destroy();
+    deco.get_toplevel_decoration(&w.toplevel, &qh, ()).destroy();
+    c.sync();
+
+    // A window that is hidden and shown again (GTK, Qt): the same surface with a new role object.
+    w.surface.attach(None, 0, 0);
+    w.surface.commit();
+    w.toplevel.destroy();
+    w.xdg.destroy();
+    let xdg = c.app.wm.get_xdg_surface(&w.surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_title("Again".into());
+    w.surface.commit();
+    c.sync();
+    let buf = c.buffer("again", 200, 150);
+    w.surface.attach(Some(&buf), 0, 0);
+    w.surface.commit();
+    c.sync();
+    let titles = |s: &Value| s["windows"].as_array().unwrap().iter().map(|w| w["title"].clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&uwc.state()), ["Again"]);
+    // And a layer surface.
+    let (layer, anchor) = (zwlr_layer_shell_v1::Layer::Top, zwlr_layer_surface_v1::Anchor::Top);
+    let none = zwlr_layer_surface_v1::KeyboardInteractivity::None;
+    let bar = c.layer("bar", layer, anchor, (300, 24), 24, none);
+    bar.surface.attach(None, 0, 0);
+    bar.layer.destroy();
+    bar.surface.commit();
+    let again = c.app.layer_shell.get_layer_surface(&bar.surface, None, layer, "bar2".into(), &qh, ());
+    again.set_size(300, 30);
+    again.set_anchor(anchor);
+    bar.surface.commit();
+    c.sync();
+    let buf = c.buffer("bar2", 300, 30);
+    bar.surface.attach(Some(&buf), 0, 0);
+    bar.surface.commit();
+    c.sync();
+    let s = uwc.state();
+    let layers = s["monitors"][0]["layers"].as_array().unwrap();
+    assert_eq!(layers.iter().map(|l| l["namespace"].clone()).collect::<Vec<_>>(), ["bar2"]);
 }
 
 #[test]

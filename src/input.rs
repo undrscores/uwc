@@ -561,6 +561,23 @@ impl Uwc {
         }
     }
 
+    /// The window or view that is dragged stays where it is now. False if there is none.
+    pub fn end_drag(&mut self) -> bool {
+        let Some(drag) = self.drag.what.take() else { return false };
+        // A tile that was carried goes where it was dropped.
+        match drag {
+            Drag::Move { id, .. } => self.tile_drop(id),
+            Drag::Resize { id, .. } => self.end_resize(id),
+            Drag::Pan | Drag::TileResize { .. } => {}
+        }
+        // The alignment lines go with the drag.
+        if !std::mem::take(&mut self.drag.guides.list).is_empty() {
+            self.deco_commit.increment();
+            self.damage();
+        }
+        true
+    }
+
     /// A button was pressed or released: a mouse's, or the `pen` part that acts as `button`.
     pub fn press_from(&mut self, pen: Option<Part>, button: u32, state: ButtonState, time: u32) {
         self.not_a_tap();
@@ -657,18 +674,7 @@ impl Uwc {
                 }
                 _ => {}
             }
-        } else if let Some(drag) = self.drag.what.take() {
-            // A tile that was carried goes where it was dropped.
-            match drag {
-                Drag::Move { id, .. } => self.tile_drop(id),
-                Drag::Resize { id, .. } => self.end_resize(id),
-                Drag::Pan | Drag::TileResize { .. } => {}
-            }
-            // The alignment lines go with the drag.
-            if !std::mem::take(&mut self.drag.guides.list).is_empty() {
-                self.deco_commit.increment();
-                self.damage();
-            }
+        } else if self.end_drag() {
             // The press that started a bind drag never reached a client, so neither does its release.
             // A client-requested drag did get its press, so it gets the release as well.
             self.refresh_pointer();

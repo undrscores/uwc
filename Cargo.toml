@@ -46,8 +46,9 @@ debug-assertions = false
 overflow-checks = false
 
 # smithay 0.7 kills a client that commits a null buffer right after destroying a layer surface (the usual
-# way a bar, overlay or dropdown closes): its size check runs on the state the destroy just reset. The vendored
-# copy is smithay 0.7.1 plus a guard in wlr_layer/handlers.rs; upstream master has the same guard: drop the
-# copy once a release has it.
+# way a bar, overlay or dropdown closes): its size check runs on the state the destroy just reset. It also kills
+# one that frees the picture of its window icon after use, as Chromium does when it starts. The vendored copy is
+# smithay 0.7.1 plus a guard in wlr_layer/handlers.rs (upstream master has the same one) and `==` for `!=` in
+# `remove_destruction_hook` in shm/mod.rs: drop the copy once a release has both.
 [patch.crates-io]
 smithay = { path = "vendor/smithay" }
