@@ -10,8 +10,10 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Map, Value};
 
 use crate::{
+    activation::FocusOn,
     config::{parse_color, range, Color, Config, Gradient, ModKey},
     kdl::{Node, Val},
+    marks::Which,
     placement::Placement,
     rules::{parse_gradient, Deco},
 };
@@ -143,6 +145,8 @@ macro_rules! words {
     };
 }
 
+words!(Which: "all" => Which::All, "urgent" => Which::Urgent, "off" => Which::Off);
+words!(FocusOn: "input" => FocusOn::Input, "always" => FocusOn::Always, "never" => FocusOn::Never);
 words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
 
 impl OptValue for ModKey {
@@ -215,6 +219,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
 pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "mod-key" => mod_key,
     "sloppy-focus" => sloppy_focus,
+    "focus-on-activation" => focus_on_activation,
     "warp-cursor" => warp_cursor,
     "root-color" => root_color,
     "fullscreen-bg" => fullscreen_bg,
@@ -237,6 +242,8 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "tile-ratio" => tile_ratio (0.1, 0.9),
     "tile-masters" => tile_masters (1, 16),
     "hint-scale" => hint_scale (1, 12),
+    "offscreen-marks" => offscreen_marks,
+    "offscreen-mark-size" => offscreen_mark_size (1, 100),
     "message-scale" => message_scale (1, 12),
     "show-config-errors" => show_config_errors,
     "show-key-mode" => show_key_mode,

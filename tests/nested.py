@@ -634,6 +634,31 @@ def notice():
     check("and gone when it is left", lambda: (px(640, 680), px(560, 690)), (ROOT, ROOT))
 
 
+def marks():
+    """Bars at the edges for windows outside the screen; the look of one that wants attention."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n offscreen-mark-size 6\n"
+          " border-color \"#00ff00\"\n focus-color \"#0000ff\"\n urgent-color \"#ff00ff\"")
+    A, B = paint("A", 300, 200, "d03030"), paint("B", 300, 200, "3050d0")
+    cmd(f"focus {A}"); cmd(f"move {A} 100 100"); cmd(f"move {B} 1300 300"); settled()
+    kind = lambda p: "green" if p[1] > 2 * p[0] and p[1] > 2 * p[2] else "blue" if p[2] > 2 * p[0] else "root" if p == ROOT else str(p)
+    # B is 20 px past the right edge.
+    check("a bar where it would come in", lambda: [kind(px(1276, y)) for y in (290, 310, 490, 510)], ["root", "green", "green", "root"])
+    check("6 px thick", lambda: (kind(px(1275, 400)), kind(px(1272, 400))), ("green", "root"))
+    check("strong when it is near", lambda: px(1276, 400)[1] > 240)
+    cmd(f"move {B} 5000 300")
+    check("faint when it is far", lambda: 60 < px(1276, 400)[1] < 140)
+    cmd(f"urgent {B}")
+    check("one that wants attention always shows", lambda: px(1276, 400), (255, 0, 255))
+    cmd("set offscreen-marks \"urgent\"")
+    check("also when only those do", lambda: px(1276, 400), (255, 0, 255))
+    cmd(f"not-urgent {B}")
+    check("and then the others do not", at(1276, 400), "root")
+    cmd("set offscreen-marks \"all\""); cmd(f"focus {B}"); settled(); cmd("home"); settled()
+    check("the focused one has its own color", lambda: kind(px(1276, 400)), "blue")
+    cmd("set border-width 4"); cmd(f"focus {A}"); cmd(f"move {B} 700 300"); cmd(f"urgent {B}")
+    check("the border shows that it wants attention", lambda: px(698, 400), (255, 0, 255))
+
+
 def drag():
     """Dragging with real pointer input: edge pan, client-requested moves, bare canvas; popup grabs."""
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
@@ -704,7 +729,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, dnd, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, marks, dnd, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 

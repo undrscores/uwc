@@ -31,6 +31,7 @@ mod kdl;
 mod keys;
 mod layer;
 mod layout;
+mod marks;
 mod maximize;
 mod monitors;
 mod notice;

@@ -277,6 +277,8 @@ struct App {
     /// serial to ack.
     lock_events: Vec<String>,
     lock_serial: Option<u32>,
+    /// Of the last time the keyboard came to this client.
+    key_serial: u32,
     /// zwp-pointer-constraints: the events so far ("confined", "locked", "unconfined",
     /// "unlocked").
     constraint_events: Vec<String>,
@@ -375,6 +377,7 @@ impl Client {
             popup_done: false,
             lock_events: vec![],
             lock_serial: None,
+            key_serial: 0,
             constraint_events: vec![],
             ti_enter: false,
             ti_leave: false,
@@ -516,8 +519,18 @@ impl Client {
 
     /// A fresh activation token (the string a launcher hands to the app it starts).
     fn get_token(&mut self, act: &xdg_activation_v1::XdgActivationV1) -> String {
+        self.get_token_for(act, None)
+    }
+
+    /// One that says which event it comes from, as an app does that was clicked or typed into.
+    fn get_token_for(&mut self, act: &xdg_activation_v1::XdgActivationV1, serial: Option<u32>) -> String {
         let qh = self.queue.handle();
-        act.get_activation_token(&qh, ()).commit();
+        let token = act.get_activation_token(&qh, ());
+        if let Some(serial) = serial {
+            let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
+            token.set_serial(serial, &seat);
+        }
+        token.commit();
         self.sync();
         self.app.token.take().expect("activation token")
     }
@@ -1005,7 +1018,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
         use wl_keyboard::Event as E;
         let down = |s| matches!(s, wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed));
         app.keys.push(match e {
-            E::Enter { .. } => "enter".into(),
+            E::Enter { serial, .. } => {
+                app.key_serial = serial;
+                "enter".into()
+            }
             E::Leave { .. } => "leave".into(),
             E::Key { key, state, .. } => format!("{} {key}", if down(state) { "down" } else { "up" }),
             E::Modifiers { mods_depressed, .. } => format!("mods {mods_depressed:#x}"),
@@ -3336,13 +3352,14 @@ fn activation_focuses_a_window_and_flags_an_unseen_one_urgent() {
     let mut a = uwc.connect();
     let wa = a.window("A", 300, 200);
     let mut b = uwc.connect();
-    let _wb = b.window("B", 200, 100);
+    let wb = b.window("B", 200, 100);
     let s = uwc.wait("two windows", |s| s["windows"].as_array().unwrap().len() == 2);
     assert_eq!(win(&s, "B")["focused"], true, "the newest window takes focus");
 
     // B (a launcher) hands A a token; A activates itself with it and takes the focus.
+    b.keyboard();
     let act_b = b.activation();
-    let token = b.get_token(&act_b);
+    let token = b.get_token_for(&act_b, Some(b.app.key_serial));
     let act_a = a.activation();
     act_a.activate(token, &wa.surface);
     a.sync();
@@ -3356,7 +3373,7 @@ fn activation_focuses_a_window_and_flags_an_unseen_one_urgent() {
     uwc.ok("view 1");
     let s = uwc.state();
     assert_eq!(win(&s, "C")["urgent"], false);
-    let token = b.get_token(&act_b);
+    let token = b.get_token_for(&act_b, Some(b.app.key_serial));
     act_a.activate(token, &wc.surface);
     a.sync();
     let s = uwc.wait("C flagged urgent", |s| win(s, "C")["urgent"] == true);
@@ -3364,6 +3381,30 @@ fn activation_focuses_a_window_and_flags_an_unseen_one_urgent() {
     uwc.ok(&format!("focus {ic}"));
     let s = uwc.wait("C revealed and focused", |s| win(s, "C")["focused"] == true);
     assert_eq!(win(&s, "C")["urgent"], false, "focus answers the request");
+
+    // B asks for the keyboard without anyone having touched it: with no event to show for it, or with one from
+    // before another window was used. It is marked, and nothing moves.
+    uwc.ok("view 1");
+    let ia = win(&uwc.state(), "A")["id"].clone();
+    let ib = win(&uwc.state(), "B")["id"].clone();
+    uwc.ok(&format!("focus {ib}"));
+    b.sync();
+    let old = b.app.key_serial;
+    for serial in [None, Some(old)] {
+        uwc.ok(&format!("focus {ia}"));
+        let token = b.get_token_for(&act_b, serial);
+        act_b.activate(token, &wb.surface);
+        b.sync();
+        let s = uwc.state();
+        assert_eq!((&win(&s, "A")["focused"], &win(&s, "B")["urgent"]), (&true.into(), &true.into()), "{serial:?}");
+        uwc.ok(&format!("not-urgent {ib}"));
+        assert_eq!(win(&uwc.state(), "B")["urgent"], false);
+    }
+    uwc.ok("set focus-on-activation \"always\"");
+    let token = b.get_token(&act_b);
+    act_b.activate(token, &wb.surface);
+    b.sync();
+    assert_eq!(win(&uwc.state(), "B")["focused"], true);
 }
 
 #[test]

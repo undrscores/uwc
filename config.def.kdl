@@ -9,6 +9,10 @@
 options {
     // mod-key "Super"          // what `Mod` means in binds: Super (default), Alt, Ctrl, Shift
     sloppy-focus true           // focus follows the mouse
+    // An app that asks for the keyboard gets it (and the view goes there) when that comes from something you did, like
+    // clicking a link in another window; otherwise its window is only marked as wanting attention (urgent-color).
+    // "always" and "never" do what they say. Not uwm's option.
+    focus-on-activation "input"
     warp-cursor true            // keyboard focus changes move the pointer into the window
     border-width 2              // px of canvas; 0 = no border
     root-color "#222222"        // "#rrggbb" or "#rrggbbaa"
@@ -106,6 +110,11 @@ options {
     hot-zone-delay-ms 250       // the pointer has to rest in one this long, so passing by does nothing
     hint-keys "asdfghjkl"       // jump-hints labels windows with these keys (letters and digits; pairs when there are more windows than keys). Not uwm's option
     hint-scale 3                // size of a hint label, in screen px per font pixel
+    // A bar at the edge of the screen for every window that is outside it, where it would come in: in its border color
+    // (focus-color, urgent-color), fainter when it is far away. "urgent": only windows that want attention; "off".
+    // Not uwm's option.
+    offscreen-marks "all"
+    offscreen-mark-size 4       // how thick, in screen px
     show-config-errors true     // what is wrong with the config (or a shader) in a box at the top of the screen, until it is fixed or clicked away
     show-key-mode true          // the name of the key mode in use (enter-mode) at the bottom of the screen
     message-scale 2             // size of those messages, in screen px per font pixel

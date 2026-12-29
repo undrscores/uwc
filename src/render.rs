@@ -225,6 +225,7 @@ impl Uwc {
         out.extend(self.hint_elements(renderer, m, scale));
         out.extend(self.guide_elements(m, scale));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Overlay]));
+        out.extend(self.mark_elements(m, scale));
         // Fullscreen windows cover the top layer (bars), over the fullscreen-bg color.
         let mut fullscreen = self.render_elements(renderer, shaders.as_ref(), &user, scale, m, true);
         fullscreen.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, true));
@@ -314,23 +315,28 @@ impl Uwc {
     }
 
     fn look(&self, c: &Client, o: &Deco) -> Look {
-        self.look_of(self.focus == Some(c.id), c.fx.alpha, c.fx.focus_fade, o)
+        self.look_of(self.focus == Some(c.id), c.urgent, c.fx.alpha, c.fx.focus_fade, o)
     }
 
     /// A window's look for a given focus and fade (the same for a ghost, with its own fade),
     /// crossfading from the other focus state over `focus_fade` (0..1, `focus-ms`).
-    fn look_of(&self, focused: bool, fade: f64, focus_fade: f64, o: &Deco) -> Look {
-        let look = self.look_plain(focused, fade, o);
+    fn look_of(&self, focused: bool, urgent: bool, fade: f64, focus_fade: f64, o: &Deco) -> Look {
+        let look = self.look_plain(focused, urgent, fade, o);
         if focus_fade >= 1.0 {
             return look;
         }
-        lerp_look(&self.look_plain(!focused, fade, o), &look, focus_fade)
+        lerp_look(&self.look_plain(!focused, urgent, fade, o), &look, focus_fade)
     }
 
     /// A window's look for a given focus and fade, without any focus crossfade.
-    fn look_plain(&self, focused: bool, fade: f64, o: &Deco) -> Look {
+    fn look_plain(&self, focused: bool, urgent: bool, fade: f64, o: &Deco) -> Look {
         let spin = spin_degrees(o.border_spin_ms, self.start_time.elapsed().as_secs_f64() * 1000.0);
         let border = match (focused, &o.focus_gradient, &o.border_gradient) {
+            // It wants attention (focusing it is the answer to that).
+            (false, ..) if urgent => match &o.urgent_gradient {
+                Some(g) => Paint::Gradient(g.clone(), spin),
+                None => Paint::Solid(o.urgent_color),
+            },
             (true, Some(g), _) => Paint::Gradient(g.clone(), spin),
             (true, None, _) => Paint::Solid(o.focus_color),
             (false, _, Some(g)) => Paint::Gradient(g.clone(), spin),
@@ -541,7 +547,7 @@ impl Uwc {
 
         for g in self.ghosts.iter().filter(|g| g.fullscreen == fullscreen && g.visible_on(m)) {
             let o = &g.deco;
-            let look = self.look_of(g.focused, g.alpha, 1.0, o);
+            let look = self.look_of(g.focused, false, g.alpha, 1.0, o);
             let pl = g.place(vp);
             let size = g.size;
             let k = pl.zoom * scale;
