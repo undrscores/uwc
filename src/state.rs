@@ -183,6 +183,8 @@ pub struct Client {
     pub floating: bool,
     /// Its announced (min, max) size, 0 = none; read at every commit.
     pub limits: crate::tiling::Limits,
+    /// What a resize by its left or top side keeps in place (resize.rs).
+    pub anchor: Option<crate::resize::Anchor>,
     /// The size it showed it needs when it drew bigger than the slot it was told.
     pub tile_min: (i32, i32),
     /// The size its layout last asked for.
@@ -325,6 +327,7 @@ pub enum Drag {
         id: u32,
         start: Point<f64, Logical>,
         orig: Size<i32, Logical>,
+        edges: crate::resize::Edges,
     },
     Pan,
     /// Resizing a tile moves its region's main split: `ratio0` is the ratio when the drag began.
@@ -551,6 +554,8 @@ pub struct Uwc {
     /// What the pointer's pressed button holds (held.rs), and the pen near a tablet (tablet.rs).
     pub press: Option<crate::held::Held>,
     pub pen: Option<crate::tablet::Pen>,
+    /// What a drag-and-drop shows under the pointer.
+    pub dnd_icon: Option<crate::dnd::DndIcon>,
     /// Which keys uwc took, what repeats, and the key mode (keys.rs).
     pub keys: crate::keys::Keys,
     pub selection_owner: [SelectionOwner; 2],
@@ -747,6 +752,7 @@ impl Uwc {
             touch: Default::default(),
             press: None,
             pen: None,
+            dnd_icon: None,
             keys: Default::default(),
             selection_owner: [SelectionOwner::None; 2],
             drag_last: (0.0, 0.0).into(),
@@ -851,7 +857,11 @@ impl Uwc {
 
     /// The cursor monitor's size: the screen view actions and window placements work with.
     pub fn screen_size(&self) -> (f64, f64) {
-        self.monitors.get(self.cur).map(|m| (m.size.w as f64, m.size.h as f64)).unwrap_or((1280.0, 720.0))
+        self.screen_size_of(self.cur)
+    }
+
+    pub fn screen_size_of(&self, m: usize) -> (f64, f64) {
+        self.monitors.get(m).map(|m| (m.size.w as f64, m.size.h as f64)).unwrap_or((1280.0, 720.0))
     }
 
     /// Where monitor `m` sits in the global input space.
@@ -930,6 +940,7 @@ impl Uwc {
             return;
         }
         let new = scale.clamp(0.1, 4.0);
+        self.clients[i].anchor = None;
         let old = self.clients[i].scale;
         let pl = self.place_at_rest(&self.clients[i]);
         let size = self.clients[i].size();
@@ -1538,6 +1549,7 @@ impl Uwc {
                 self.clients[i].pin = Some(s.into());
             }
             self.clients[i].canvas = (x, y).into();
+            self.clients[i].anchor = None;
             self.refresh_pointer();
             self.damage();
         }
@@ -1698,6 +1710,7 @@ impl Uwc {
         let vp = self.viewport();
         let pin_vp = self.viewport_of(self.clients[i].pin_mon);
         let c = &mut self.clients[i];
+        c.anchor = None;
         if on {
             // Pinned to the monitor it is on when pinned; the spot is that monitor's screen px.
             c.pin_mon = cur;

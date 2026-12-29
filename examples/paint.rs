@@ -12,6 +12,9 @@
 //!     cargo run --example paint -- --wallpaper 202040      # a full-screen background layer
 //!     cargo run --example paint -- --mover "title" 300 200 ff3366   # a window that asks the compositor to
 //!                                                     # move it when a button is pressed on it (CSD title bar)
+//!     cargo run --example paint -- --dragger "title" 300 200 ff3366   # a window that starts a drag-and-drop when
+//!                                                     # a button is pressed on it, with a green 60x40 icon 10 px
+//!                                                     # right of and below the pointer
 
 use std::{io::Write, os::fd::AsFd};
 
@@ -55,7 +58,9 @@ fn main() {
         return wallpaper(a.get(2).map(String::as_str).unwrap_or("202040"));
     }
     let mover = a.get(1).map(String::as_str) == Some("--mover");
-    let a: Vec<String> = if mover { std::iter::once(a[0].clone()).chain(a.into_iter().skip(2)).collect() } else { a };
+    let dragger = a.get(1).map(String::as_str) == Some("--dragger");
+    let a: Vec<String> =
+        if mover || dragger { std::iter::once(a[0].clone()).chain(a.into_iter().skip(2)).collect() } else { a };
     let title = a.get(1).cloned().unwrap_or_else(|| "paint".into());
     let w: i32 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(400);
     let h: i32 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(300);
@@ -80,6 +85,19 @@ fn main() {
         let _pointer = seat.get_pointer(&qh, ());
         *MOVER.lock().unwrap() = Some((toplevel.clone(), seat));
         std::mem::forget(_pointer);
+    }
+    if dragger {
+        use wayland_client::protocol::{wl_data_device_manager, wl_seat};
+        let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
+        std::mem::forget(seat.get_pointer(&qh, ()));
+        let manager: wl_data_device_manager::WlDataDeviceManager = globals.bind(&qh, 3..=3, ()).unwrap();
+        let icon = compositor.create_surface(&qh, ());
+        let mut f = tempfile_in_runtime();
+        f.write_all(&[0x20, 0xd0, 0x20, 255].repeat(60 * 40)).unwrap();
+        let pool = shm.create_pool(f.as_fd(), 60 * 40 * 4, &qh, ());
+        let buf = pool.create_buffer(0, 60, 40, 60 * 4, wl_shm::Format::Argb8888, &qh, ());
+        *DRAGGER.lock().unwrap() =
+            Some(Dragger { manager: manager.clone(), device: manager.get_data_device(&seat, &qh, ()), icon, buf });
     }
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
@@ -467,7 +485,7 @@ impl Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for App {
         e: wayland_client::protocol::wl_pointer::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         use wayland_client::{protocol::wl_pointer::Event, WEnum};
         // What a client-side title bar does: ask for a move on a press.
@@ -480,8 +498,46 @@ impl Dispatch<wayland_client::protocol::wl_pointer::WlPointer, ()> for App {
             if let Some((toplevel, seat)) = MOVER.lock().unwrap().as_ref() {
                 toplevel._move(seat, serial);
             }
+            if let (Some(d), Some(origin)) = (DRAGGER.lock().unwrap().as_ref(), ENTERED.lock().unwrap().as_ref()) {
+                let source = d.manager.create_data_source(qh, ());
+                source.offer("text/plain".into());
+                source.set_actions(wayland_client::protocol::wl_data_device_manager::DndAction::Copy);
+                d.device.start_drag(Some(&source), origin, Some(&d.icon), serial);
+                d.icon.attach(Some(&d.buf), 0, 0);
+                d.icon.offset(10, 10);
+                d.icon.damage(0, 0, 60, 40);
+                d.icon.commit();
+            }
+        } else if let Event::Enter { surface, .. } = e {
+            *ENTERED.lock().unwrap() = Some(surface);
         }
     }
+}
+/// What `--dragger` starts its drag-and-drop with.
+struct Dragger {
+    manager: wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager,
+    device: wayland_client::protocol::wl_data_device::WlDataDevice,
+    icon: wl_surface::WlSurface,
+    buf: wl_buffer::WlBuffer,
+}
+static DRAGGER: std::sync::Mutex<Option<Dragger>> = std::sync::Mutex::new(None);
+/// The surface the pointer is on.
+static ENTERED: std::sync::Mutex<Option<wl_surface::WlSurface>> = std::sync::Mutex::new(None);
+
+impl Dispatch<wayland_client::protocol::wl_data_device::WlDataDevice, ()> for App {
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+        _: wayland_client::protocol::wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+    wayland_client::event_created_child!(App, wayland_client::protocol::wl_data_device::WlDataDevice, [
+        wayland_client::protocol::wl_data_device::EVT_DATA_OFFER_OPCODE =>
+            (wayland_client::protocol::wl_data_offer::WlDataOffer, ()),
+    ]);
 }
 macro_rules! noop {
     ($($t:ty),*) => {$(
@@ -491,6 +547,11 @@ macro_rules! noop {
     )*};
 }
 noop!(zwlr_layer_shell_v1::ZwlrLayerShellV1);
+noop!(
+    wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager,
+    wayland_client::protocol::wl_data_source::WlDataSource,
+    wayland_client::protocol::wl_data_offer::WlDataOffer
+);
 noop!(wayland_client::protocol::wl_seat::WlSeat, wayland_client::protocol::wl_region::WlRegion);
 noop!(wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1);
 noop!(wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1);

@@ -123,7 +123,11 @@ pub fn send_frame_callbacks(state: &Uwc, output: &Output) {
         }
     }
     drop(map);
-    if let smithay::input::pointer::CursorImageStatus::Surface(s) = &state.cursor_status {
+    let cursor = match &state.cursor_status {
+        smithay::input::pointer::CursorImageStatus::Surface(s) => Some(s),
+        _ => None,
+    };
+    for s in cursor.into_iter().chain(state.dnd_icon.as_ref().map(|i| &i.surface)) {
         smithay::desktop::utils::send_frames_surface_tree(s, output, time, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });

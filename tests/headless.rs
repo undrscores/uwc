@@ -474,6 +474,12 @@ impl Client {
         }
     }
 
+    /// Draw at a size of the client's own choosing.
+    fn redraw(&mut self, name: &str, win: &mut Window, w: i32, h: i32) {
+        self.app.asked = Some((w, h));
+        self.follow_configure(name, win);
+    }
+
     fn bind_workspaces(&mut self) -> ws_manager::ExtWorkspaceManagerV1 {
         let qh = self.queue.handle();
         let m = self.globals.bind(&qh, 1..=1, ()).expect("ext_workspace_manager_v1");
@@ -4852,6 +4858,18 @@ impl Pointer {
         Pointer { c, p }
     }
 
+    fn to(&mut self, uwc: &mut Uwc, x: f64, y: f64) {
+        let at = cursor(&uwc.state());
+        assert_eq!(self.by(uwc, x - at.0, y - at.1), (x, y));
+    }
+
+    fn press(&mut self, uwc: &mut Uwc, button: u32, state: wl_pointer::ButtonState) {
+        self.p.button(0, button, state);
+        self.p.frame();
+        self.c.sync();
+        uwc.state();
+    }
+
     /// Move by; where the cursor is then.
     fn by(&mut self, uwc: &mut Uwc, dx: f64, dy: f64) -> (f64, f64) {
         self.p.motion(0, dx, dy);
@@ -5215,4 +5233,79 @@ fn a_client_learns_of_every_key_it_saw_pressed_being_released() {
     uwc.tap(K_ESC);
     assert_eq!(uwc.state()["hints"], false);
     assert_eq!(c.key_log(), ["down 125", "mods 0x40", "up 125", "mods 0x0"]);
+}
+
+// ---- resizing by a corner -----------------------------------------------------------------
+
+#[test]
+fn a_window_is_resized_from_the_corner_or_edge_that_is_dragged() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start(
+        "resize-corners",
+        Some("options { open-ms 0\n move-ms 0\n view-ms 0 }\nbinds { MouseRight { drag-resize; } }"),
+    );
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    let shape = |uwc: &mut Uwc| uwc.state()["cursor"]["shape"].clone();
+    let mut mouse = Pointer::new(&uwc);
+    // By the top left corner: the bottom right one (400,300) stays.
+    mouse.to(&mut uwc, 120.0, 120.0);
+    mouse.press(&mut uwc, 0x111, Pressed);
+    assert_eq!(shape(&mut uwc), "nw-resize");
+    mouse.by(&mut uwc, -50.0, -30.0);
+    assert_eq!(rect4(&uwc.state(), "A"), (100, 100, 300, 200), "nothing moves before the client draws");
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (50, 70, 350, 230));
+    // The client draws smaller than it was asked to (a terminal: whole cells only).
+    mouse.by(&mut uwc, -20.0, -20.0);
+    mouse.press(&mut uwc, 0x111, Released);
+    assert_eq!(shape(&mut uwc), "default");
+    c.sync();
+    assert_eq!(c.app.asked.take(), Some((370, 250)));
+    c.redraw("A", &mut w, 365, 245);
+    assert_eq!(rect4(&uwc.state(), "A"), (35, 55, 365, 245), "drawn after the button was let go");
+    // The resize is over: from now on a size the client picks itself grows to the right and down.
+    c.redraw("A", &mut w, 300, 200);
+    assert_eq!(rect4(&uwc.state(), "A"), (35, 55, 300, 200));
+
+    // Zoomed and scaled, by the top right corner: 10 screen px are 10 of the window's at 2 x 0.5.
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok(&format!("window-scale {id} 0.5"));
+    uwc.ok("zoom 2 0 0");
+    let r = rect4(&uwc.state(), "A");
+    assert_eq!(r, (175, 150, 300, 200), "150x100 on the canvas");
+    mouse.to(&mut uwc, 640.0, 310.0);
+    mouse.press(&mut uwc, 0x111, Pressed);
+    assert_eq!(shape(&mut uwc), "ne-resize");
+    mouse.by(&mut uwc, 40.0, -20.0);
+    mouse.press(&mut uwc, 0x111, Released);
+    c.follow_configure("A", &mut w);
+    assert_eq!(rect4(&uwc.state(), "A"), (175, 140, 340, 220), "the bottom stays at 250");
+}
+
+#[test]
+fn a_client_that_asks_to_be_resized_gets_the_edge_it_named() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("resize-asked", Some("options { open-ms 0\n move-ms 0\n view-ms 0 }"));
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    let seat = c.bind_seat();
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok(&format!("pin {id}"));
+    let mut mouse = Pointer::new(&uwc);
+    mouse.to(&mut uwc, 102.0, 250.0);
+    mouse.press(&mut uwc, 0x110, Pressed);
+    c.sync();
+    w.toplevel.resize(&seat, 1, xdg_toplevel::ResizeEdge::Left);
+    c.sync();
+    assert_eq!(uwc.state()["cursor"]["shape"], "w-resize");
+    mouse.by(&mut uwc, -30.0, 40.0);
+    c.follow_configure("A", &mut w);
+    mouse.press(&mut uwc, 0x110, Released);
+    c.sync();
+    // Only the left side moved, and a pinned window keeps its other side on the screen.
+    assert_eq!(rect4(&uwc.state(), "A"), (70, 100, 330, 200));
 }

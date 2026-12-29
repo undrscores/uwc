@@ -360,7 +360,7 @@ binds {
     // mouse
     Mod+MouseLeft { drag-move; }
     Mod+MouseMiddle { drag-pan; }
-    Mod+MouseRight { drag-resize; }
+    Mod+MouseRight { drag-resize; }     // by the corner nearest to the pointer; the opposite one stays
 
     // VT switching (in a real session); do not remove unless you know what a VT is
     Ctrl+Alt+XF86Switch_VT_1 { switch-vt 1; }
