@@ -9,8 +9,9 @@ use smithay::{
 
 use crate::{
     canvas::{Area, Viewport},
+    client::Shell,
     resize::Anchor,
-    state::{Shell, Uwc},
+    state::Uwc,
 };
 
 type P = Point<f64, Logical>;

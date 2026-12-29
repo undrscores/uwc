@@ -33,17 +33,15 @@ use smithay::{
 use std::{os::unix::io::OwnedFd, time::Duration};
 
 use crate::{
+    client::{Client, Fx, Shell},
     layer::Under,
-    state::{Client, Fx, Shell, Uwc},
+    state::Uwc,
 };
 
 #[derive(Default)]
 pub struct X11 {
     /// The X11 window manager, once Xwayland is up.
     pub wm: Option<X11Wm>,
-    /// Keeps the Xwayland server source in the loop (dropping it would stop the server).
-    #[allow(dead_code)]
-    server: Option<calloop::RegistrationToken>,
     /// `DISPLAY` for the programs uwc starts, once it has an X server.
     pub display: Option<String>,
     /// Override-redirect windows (menus, tooltips): drawn on top, not managed.
@@ -263,8 +261,7 @@ impl Uwc {
         // Its sockets are open already: a program that connects before the server is up waits for it.
         self.x11.display = Some(format!(":{}", xwayland.display_number()));
         let handle: LoopHandle<'static, Uwc> = self.loop_handle.clone();
-        let token = self
-            .loop_handle
+        self.loop_handle
             .insert_source(xwayland, move |event, _, state| match event {
                 XWaylandEvent::Ready { x11_socket, display_number } => {
                     match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
@@ -278,7 +275,6 @@ impl Uwc {
                 XWaylandEvent::Error => tracing::error!("xwayland: failed to start"),
             })
             .map_err(|e| std::io::Error::other(e.to_string()))?;
-        self.x11.server = Some(token);
         Ok(())
     }
 }

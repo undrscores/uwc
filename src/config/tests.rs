@@ -17,10 +17,10 @@ fn builtin_default_is_valid() {
 fn gesture_defaults_match_uwm() {
     let c = Config::default();
     // A 3-finger swipe pans, a 4-finger swipe focuses the neighbour that way, a 2-finger pinch zooms.
-    assert_eq!(c.swipe_plan(3), Some(crate::state::Gesture::Pan));
+    assert_eq!(c.swipe_plan(3), Some(Gesture::Pan));
     assert_eq!(
         c.swipe_plan(4),
-        Some(crate::state::Gesture::Dir {
+        Some(Gesture::Dir {
             // the canvas follows the fingers: a swipe left focuses what was to the right
             dirs: vec![
                 (Dir::Left, Action::FocusDirection(Dir::Right)),
@@ -32,11 +32,11 @@ fn gesture_defaults_match_uwm() {
             dy: 0.0,
         })
     );
-    assert_eq!(c.pinch_plan(2), Some(crate::state::Gesture::Zoom { last: 1.0 }));
+    assert_eq!(c.pinch_plan(2), Some(Gesture::Zoom { last: 1.0 }));
     // libinput reports a 3/4-finger swipe as a pinch on some trackpads (the Magic Trackpad):
     // with no `pinch N` entry the pinch falls back to the swipe plan.
-    assert_eq!(c.pinch_plan(3), Some(crate::state::Gesture::Pan));
-    assert!(matches!(c.pinch_plan(4), Some(crate::state::Gesture::Dir { .. })));
+    assert_eq!(c.pinch_plan(3), Some(Gesture::Pan));
+    assert!(matches!(c.pinch_plan(4), Some(Gesture::Dir { .. })));
     // Unbound finger counts go to the client.
     assert_eq!(c.swipe_plan(2), None);
     assert_eq!(c.pinch_plan(5), None);
@@ -51,12 +51,12 @@ fn gestures_section_parses_and_replaces() {
     .unwrap();
     // `swipe 3 { client; }` replaced the default pan; `pinch 3 { zoom; }` now wins over the fallback.
     assert_eq!(c.swipe_plan(3), None);
-    assert_eq!(c.pinch_plan(3), Some(crate::state::Gesture::Zoom { last: 1.0 }));
+    assert_eq!(c.pinch_plan(3), Some(Gesture::Zoom { last: 1.0 }));
     // A directional entry replaces only that direction; `focus-direction` with no argument
     // takes the entry's direction.
     assert_eq!(
         c.swipe_plan(4),
-        Some(crate::state::Gesture::Dir {
+        Some(Gesture::Dir {
             dirs: vec![
                 (Dir::Right, Action::FocusDirection(Dir::Left)),
                 (Dir::Down, Action::FocusDirection(Dir::Up)),

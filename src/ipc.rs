@@ -255,7 +255,7 @@ impl Uwc {
     }
 
     /// A window as clients of the socket get to see it.
-    pub fn window_info(&self, c: &crate::state::Client) -> P::Window {
+    pub fn window_info(&self, c: &crate::client::Client) -> P::Window {
         let mut r = c.rect();
         // A pinned window's canvas position is wherever its screen spot is over the canvas now.
         if let Some(p) = c.pin {
@@ -300,7 +300,7 @@ impl Uwc {
         let ts = self.tagset();
         let tags: Vec<Value> = (0..TAGCOUNT)
             .map(|i| {
-                let wins: Vec<&crate::state::Client> =
+                let wins: Vec<&crate::client::Client> =
                     self.clients.iter().filter(|c| c.mapped && c.tags & (1 << i) != 0).collect();
                 let bounds = wins.iter().map(|c| c.rect()).reduce(|a, b| {
                     let loc = (a.loc.x.min(b.loc.x), a.loc.y.min(b.loc.y)).into();

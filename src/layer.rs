@@ -45,7 +45,8 @@ use crate::{
     ghosts::Ghost,
     render::{Framed, UwcElement},
     rules::Deco,
-    state::{Pass, Plane, Uwc},
+    stack::{Pass, Plane},
+    state::Uwc,
 };
 
 /// What drawing a layer surface's decoration needs to remember (in its user data).
@@ -141,7 +142,7 @@ impl Uwc {
         let m = self.mon_at(p);
         let o = self.output_of(m);
         let p = p - self.monitors.get(m).map(|x| x.origin).unwrap_or((0.0, 0.0).into());
-        let window = |h: crate::state::WindowHit| Under::Window {
+        let window = |h: crate::stack::WindowHit| Under::Window {
             idx: h.idx,
             surface: h.surface,
             origin: h.origin,

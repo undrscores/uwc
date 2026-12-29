@@ -27,13 +27,14 @@ The heart
 
 ```
 src/main.rs         CLI, event loop, signals, config watching
-src/state.rs        Uwc state: windows, tags, viewport, focus, actions
+src/state.rs        `Uwc`, which owns everything; the window list: closing, moving, resizing, pinning, minimizing
 src/globals.rs      smithay's state for the protocols it speaks for us
 src/handlers.rs     wayland protocol handlers
 src/canvas.rs       Viewport maths (pure, unit-tested), tag constants
 src/backend/        udev (real session), winit (nested), headless (tests)
 src/completions.rs  `uwc completions`, and "did you mean"
 src/doctor.rs       `uwc doctor`
+src/actions.rs      what each action does (binds, gestures, hot zones, `startup`, `uwc msg action`)
 ```
 
 Config and IPC
@@ -78,8 +79,13 @@ src/extras.rs           small protocols: cursor-shape, data-control, virtual key
 Windows and the view
 
 ```
+src/client.rs         a window: its kind, its place on the canvas, how it is drawn right now
+src/stack.rs          which windows are in view, what lies over what, where each is drawn (`place`)
+src/view.rs           panning, zooming, the overview, bookmarks; the animations a frame steps
+src/tags.rs           tags: which are in view, going from one to another
+src/focus.rs          the keyboard: which window has it, going to the next; its X11 window (which needs X input focus too)
 src/placement.rs      where new windows open
-src/focus.rs          what the keyboard is on: a surface, and its X11 window (which needs X input focus too)
+src/fullscreen.rs     a window that covers its monitor
 src/activation.rs     xdg-activation: who may take the focus
 src/maximize.rs       maximizing: filling the view, and going back
 src/windowed.rs       fullscreen inside the window

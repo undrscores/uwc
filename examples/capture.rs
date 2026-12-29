@@ -19,7 +19,7 @@ use std::{io::Write, os::fd::AsFd};
 use wayland_client::{
     globals::{registry_queue_init, GlobalListContents},
     protocol::{wl_buffer, wl_registry, wl_shm, wl_shm_pool},
-    Connection, Dispatch, Proxy, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
 use wayland_protocols::ext::{
     foreign_toplevel_list::v1::client::{
@@ -71,6 +71,19 @@ struct App {
     ext_handles: Vec<(ext_handle::ExtForeignToplevelHandleV1, String)>,
 }
 
+impl App {
+    /// Until the compositor has said this much; it may also say that the capture failed, and that ends the program.
+    fn wait(&mut self, queue: &mut EventQueue<App>, done: impl Fn(&App) -> bool) {
+        while !done(self) && !self.failed {
+            queue.blocking_dispatch(self).unwrap();
+        }
+        if self.failed {
+            eprintln!("capture: failed");
+            std::process::exit(2);
+        }
+    }
+}
+
 /// Write `len` bytes of ARGB8888 (B, G, R, A in memory) from `f` as a binary PPM.
 fn write_ppm(f: &mut std::fs::File, w: u32, h: u32, stride: u32, path: &str) {
     use std::io::{Read, Seek};
@@ -109,26 +122,14 @@ fn output(region: Option<(i32, i32, i32, i32)>, path: &str) {
         Some((x, y, w, h)) => sc.capture_output_region(0, &out, x, y, w, h, &qh, ()),
         None => sc.capture_output(0, &out, &qh, ()),
     };
-    while !app.constraints_done && !app.failed {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
-    if app.failed {
-        eprintln!("capture: failed");
-        std::process::exit(2);
-    }
+    app.wait(&mut queue, |a| a.constraints_done);
     let (format, w, h, stride) = app.buffer.expect("a buffer event");
     let mut f = shm_file((stride * h) as usize);
     let pool = shm.create_pool(f.as_fd(), (stride * h) as i32, &qh, ());
     let buf =
         pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::try_from(format).unwrap(), &qh, ());
     frame.copy(&buf);
-    while !app.ready && !app.failed {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
-    if app.failed {
-        eprintln!("capture: failed");
-        std::process::exit(2);
-    }
+    app.wait(&mut queue, |a| a.ready);
     write_ppm(&mut f, w, h, stride, path);
     println!("{w}x{h}");
 }
@@ -170,13 +171,7 @@ fn ext(title: Option<&str>, path: &str) {
     frame.attach_buffer(&buf);
     frame.damage_buffer(0, 0, w as i32, h as i32);
     frame.capture();
-    while !app.ready && !app.failed {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
-    if app.failed {
-        eprintln!("capture: failed");
-        std::process::exit(2);
-    }
+    app.wait(&mut queue, |a| a.ready);
     write_ppm(&mut f, w, h, stride, path);
     println!("{w}x{h}");
 }
@@ -221,13 +216,7 @@ fn main() {
         }
     };
     let frame = new_frame(&mut app);
-    while !app.constraints_done && !app.failed {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
-    if app.failed {
-        eprintln!("capture: failed");
-        std::process::exit(2);
-    }
+    app.wait(&mut queue, |a| a.constraints_done);
     let (format, w, h, stride) = app.buffer.expect("a buffer event");
     let len = (stride * h) as usize;
     let mut f = shm_file(len);
@@ -235,24 +224,14 @@ fn main() {
     let buf =
         pool.create_buffer(0, w as i32, h as i32, stride as i32, wl_shm::Format::try_from(format).unwrap(), &qh, ());
     frame.copy(&buf, 1);
-    while !app.ready && !app.failed {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
-    if app.failed {
-        eprintln!("capture: failed");
-        std::process::exit(2);
-    }
+    app.wait(&mut queue, |a| a.ready);
     if again {
         // Without ignore_damage: answered only once the window has new content.
         let t = std::time::Instant::now();
         let frame2 = new_frame(&mut app);
-        while !app.constraints_done && !app.failed {
-            queue.blocking_dispatch(&mut app).unwrap();
-        }
+        app.wait(&mut queue, |a| a.constraints_done);
         frame2.copy(&buf, 0);
-        while !app.ready && !app.failed {
-            queue.blocking_dispatch(&mut app).unwrap();
-        }
+        app.wait(&mut queue, |a| a.ready);
         println!("again after {} ms", t.elapsed().as_millis());
     }
     write_ppm(&mut f, w, h, stride, &a[3]);

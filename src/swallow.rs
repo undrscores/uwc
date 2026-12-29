@@ -5,7 +5,10 @@
 //!
 //! The terminal is minimized meanwhile, so `restore-window` brings it back early.
 
-use crate::state::{Client, Shell, Uwc};
+use crate::{
+    client::{Client, Shell},
+    state::Uwc,
+};
 
 /// The processes above `pid`, nearest first.
 fn ancestors(pid: i32) -> Vec<i32> {

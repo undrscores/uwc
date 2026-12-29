@@ -5,7 +5,7 @@
 use smithay::{
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     wayland::{
-        idle_inhibit::IdleInhibitHandler,
+        idle_inhibit::{IdleInhibitHandler, IdleInhibitManagerState},
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
     },
 };
@@ -20,8 +20,6 @@ pub struct Idle {
     inhibitors: Vec<WlSurface>,
     /// The idle notifications are paused now.
     pub inhibited: bool,
-    #[allow(dead_code)] // held so the global stays alive
-    global: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
 }
 
 impl Idle {
@@ -29,12 +27,8 @@ impl Idle {
         dh: &smithay::reexports::wayland_server::DisplayHandle,
         handle: calloop::LoopHandle<'static, Uwc>,
     ) -> Idle {
-        Idle {
-            notifier: IdleNotifierState::new(dh, handle),
-            inhibitors: Vec::new(),
-            inhibited: false,
-            global: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Uwc>(dh),
-        }
+        IdleInhibitManagerState::new::<Uwc>(dh);
+        Idle { notifier: IdleNotifierState::new(dh, handle), inhibitors: Vec::new(), inhibited: false }
     }
 }
 

@@ -28,7 +28,8 @@ use smithay::{
 use crate::{
     backend::Backend,
     ghosts::Ghost,
-    state::{Pass, Plane, Uwc},
+    stack::{Pass, Plane},
+    state::Uwc,
 };
 
 /// Everything that takes pictures of the screen or of a window.

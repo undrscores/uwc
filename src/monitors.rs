@@ -11,7 +11,70 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size, Transform},
 };
 
-use crate::{canvas::TAGCOUNT, state::Monitor, state::Uwc};
+use crate::{
+    canvas::{lowest_tag, Viewport, TAGCOUNT},
+    state::Uwc,
+};
+
+pub struct Monitor {
+    pub output: Output,
+    /// Logical size in px (this monitor's screen).
+    pub size: Size<i32, Logical>,
+    /// Where the monitor sits in the global input space (monitors.rs).
+    pub origin: Point<f64, Logical>,
+    /// This monitor's view of each tag: one canvas, one camera per monitor.
+    pub vp: [Viewport; TAGCOUNT],
+    /// The view before the overview was opened.
+    pub overview: Option<Viewport>,
+    /// Saved views per tag: `bookmarks[tag][n]`.
+    pub bookmarks: [[Option<Viewport>; 9]; TAGCOUNT],
+    /// The eased move in progress: the tag it belongs to, and the view `vp[tag]` is heading for.
+    pub target: Option<(usize, Viewport)>,
+    /// The views before this one (history.rs).
+    pub history: crate::history::History,
+    /// Sharp zoom: the zoom this monitor's windows are told, once it has settled.
+    pub settled_zoom: f64,
+    /// Whether it has a variable refresh rate now, and what the output was last told to do (vrr.rs).
+    pub vrr: bool,
+    pub vrr_wanted: bool,
+    /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
+    pub powered: bool,
+    /// The zoom seen last turn, and a counter so only the last zoom change of a burst settles.
+    pub seen_zoom: f64,
+}
+
+impl Monitor {
+    /// The view of the tag in use; tags are shared, each monitor has its own camera.
+    pub fn viewport(&self, tagset: u32) -> Viewport {
+        self.vp[lowest_tag(tagset)]
+    }
+
+    /// Jump to where an eased move is heading.
+    pub fn settle(&mut self) {
+        if let Some((t, v)) = self.target.take() {
+            self.vp[t] = v;
+        }
+    }
+
+    /// For direct, instant changes: a pending eased move is finished first, so they build on the
+    /// view IPC reported and nothing is left to pull it back.
+    pub fn viewport_mut(&mut self, tagset: u32) -> &mut Viewport {
+        self.settle();
+        &mut self.vp[lowest_tag(tagset)]
+    }
+
+    /// Where the view of `tag` is going: the end of an eased move, else the view itself.
+    pub fn view_of(&self, tag: usize) -> Viewport {
+        match self.target {
+            Some((t, v)) if t == tag => v,
+            _ => self.vp[tag],
+        }
+    }
+
+    pub fn target_viewport(&self, tagset: u32) -> Viewport {
+        self.view_of(lowest_tag(tagset))
+    }
+}
 
 /// Outputs that show nothing.
 #[derive(Default)]
@@ -268,7 +331,7 @@ impl Uwc {
     pub fn remove_monitor(&mut self, name: &str) {
         let Some(i) = self.monitors.iter().position(|m| m.output.name() == name) else { return };
         let mut gone = self.monitors.remove(i);
-        gone.settle(self.tagset);
+        gone.settle();
         gone.overview = None;
         self.close_layers(&gone.output);
         self.gamma_forget(name);

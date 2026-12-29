@@ -41,7 +41,7 @@ impl InputMethodHandler for Uwc {
     ) -> Rectangle<i32, Logical> {
         match self.clients.iter().find(|c| c.surface().as_ref() == Some(parent)).map(|c| (self.mon_of(c), c)) {
             Some((m, c)) => {
-                let pl = self.place_on(m, c, &crate::state::Fx::REST);
+                let pl = self.place_on(m, c, &crate::client::Fx::REST);
                 let size = c.size();
                 let o = self.origin_of(m);
                 Rectangle::new(
@@ -69,7 +69,7 @@ impl Uwc {
             Some(i) => {
                 let c = &self.clients[i];
                 let m = self.mon_of(c);
-                let pl = self.place_on(m, c, &crate::state::Fx::REST);
+                let pl = self.place_on(m, c, &crate::client::Fx::REST);
                 let geo = c.geo_loc().to_f64();
                 // (A text cursor of no width is one all the same: GTK has those.)
                 if cursor.size.h <= 0.0 {

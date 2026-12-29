@@ -7,7 +7,8 @@ use smithay::{
 
 use crate::{
     canvas::Viewport,
-    state::{Place, Plane, Uwc},
+    stack::{Place, Plane},
+    state::Uwc,
 };
 
 #[derive(Default)]
@@ -115,7 +116,7 @@ impl Uwc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Pass;
+    use crate::stack::Pass;
 
     /// A ghost with a 1x1 frame at canvas position (0, 0), its own scale 1.
     fn ghost(scale_fx: f64) -> Ghost {
