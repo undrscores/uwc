@@ -1,0 +1,8 @@
+# After uwc-session.service: ends what runs in the session. By itself that stays, as xdg-desktop-portal both needs
+# `graphical-session.target` and keeps it.
+[Unit]
+Description=End of the uwc session
+DefaultDependencies=no
+StopWhenUnneeded=yes
+Conflicts=graphical-session.target graphical-session-pre.target
+After=graphical-session.target graphical-session-pre.target

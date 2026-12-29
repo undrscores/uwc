@@ -446,6 +446,7 @@ impl Uwc {
             config_error: self.config_file.error.clone(),
             config_rev: self.config_file.rev,
             shader_errors: self.shaders.errors.clone(),
+            version: crate::version(),
             backend: self.backend.name(),
             x11_display: self.x11.display.clone(),
             keyboard_focus: self.keyboard_focus(),
@@ -504,6 +505,9 @@ impl Uwc {
             }
             return;
         }
+        if request == Ok(P::Request::Wait) {
+            return;
+        }
         // Whoever asked waits for an answer, also when a bug gets in the way (`serve` in main.rs deals with that).
         let answer = AssertUnwindSafe(|| request.and_then(|r| self.ipc_exec(id, r)));
         let answer = catch_unwind(answer).unwrap_or_else(|bug| {
@@ -557,7 +561,7 @@ impl Uwc {
             }
             R::Set(line) => self.ipc_set(&line)?,
             R::Rule(line) => self.ipc_rule(&line)?,
-            R::PickWindow => unreachable!("answered in ipc_line"),
+            R::PickWindow | R::Wait => unreachable!("ipc_line does it"),
             R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),
             R::Shortcuts => {
                 return Self::event(P::Event::Shortcuts { shortcuts: self.shortcut_list() });

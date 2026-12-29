@@ -1,8 +1,8 @@
 # Installing uwc
 
 uwc is a Wayland compositor: you start it from a display manager or a TTY. Run inside another Wayland or X11
-session it opens as a window, which is for trying it out. For now uwc is only available by
-[building from source](#build-from-source); there are no distro packages yet.
+session it opens as a window, which is for trying it out. There is a package for [NixOS](#nixos); everywhere else,
+for now, [build it from source](#build-from-source).
 
 Afterwards: [first start](#first-start), [config and startup](#config-and-startup),
 [screen sharing](#screen-sharing), [troubleshooting](#troubleshooting).
@@ -10,6 +10,56 @@ Afterwards: [first start](#first-start), [config and startup](#config-and-startu
 > **Status.** The real-hardware backend (`--backend udev`, what a session uses) has been run on NVIDIA hardware by its
 > author, but on little else. Expect rough edges on other setups, and keep another way to log in (a second TTY, or your
 > current session) until you have seen it work. "Troubleshooting" says what to send when it fails.
+
+## NixOS
+
+This repository has a package and a module. `programs.uwc.enable` installs uwc and puts it in the list of your login
+screen, with what a session needs: graphics, sound, Xwayland, screen sharing, a PAM service for swaylock, and the
+programs that the default key binds start (`programs.uwc.extraPackages`: foot, grim, playerctl, brightnessctl).
+
+With flakes:
+
+```nix
+# flake.nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+  inputs.uwc.url = "github:undrscores/uwc";
+  inputs.uwc.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, uwc, ... }: {
+    nixosConfigurations.HOSTNAME = nixpkgs.lib.nixosSystem {
+      modules = [ ./configuration.nix uwc.nixosModules.default { programs.uwc.enable = true; } ];
+    };
+  };
+}
+```
+
+Without them, in `configuration.nix`:
+
+```nix
+{ config, pkgs, ... }:
+let
+  uwc = builtins.fetchGit { url = "https://github.com/undrscores/uwc"; ref = "main"; };
+in
+{
+  imports = [ ./hardware-configuration.nix (import "${uwc}/nix/module.nix" uwc) ];
+  programs.uwc.enable = true;
+}
+```
+
+Then `sudo nixos-rebuild switch`, which builds uwc (a few minutes), and log in again. To update:
+
+```sh
+nix flake update uwc && sudo nixos-rebuild switch --flake .    # with flakes, where your flake.nix is
+sudo nixos-rebuild switch --option tarball-ttl 0               # without (else Nix may use what it fetched an hour ago)
+```
+
+The uwc that runs is the old one until you log out and in: `uwc --version` is the installed one,
+`uwc msg state | grep -o '"version":"[^"]*"'` the one that runs.
+
+NVIDIA needs `hardware.nvidia.modesetting.enable = true;`; see [docs/NVIDIA.md](docs/NVIDIA.md). `nix run
+github:undrscores/uwc` tries uwc as a window in the session you are in; on another distro than NixOS that needs
+[nixGL](https://github.com/nix-community/nixGL), as Nix programs do not find the video driver there.
 
 ## Build from source
 
@@ -109,8 +159,9 @@ it exits non-zero if something would stop a session from starting.
 Browsers, OBS and video-call apps share the screen through xdg-desktop-portal. Install `xdg-desktop-portal`,
 `xdg-desktop-portal-wlr` and `xdg-desktop-portal-gtk`; `uwc-portals.conf` (installed with uwc, to
 `share/xdg-desktop-portal/`) selects the wlr backend for ScreenCast and Screenshot. The session script imports
-`WAYLAND_DISPLAY` and `XDG_CURRENT_DESKTOP=uwc` into D-Bus and systemd so the portals see the session. `grim` works
-with no portal. Sharing goes through shared memory: fine for a window or one monitor, heavier at high resolutions.
+`WAYLAND_DISPLAY` and `XDG_CURRENT_DESKTOP=uwc` into D-Bus and systemd so the portals see the session, and starts
+`uwc-session.service`, without which newer portals do not start (services you enabled for `graphical-session.target`
+start with it too: leave those out of your startup script). `grim` works with no portal. Sharing goes through shared memory: fine for a window or one monitor, heavier at high resolutions.
 `capture-dmabuf true` lets the pictures stay on the GPU instead; that is not the default because nobody has tried it on
 a real one. (With xdg-desktop-portal-wlr before 0.8 it is offered anyway, as that shares nothing without.)
 
@@ -132,5 +183,5 @@ nothing else. Start the program, let it ask for its shortcuts, and look with `uw
 - **A monitor on another video card stays black or is slow:** `render-device` in the config chooses the card that
   draws: take the one your main monitor is on. For drivers that go wrong sharing a picture, `UWC_GPU_COPY=memory` in
   uwc's environment sends it through main memory.
-- **Reporting a failure:** attach what `uwc doctor` says, `~/.local/state/uwc.log` and `uwc.log.old`, your GPU and
+- **Reporting a failure:** attach what `uwc --version` and `uwc doctor` say, `~/.local/state/uwc.log` and `uwc.log.old`, your GPU and
   driver, and whether it was started from a TTY or a display manager.

@@ -18,6 +18,7 @@ const MAIN: &[(&str, &str)] = &[
     ("--backend", "udev or winit"),
     ("--headless", "no display: virtual outputs"),
     ("--help", "how to use it"),
+    ("--version", "which one it is"),
 ];
 
 /// The commands of `uwc msg`, with what they do. (One line of the help may be about several.)

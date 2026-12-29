@@ -15,6 +15,8 @@ fn state_shape_and_defaults() {
     assert_eq!(m["tags"][0]["active"], true);
     assert!(s["windows"].as_array().unwrap().is_empty());
     assert_eq!(s["backend"], "headless");
+    let version = Command::new(env!("CARGO_BIN_EXE_uwc")).arg("--version").output().unwrap().stdout;
+    assert_eq!(format!("uwc {}\n", s["version"].as_str().unwrap()), String::from_utf8(version).unwrap());
     assert_eq!(s["hints"], false);
     assert!(uwc.cmd("bogus").get("error").is_some());
     assert!(uwc.cmd("pan x y").get("error").is_some());
@@ -217,6 +219,16 @@ fn uwc_msg_talks_to_the_compositor() {
     assert_eq!(next["monitors"][0]["viewport"]["x"], 7);
     let _ = sub.kill();
     let _ = sub.wait();
+
+    // wait says nothing and is there until uwc is not.
+    let mut wait = Command::new(env!("CARGO_BIN_EXE_uwc"));
+    let mut wait = wait.args(["msg", "wait"]).env("UWC_SOCKET", &sock).stdout(Stdio::piped()).spawn().unwrap();
+    uwc.ok("pan 7 0");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(wait.try_wait().unwrap().is_none(), "uwc is still there");
+    uwc.quit();
+    let out = wait.wait_with_output().unwrap();
+    assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
 }
 
 #[test]

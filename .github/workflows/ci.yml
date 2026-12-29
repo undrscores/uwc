@@ -49,6 +49,20 @@ jobs:
       - name: Real programs (Xvfb, software GL)
         run: python3 tests/real.py
 
+  # The Nix package, and NixOS with `programs.uwc.enable` in a virtual machine: log in, start programs.
+  nix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let us use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v31
+      - run: nix build .#default .#checks.x86_64-linux.session -L
+
   # uwc as a real session in a virtual machine: monitors, input devices, video cards, virtual terminals.
   vm:
     runs-on: ubuntu-24.04

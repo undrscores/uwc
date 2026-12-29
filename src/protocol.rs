@@ -33,6 +33,8 @@ pub enum TouchCmd {
 pub enum Request {
     State,
     Subscribe,
+    /// Until uwc is gone, however that went: there is no answer, the connection ends.
+    Wait,
     Get(Option<String>),
     /// One line of the options block, e.g. `focus-color "#ff8800"`.
     Set(String),
@@ -136,6 +138,7 @@ pub enum Request {
 pub const COMMANDS: &[(&str, &str)] = &[
     ("state", "one snapshot of monitors, tags, windows, layers, focus"),
     ("subscribe", "a snapshot now and one after every change"),
+    ("wait", "nothing, until uwc has ended: for what a script does after it"),
     ("get [OPTION]", "current option values"),
     ("set OPTION VALUE", "change an option until the next reload, e.g. set focus-color \"#ff8800\""),
     ("rule { ... } | rule clear", "add a window rule until the next reload / remove those"),
@@ -260,6 +263,7 @@ impl Request {
         Ok(match cmd {
             "state" => none(Request::State)?,
             "subscribe" => none(Request::Subscribe)?,
+            "wait" => none(Request::Wait)?,
             "get" => Request::Get(args.first().map(ToString::to_string)),
             "set" => {
                 if args.len() < 2 {
@@ -691,6 +695,8 @@ pub enum Event {
         config_rev: u32,
         /// User shader files that did not compile (or load), by the path in the config.
         shader_errors: std::collections::BTreeMap<String, String>,
+        /// Of the uwc that runs: after an update that is not the installed one until the next login.
+        version: String,
         backend: &'static str,
         /// `DISPLAY` of uwc's Xwayland, null without one.
         x11_display: Option<String>,
