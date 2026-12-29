@@ -4064,6 +4064,65 @@ fn dragging_over_click_through_shell_layers_pans_the_canvas() {
     assert!(vx(&uwc.state()) < x0 - 50.0, "the view panned: {x0} -> {}", vx(&uwc.state()));
 }
 
+#[test]
+fn tiles_and_floats_come_back_in_place_whatever_order_the_apps_start_in() {
+    let state = std::env::temp_dir().join(format!("uwc-test-{}-tile-order-state", std::process::id()));
+    let quit = |mut uwc: Uwc| {
+        uwc.ok("quit");
+        let start = Instant::now();
+        while uwc.child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    {
+        let mut uwc = Uwc::start_with_state("tile-order1", Some(tiling_pointer_config()), &state);
+        let mut apps = Apps(vec![]);
+        for t in ["A", "B", "C", "D"] {
+            apps.open(&mut uwc, t);
+        }
+        // D floats, A (the master) and C swap: the layout is C, B, A.
+        let d = win(&uwc.state(), "D")["id"].as_u64().unwrap();
+        uwc.ok(&format!("float {d}"));
+        uwc.ok(&format!("move {d} 1200 50"));
+        uwc.ok("tile master-stack");
+        apps.wait_rect(&mut uwc, "C", (505, 305, 485, 285));
+        settle(&mut uwc);
+        pointer_drag(&mut apps.0[0].0, 0x110, (250, 300), (750, 450));
+        apps.wait_rect(&mut uwc, "C", (10, 10, 485, 580));
+        apps.wait_rect(&mut uwc, "A", (505, 305, 485, 285));
+        quit(uwc);
+    }
+    {
+        // They come back in another order, with a stranger in between; C, the master, does not come back.
+        let mut uwc = Uwc::start_with_state("tile-order2", Some(tiling_pointer_config()), &state);
+        let mut apps = Apps(vec![]);
+        for t in ["A", "D", "B"] {
+            apps.open(&mut uwc, t);
+        }
+        // Until C is back the others fill the layout, in their order.
+        apps.wait_rect(&mut uwc, "B", (10, 10, 485, 580));
+        let s = apps.wait_rect(&mut uwc, "A", (505, 10, 485, 580));
+        assert_eq!((win(&s, "D")["floating"].clone(), rect4(&s, "D").0), (true.into(), 1200), "D still floats, there");
+        quit(uwc);
+    }
+    // Even another restart later C is the master again, and B is before A.
+    let mut uwc = Uwc::start_with_state("tile-order3", Some(tiling_pointer_config()), &state);
+    let mut apps = Apps(vec![]);
+    for t in ["A", "C", "B", "D"] {
+        apps.open(&mut uwc, t);
+    }
+    apps.wait_rect(&mut uwc, "C", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "B", (505, 10, 485, 285));
+    apps.wait_rect(&mut uwc, "A", (505, 305, 485, 285));
+    // Windows nobody remembers go last.
+    apps.open(&mut uwc, "E");
+    apps.wait_rect(&mut uwc, "E", (505, 404, 485, 186));
+    drop(apps);
+    drop(uwc);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
 // ---- monitor arrangement -------------------------------------------------------------------
 
 /// A client that arranges outputs (what wdisplays, wlr-randr and kanshi are), and that also listens to what
