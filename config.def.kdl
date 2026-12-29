@@ -156,6 +156,8 @@ options {
     // Programs started afterwards inherit them through XCURSOR_THEME / XCURSOR_SIZE.
     cursor-theme ""
     cursor-size 24
+    cursor-hide-typing false    // hide the pointer while you type into a window, until it is used again
+    cursor-hide-ms 0            // and after this long without use; 0 = never. A finger on the screen always hides it.
 
     // Real session (udev backend) only. These are on by default; turn one off when a driver gets it
     // wrong (NVIDIA has had trouble with each at some point). hardware-cursor and explicit-sync apply

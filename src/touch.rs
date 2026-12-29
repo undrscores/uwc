@@ -117,6 +117,7 @@ impl Uwc {
 
     pub fn touch_down(&mut self, slot: i32, pos: Point<f64, Logical>, time: u32) {
         self.user_active();
+        self.cursor_hide();
         self.cur = self.mon_at(pos);
         self.touch.last = pos;
         let local = pos - self.origin_of(self.cur);

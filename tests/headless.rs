@@ -5362,6 +5362,44 @@ fn marked_binds_work_on_a_locked_screen() {
 }
 
 #[test]
+fn the_pointer_gets_out_of_the_way() {
+    let config = "options { cursor-hide-typing true; }\nbinds { Mod+W { view-tag 1; } }";
+    let mut uwc = Uwc::start("cursor-hide", Some(config));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let mut p = Pointer::new(&uwc);
+    let hidden = |uwc: &mut Uwc| uwc.state()["cursor"]["hidden"] == true;
+    p.by(&mut uwc, 5.0, 0.0);
+    assert!(!hidden(&mut uwc));
+    // uwc's own keys and modifiers are not typing.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_W);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert!(!hidden(&mut uwc));
+    uwc.tap(K_A);
+    assert!(hidden(&mut uwc));
+    assert_eq!(uwc.state()["cursor"].get("shape"), None);
+    p.by(&mut uwc, 5.0, 0.0);
+    assert!(!hidden(&mut uwc), "using the pointer brings it back");
+    uwc.ok("touch down 0 100 100");
+    uwc.ok("touch up 0");
+    assert!(hidden(&mut uwc), "a finger is a pointer of its own");
+
+    // After a while without use, but not while something is being dragged.
+    uwc.ok("set cursor-hide-ms 200");
+    p.by(&mut uwc, 5.0, 0.0);
+    assert!(!hidden(&mut uwc));
+    uwc.wait("the pointer to go", |s| s["cursor"]["hidden"] == true);
+    p.by(&mut uwc, 5.0, 0.0);
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Pressed);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!hidden(&mut uwc));
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Released);
+    uwc.wait("the pointer to go", |s| s["cursor"]["hidden"] == true);
+}
+
+#[test]
 fn a_key_mode_takes_plain_keys_until_it_is_left() {
     let config =
         "options { open-ms 0\n move-ms 0 }\nbinds { Mod+R { enter-mode \"resize\"; }\n Mod+W { view-tag 2; } }";

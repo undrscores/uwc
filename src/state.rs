@@ -569,6 +569,7 @@ pub struct Uwc {
     pub cursor_status: CursorImageStatus,
     /// The xcursor theme, loaded lazily per image.
     pub cursor_theme: crate::cursor::CursorTheme,
+    pub cursor_presence: crate::cursor::Presence,
     pub drag: Option<Drag>,
     /// The touchpad gesture in progress, when it is ours.
     pub gesture: Option<Gesture>,
@@ -759,6 +760,7 @@ impl Uwc {
             backend: Backend::None,
             cursor_status: CursorImageStatus::default_named(),
             cursor_theme: crate::cursor::CursorTheme::new(&config.cursor_theme, config.cursor_size),
+            cursor_presence: Default::default(),
             seat_state,
             seat,
             display_handle: dh.clone(),
