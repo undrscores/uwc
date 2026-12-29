@@ -239,7 +239,18 @@ options {
 //   shadow-*, focus-shadow-*, backdrop-color, opacity, inactive-opacity, inactive-dim, blur-radius, border-spin-ms,
 //   urgent-*): it applies to these windows live, and follows their state (e.g. match focused=false).
 // IPC: `rule { ... }` adds one until the next reload, `rule clear` removes those.
+// - Bars, menus and notifications have rules too, with `match namespace="waybar"` (a glob; `uwc msg state` has the
+//   names, in "layers") or `match layer="top"` (background, bottom, top, overlay). They get nothing from the options
+//   above by themselves; a rule can set opacity, corner-radius, border-width / -color / -gradient, shadow-*,
+//   backdrop-color, blur-* and hide-from-capture (they are left out of captures then).
 //
+// rule {
+//     match namespace="waybar"
+//     blur-radius 20
+//     corner-radius 12
+//     shadow-size 24
+// }
+// rule { match namespace="notifications"; hide-from-capture true }
 // rule {
 //     match app-id="mpv"
 //     open { pinned; size 640 360; position 20 20; focus false }

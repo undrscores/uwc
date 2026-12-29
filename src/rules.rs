@@ -188,7 +188,31 @@ pub struct Matcher {
     fullscreen: Option<bool>,
     maximized: Option<bool>,
     urgent: Option<bool>,
+    /// These two are about bars, menus and other layer surfaces.
+    namespace: Option<String>,
+    layer: Option<String>,
 }
+
+/// The options a rule can set for a layer surface.
+const LAYER_OPTIONS: [&str; 17] = [
+    "opacity",
+    "corner-radius",
+    "border-width",
+    "border-color",
+    "border-gradient",
+    "shadow-size",
+    "shadow-offset-x",
+    "shadow-offset-y",
+    "shadow-color",
+    "shadow-spread",
+    "backdrop-color",
+    "blur-radius",
+    "requested-blur-radius",
+    "blur-brightness",
+    "blur-saturation",
+    "blur-noise",
+    "hide-from-capture",
+];
 
 impl Matcher {
     fn parse(n: &Node) -> Result<Matcher> {
@@ -214,12 +238,33 @@ impl Matcher {
                 "fullscreen" => m.fullscreen = Some(b()?),
                 "maximized" => m.maximized = Some(b()?),
                 "urgent" => m.urgent = Some(b()?),
+                "namespace" => m.namespace = Some(s()?),
+                "layer" => {
+                    let l = s()?;
+                    if !["background", "bottom", "top", "overlay"].contains(&l.as_str()) {
+                        bail!("layer must be background, bottom, top or overlay");
+                    }
+                    m.layer = Some(l);
+                }
                 other => {
-                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, maximized, urgent)")
+                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, maximized, urgent; namespace, layer)")
                 }
             }
         }
+        if m.for_layers()
+            && m != (Matcher { namespace: m.namespace.clone(), layer: m.layer.clone(), ..Default::default() })
+        {
+            bail!("namespace and layer are for bars and menus, the rest is for windows: not both");
+        }
         Ok(m)
+    }
+
+    fn for_layers(&self) -> bool {
+        self.namespace.is_some() || self.layer.is_some()
+    }
+
+    fn fits_layer(&self, namespace: &str, layer: &str) -> bool {
+        self.namespace.as_ref().is_none_or(|p| glob(p, namespace)) && self.layer.as_ref().is_none_or(|l| l == layer)
     }
 
     fn fits(&self, f: &Facts) -> bool {
@@ -364,11 +409,44 @@ impl Rule {
                 }
             }
         }
+        let all: Vec<&Matcher> = r.matches.iter().chain(&r.excludes).collect();
+        if r.for_layers() {
+            if !all.iter().all(|m| m.for_layers()) {
+                bail!("a rule is for windows or for bars and menus (namespace, layer), not both");
+            }
+            if r.open.is_some() {
+                bail!("open {{ }} is for windows");
+            }
+            if let Some(n) = r.deco.iter().find(|n| !LAYER_OPTIONS.contains(&n.name.as_str())) {
+                bail!(
+                    "`{}` (line {}) is for windows; bars and menus have: {}",
+                    n.name,
+                    n.line,
+                    LAYER_OPTIONS.join(", ")
+                );
+            }
+        } else if all.iter().any(|m| m.for_layers()) {
+            bail!("a rule for bars and menus says which with `match namespace=\"...\"` or `match layer=\"...\"`");
+        }
         Ok(r)
+    }
+
+    fn for_layers(&self) -> bool {
+        self.matches.iter().any(Matcher::for_layers)
+    }
+
+    /// Whether it is about this layer surface.
+    fn fits_layer(&self, namespace: &str, layer: &str) -> bool {
+        self.for_layers()
+            && self.matches.iter().any(|m| m.fits_layer(namespace, layer))
+            && !self.excludes.iter().any(|m| m.fits_layer(namespace, layer))
     }
 
     /// No `match` line matches every window.
     pub fn fits(&self, f: &Facts) -> bool {
+        if self.for_layers() {
+            return false;
+        }
         (self.matches.is_empty() || self.matches.iter().any(|m| m.fits(f))) && !self.excludes.iter().any(|m| m.fits(f))
     }
 }
@@ -389,6 +467,40 @@ pub fn resolve_deco(base: &Deco, rules: &[&Rule], f: &Facts, vars: &HashMap<Stri
             let _ = d.set(n, vars);
         }
     }
+    d
+}
+
+/// The decoration of a layer surface: nothing of its own, but the style of the shadow, border and blur is that of the
+/// windows, for the rules that want them.
+pub fn resolve_layer(
+    base: &Deco,
+    rules: &[&Rule],
+    namespace: &str,
+    layer: &str,
+    vars: &HashMap<String, String>,
+) -> Deco {
+    let mut d = Deco {
+        border_width: 0,
+        corner_radius: 0.0,
+        shadow_size: 0.0,
+        backdrop_color: [0.0; 4],
+        opacity: 1.0,
+        blur_radius: 0.0,
+        // What it asks for itself reaches as far as that of the windows does.
+        requested_blur_radius: if base.blur_radius > 0.0 { base.blur_radius } else { base.requested_blur_radius },
+        hide_from_capture: false,
+        border_spin_ms: 0.0,
+        border_shader: String::new(),
+        ..base.clone()
+    };
+    for r in rules.iter().filter(|r| r.fits_layer(namespace, layer)) {
+        for n in &r.deco {
+            let _ = d.set(n, vars);
+        }
+    }
+    // It has no focus to look different for.
+    d.inactive_opacity = d.opacity;
+    d.inactive_dim = 0.0;
     d
 }
 
@@ -424,6 +536,41 @@ mod tests {
     fn rule(src: &str) -> Result<Rule> {
         let n = kdl::parse(src).unwrap();
         Rule::parse(&n[0], &HashMap::new())
+    }
+
+    #[test]
+    fn rules_for_bars_and_menus() {
+        let vars = HashMap::new();
+        let rule = |src: &str| Rule::parse(&kdl::parse(src).unwrap()[0], &vars);
+        let bars = "rule {
+            match namespace=\"way*\"
+            match layer=\"overlay\"
+            exclude namespace=\"waylock\"
+            corner-radius 9
+        }";
+        let bars = rule(bars).unwrap();
+        let windows = rule("rule { corner-radius 3; opacity 0.5; shadow-size 40 }").unwrap();
+        let rules = [&windows, &bars];
+        let base = Deco { border_width: 2, blur_radius: 20.0, ..Default::default() };
+        let layer = |ns, l| resolve_layer(&base, &rules, ns, l, &vars);
+        let bar = layer("waybar", "top");
+        assert_eq!((bar.corner_radius, bar.border_width, bar.shadow_size, bar.opacity), (9.0, 0, 0.0, 1.0));
+        assert_eq!((bar.blur_radius, bar.requested_blur_radius), (0.0, 20.0), "only where it asks for it");
+        assert_eq!(layer("rofi", "overlay").corner_radius, 9.0);
+        assert_eq!(layer("rofi", "top").corner_radius, 0.0);
+        assert_eq!(layer("waylock", "overlay").corner_radius, 0.0);
+        let f = facts("waybar", "");
+        assert_eq!(resolve_deco(&base, &rules, &f, &vars).corner_radius, 3.0, "windows have their own");
+        for bad in [
+            "rule { match namespace=\"a\"; match app-id=\"b\" }",
+            "rule { match namespace=\"a\" title=\"b\" }",
+            "rule { exclude namespace=\"a\"; opacity 0.5 }",
+            "rule { match layer=\"middle\" }",
+            "rule { match namespace=\"a\"; focus-color \"#ffffff\" }",
+            "rule { match namespace=\"a\"; open { pinned } }",
+        ] {
+            assert!(rule(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

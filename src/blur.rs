@@ -438,6 +438,7 @@ impl Uwc {
             .map(|c| c.id)
             .collect();
         keys.extend(self.bg_effect.values().map(|b| b.key));
+        keys.extend(self.layer_blur_keys());
         keys.extend(self.ghosts.iter().filter_map(|g| Some(g.blur.as_ref()?.key)));
         keys
     }

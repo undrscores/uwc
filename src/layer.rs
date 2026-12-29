@@ -12,9 +12,11 @@ use smithay::{
     backend::renderer::{
         element::{
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            AsRenderElements, Kind,
+            utils::RescaleRenderElement,
+            AsRenderElements, Id, Kind,
         },
         gles::GlesRenderer,
+        utils::with_renderer_surface_state,
     },
     delegate_layer_shell,
     desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager, WindowSurfaceType},
@@ -34,12 +36,21 @@ use smithay::{
 };
 
 use crate::{
+    blur::{BlurElement, BlurParams},
     canvas::Area,
-    deco::Shaders,
+    deco::{RoundedElement, Shaders},
     focus::KeyTarget,
-    render::UwcElement,
+    render::{Framed, UwcElement},
+    rules::Deco,
     state::{Pass, Uwc},
 };
+
+/// What drawing a layer surface's decoration needs to remember (in its user data).
+struct Drawn {
+    ids: [Id; 4],
+    /// Of the textures for the blur behind it.
+    blur_key: u32,
+}
 
 /// What is under a screen point.
 pub enum Under {
@@ -263,6 +274,10 @@ impl Uwc {
         for &which in layers {
             for l in map.layers_on(which).rev() {
                 let Some(geo) = map.layer_geometry(l) else { continue };
+                let deco = self.deco_for_layer(l);
+                if self.capturing && deco.hide_from_capture {
+                    continue;
+                }
                 let loc = geo.loc.to_f64().to_physical(scale).to_i32_round();
                 for (popup, offset) in PopupManager::popups_for_surface(l.wl_surface()) {
                     let at = geo.loc + offset - popup.geometry().loc;
@@ -279,8 +294,30 @@ impl Uwc {
                         .map(UwcElement::Layer),
                     );
                     let at = at.to_f64().to_physical(scale);
-                    let deco = &self.config.deco;
-                    out.extend(self.surface_blur(shaders.as_ref(), popup.wl_surface(), at, scale, deco, 1.0));
+                    out.extend(self.surface_blur(shaders.as_ref(), popup.wl_surface(), at, scale, &deco, 1.0));
+                }
+                // (Before its first buffer there is nothing to decorate.)
+                let drawn = l.user_data().get::<Drawn>().filter(|_| with_buffer(l.wl_surface()));
+                if let (Some(s), Some(drawn), true) = (&shaders, drawn, decorated(&deco)) {
+                    let look = self.look_of(false, false, 1.0, 1.0, &deco);
+                    let content = geo.to_f64().to_physical(scale);
+                    let f = Framed::new(&deco, &look, &drawn.ids, content, scale);
+                    let els = AsRenderElements::<GlesRenderer>::render_elements::<
+                        WaylandSurfaceRenderElement<GlesRenderer>,
+                    >(l, renderer, loc, Scale::from(scale), look.alpha);
+                    out.extend(els.into_iter().map(|e| {
+                        let e = RescaleRenderElement::from_element(e, loc, 1.0);
+                        RoundedElement::wrap(e, Some(s), content, f.inner_radius, Scale::from(scale))
+                    }));
+                    let all = (deco.blur_radius > 0.0 && s.blur.is_some()).then(|| {
+                        let p = BlurParams::from_deco(&deco, deco.blur_radius * scale, f.inner_radius, 1.0);
+                        BlurElement::new(&self.blur, s, drawn.blur_key, content.to_i32_round(), p)
+                    });
+                    if all.is_none() {
+                        out.extend(self.surface_blur(Some(s), l.wl_surface(), content.loc, scale, &deco, 1.0));
+                    }
+                    out.extend(self.behind(s, &Default::default(), &f, all, false));
+                    continue;
                 }
                 out.extend(
                     AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
@@ -299,10 +336,29 @@ impl Uwc {
                 // region is surface-local; the layer geometry places the surface on the screen.
                 // No region (the initial state, or a null/empty region) means nothing is blurred.
                 let at = geo.loc.to_f64().to_physical(scale);
-                out.extend(self.surface_blur(shaders.as_ref(), l.wl_surface(), at, scale, &self.config.deco, 1.0));
+                out.extend(self.surface_blur(shaders.as_ref(), l.wl_surface(), at, scale, &deco, 1.0));
             }
         }
         out
+    }
+
+    /// How a layer surface is decorated: not, unless a rule says so.
+    fn deco_for_layer(&self, l: &LayerSurface) -> Deco {
+        let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.ipc_rules).collect();
+        crate::rules::resolve_layer(&self.config.deco, &rules, l.namespace(), layer_name(l.layer()), &self.config.vars)
+    }
+
+    /// The texture keys of the layer surfaces that a rule blurs (see `blur_keys`).
+    pub fn layer_blur_keys(&self) -> Vec<u32> {
+        let mut keys = Vec::new();
+        for m in &self.monitors {
+            for l in layer_map_for_output(&m.output).layers() {
+                if self.deco_for_layer(l).blur_radius > 0.0 {
+                    keys.extend(l.user_data().get::<Drawn>().map(|d| d.blur_key));
+                }
+            }
+        }
+        keys
     }
 
     /// Move the layer surfaces of the old output to a new one (output hotplug, a new mode).
@@ -393,6 +449,9 @@ impl WlrLayerShellHandler for Uwc {
             return;
         };
         let l = LayerSurface::new(surface, namespace);
+        let ids = std::array::from_fn(|_| Id::new());
+        l.user_data().insert_if_missing(|| Drawn { ids, blur_key: self.next_blur_key });
+        self.next_blur_key += 1;
         let res = layer_map_for_output(&o).map_layer(&l);
         if let Err(e) = res {
             tracing::warn!("layer surface: {e}");
@@ -421,6 +480,16 @@ impl WlrLayerShellHandler for Uwc {
 }
 
 delegate_layer_shell!(Uwc);
+
+fn with_buffer(s: &WlSurface) -> bool {
+    with_renderer_surface_state(s, |s| s.buffer().is_some()) == Some(true)
+}
+
+/// Whether there is anything to draw differently.
+fn decorated(d: &Deco) -> bool {
+    let around = d.border_width > 0 || d.shadow_size > 0.0 || d.backdrop_color[3] > 0.0 || d.blur_radius > 0.0;
+    around || d.corner_radius > 0.0 || d.opacity < 1.0
+}
 
 /// The numbers a layer surface asked for are the client's: margins, size and exclusive zone far beyond any
 /// screen are cut back before the layout maths (smithay's, which overflows on them) sees them.
