@@ -132,8 +132,11 @@ impl Uwc {
     /// Topmost thing under global point `p` (the monitors side by side), in drawing order: overlay
     /// layer, top layer, windows over a fullscreen one, fullscreen windows, the other windows, bottom and
     /// background layers — all on the monitor the point is on, in that monitor's coordinates. A fullscreen window
-    /// that nothing is over covers the top layer too.
+    /// that nothing is over covers the top layer too. Nothing, on a locked screen (see `lock_surface_on`).
     pub fn under(&self, p: Point<f64, Logical>) -> Option<Under> {
+        if self.is_locked() {
+            return None;
+        }
         let p_global = p;
         let m = self.mon_at(p);
         let o = self.output_of(m);

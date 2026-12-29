@@ -67,6 +67,7 @@ impl CompositorHandler for Uwc {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.blur.asked.remove(surface);
+        self.lock_surface_gone(surface);
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -403,6 +404,10 @@ impl XdgShellHandler for Uwc {
     // input to it and dismisses it when a press lands outside it (or its client), so the click that
     // closes a menu does not also focus or drag what is under it.
     fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+        // Its grab would take the keys typed into the lock screen.
+        if self.is_locked() {
+            return surface.send_popup_done();
+        }
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = smithay::desktop::find_popup_root_surface(&kind) else { return };
         let seat = self.seat.clone();
@@ -457,7 +462,7 @@ impl XdgShellHandler for Uwc {
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
         // A request with no button held (a late or stale one) would start a drag nothing can end.
-        if self.buttons.down.is_empty() {
+        if self.buttons.down.is_empty() || self.is_locked() {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
@@ -473,7 +478,7 @@ impl XdgShellHandler for Uwc {
         _serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
-        if self.buttons.down.is_empty() {
+        if self.buttons.down.is_empty() || self.is_locked() {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {

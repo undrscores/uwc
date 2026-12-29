@@ -5,8 +5,10 @@
 //! (canvas px for a canvas window, screen px for the rest).
 
 use smithay::{
+    desktop::PopupManager,
+    input::pointer::MotionEvent,
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
-    utils::{Logical, Point},
+    utils::{Logical, Point, SERIAL_COUNTER},
 };
 
 use crate::{layer::Under, state::Uwc};
@@ -44,6 +46,40 @@ enum At {
 }
 
 impl Uwc {
+    /// Let go of whatever is pressed, dragged or held: a window that is moved, a drag-and-drop (which drops
+    /// nothing), a menu (which closes), a finger, a pen. The pointer is on nothing after this.
+    pub fn let_go(&mut self) {
+        let time = self.start_time.elapsed().as_millis() as u32;
+        let serial = SERIAL_COUNTER.next_serial();
+        self.end_drag();
+        self.drag.from_client = false;
+        self.gesture = None;
+        self.coast.fling = None;
+        self.touch_cancel();
+        self.pen_leave(time);
+        self.buttons.held = None;
+        // The release of what is still down is for nobody.
+        self.buttons.consumed |= !self.buttons.down.is_empty();
+        let (ptr, kb) = (self.pointer(), self.keyboard());
+        let location = ptr.current_location();
+        ptr.motion(self, None, &MotionEvent { location, serial, time });
+        if let Some(menu) = kb.grab_start_data().and_then(|d| d.focus) {
+            use smithay::wayland::seat::WaylandFocus;
+            if let Some(root) = menu.wl_surface() {
+                // The last one first: a menu goes before the one it came out of.
+                let open: Vec<_> = PopupManager::popups_for_surface(&root).map(|(p, _)| p).collect();
+                for popup in open.iter().rev() {
+                    let _ = PopupManager::dismiss_popup(&root, popup);
+                }
+            }
+        }
+        ptr.unset_grab(self, serial, time);
+        kb.unset_grab(self);
+        ptr.motion(self, None, &MotionEvent { location, serial, time });
+        ptr.frame(self);
+        self.pointer_look.status = smithay::input::pointer::CursorImageStatus::default_named();
+    }
+
     /// What a press at `pos` (screen px) holds.
     pub fn hold(&self, pos: P) -> Option<Held> {
         let mon = self.mon_at(pos);
