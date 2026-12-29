@@ -19,8 +19,9 @@ cargo run -- -t                      # validate the config and exit
 cargo test                           # unit tests + end-to-end tests against a headless uwc
 python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb; what it needs is at its top
 python3 tests/real.py                # the same with real programs; one that is not installed is skipped
+python3 tests/speed.py               # no test: what a frame costs with 10, 50 and 200 windows
 python3 tests/vm.py                  # a real session in a virtual machine (DRM, libinput, seatd); see its top
-make check-all                       # all of it; CI does this without vm.py
+make check-all                       # all of it, as CI does
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
@@ -63,6 +64,7 @@ Input
 src/input.rs            pointer/drag handling and touchpad gestures (`gestures { }` in the config), backend-independent
 src/held.rs             what a pressed button, pen or finger holds, and where the pointer is for it
 src/keys.rs             key binds, their repeat while held, key modes
+src/shortcuts.rs        keys for programs in the background: hyprland-global-shortcuts-v1, `send-key`
 src/kblayout.rs         the keyboard layout in use, Caps Lock and Num Lock, the config's keyboard settings
 src/wheel.rs            scrolling that uwc keeps: wheel binds, zooming with Mod held
 src/drag.rs             what is being dragged, and the view that goes along at the edge of the screen (edge-pan-size)
@@ -112,6 +114,8 @@ Drawing
 ```
 src/render.rs             the canvas as a list of render elements (zoom = RescaleRenderElement)
 src/deco.rs               decoration shaders: rounded box/ring with gradients, shadow, rounded window content
+src/color.rs              what the numbers of a picture mean, and turning them into those of a monitor (unit-tested)
+src/color_management.rs   wp-color-management-v1: programs that say what theirs mean
 src/blur.rs               background blur: a pre-pass draws what is behind a window, dual Kawase filter, element under the window
 src/background_effect.rs  ext-background-effect: the parts that ask for blur
 src/picture.rs            `background-image`: a picture on the canvas
@@ -123,6 +127,7 @@ src/notice.rs             messages on the screen: config errors, the key mode
 src/text.rs               the pixel font uwc draws its own text with
 src/scale.rs              sharp zoom: preferred render scale per window (fractional scale)
 src/frames.rs             which windows are in view, and so get to draw and to keep the screen on
+src/timing.rs             how long uwc's own work takes (`uwc msg timing`)
 src/presentation.rs       frame pacing: presentation-time, fifo, commit-timing
 src/sync.rs               explicit sync and dmabuf readiness (commits wait for the GPU)
 ```
@@ -133,8 +138,12 @@ Monitors, bars and captures
 src/monitors.rs           where the monitors sit, adding and removing them, keeping the pointer on them (maths unit-tested)
 src/output_management.rs  zwlr-output-management-v1: heads and apply
 src/output_power.rs       zwlr-output-power-management-v1: turning monitors off and on
+src/hdr.rs                monitors in HDR mode: what they can, what they are told, and the picture in their numbers
+src/backend/signal.rs     telling a monitor so (connector properties)
 src/gamma.rs              zwlr-gamma-control-v1: the color ramps night lights set
 src/vrr.rs                when a monitor has a variable refresh rate
+src/mirror.rs             a monitor that shows what another one shows (projectors)
+src/tearing.rs            wp-tearing-control-v1: when the frames of a game do not wait for the monitor
 src/layer.rs              wlr-layer-shell: hit-testing, keyboard interactivity, work area, drawing
 src/workspace.rs          ext-workspace-v1 (hand-written: smithay has none)
 src/toplevels.rs          wlr-foreign-toplevel-management (the window list for taskbars and shells)
@@ -156,6 +165,7 @@ tests/headless/    end-to-end, a file per subject: spawn uwc --headless, connect
 tests/nested.py    drawing and real pointer input: uwc nested in Xvfb, pixels read back
 tests/real.py      the same with real programs
 tests/share.py     shares the screen through a portal and PipeWire, for the two others
+tests/speed.py     how long uwc's own work takes with many windows; compare two builds with --uwc
 tests/vm.py        uwc as a real session in QEMU: monitors, input devices, virtual terminals, the video card
 examples/          test clients (paint, xpaint, capture) and scripts to start from
 shaders/ themes/   shaders and colours for users

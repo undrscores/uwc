@@ -25,6 +25,7 @@ use crate::{
     hooks::Switch,
     keys::mods_of,
     layer::Under,
+    shortcuts::By,
     state::Uwc,
     tablet::{Act, Part},
 };
@@ -584,6 +585,8 @@ impl Uwc {
         self.buttons.down.retain(|b| *b != button);
         if state == ButtonState::Pressed {
             self.buttons.down.push(button);
+        } else {
+            self.shortcut_release(By::Button(button));
         }
         // A session lock takes the button: it goes to the lock surface, and nothing else happens.
         if self.is_locked() {
@@ -647,7 +650,12 @@ impl Uwc {
                 }
                 // Any other bind runs; the press is ours, so the client never sees it or its release.
                 Some(other) => {
-                    self.run_action(&other);
+                    match other {
+                        Action::GlobalShortcut { .. } | Action::SendKey { .. } => {
+                            self.shortcut_press(By::Button(button), &other);
+                        }
+                        _ => self.run_action(&other),
+                    }
                     self.buttons.consumed = true;
                     return;
                 }

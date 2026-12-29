@@ -17,6 +17,19 @@ pub mod hyprland {
     wayland_scanner::generate_client_code!("protocols/hyprland-toplevel-export-v1.xml");
 }
 
+pub mod shortcuts {
+    #![allow(dead_code, non_camel_case_types, unused_unsafe, unused_variables, non_upper_case_globals)]
+    #![allow(non_snake_case, unused_imports, missing_docs, clippy::all)]
+    use wayland_client;
+    use wayland_client::protocol::*;
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("protocols/hyprland-global-shortcuts-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("protocols/hyprland-global-shortcuts-v1.xml");
+}
+
 pub struct App {
     pub compositor: wl_compositor::WlCompositor,
     pub shm: wl_shm::WlShm,
@@ -39,6 +52,8 @@ pub struct App {
     pub tl_info: std::collections::HashMap<wayland_client::backend::ObjectId, TlInfo>,
     pub buffer_scale: Option<i32>,
     pub closed: Vec<String>,
+    /// What was said about colors (color.rs).
+    pub colors: Vec<String>,
     /// The size the compositor last asked a toplevel for.
     pub asked: Option<(i32, i32)>,
     /// What the last configure of a toplevel said.
@@ -91,6 +106,8 @@ pub struct App {
     pub pointer: Vec<String>,
     /// What wl_keyboard said: "enter", "down 30", "up 30", "mods 0x40", "leave".
     pub keys: Vec<String>,
+    /// What the global shortcuts heard: "+talk", "-talk".
+    pub shortcuts: Vec<String>,
     pub pen: Vec<String>,
     pub tools: Vec<tablet_tool::ZwpTabletToolV2>,
 }
@@ -163,6 +180,7 @@ impl Client {
             export_ready: false,
             tl_info: Default::default(),
             buffer_scale: None,
+            colors: Vec::new(),
             closed: vec![],
             asked: None,
             fullscreen: false,
@@ -191,6 +209,7 @@ impl Client {
             layers_closed: 0,
             pointer: Vec::new(),
             keys: Vec::new(),
+            shortcuts: Vec::new(),
             pen: Vec::new(),
             tools: Vec::new(),
         };
@@ -561,6 +580,27 @@ impl Client {
         let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
         seat.get_keyboard(&qh, ());
         self.sync();
+    }
+
+    /// Offer to do something when a key is pressed.
+    pub fn offer(
+        &mut self,
+        app_id: &str,
+        id: &str,
+        description: &str,
+        trigger: &str,
+    ) -> shortcuts::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1 {
+        let qh = self.queue.handle();
+        let m: shortcuts::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1 =
+            self.globals.bind(&qh, 1..=1, ()).unwrap();
+        let s = m.register_shortcut(id.into(), app_id.into(), description.into(), trigger.into(), &qh, id.into());
+        self.sync();
+        s
+    }
+
+    pub fn shortcut_log(&mut self) -> Vec<String> {
+        self.sync();
+        std::mem::take(&mut self.app.shortcuts)
     }
 
     pub fn key_log(&mut self) -> Vec<String> {

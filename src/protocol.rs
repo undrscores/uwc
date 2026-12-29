@@ -114,13 +114,20 @@ pub enum Request {
     Scale(String, f64),
     /// `position OUTPUT X Y`: where an output sits next to the others (logical px).
     Position(String, i32, i32),
+    /// `mirror OUTPUT OTHER|off`: an output shows what another one shows.
+    Mirror(String, Option<String>),
     /// `vrr OUTPUT off|on|fullscreen`: when an output has a variable refresh rate.
     Vrr(String, Vrr),
+    /// `hdr OUTPUT on|off`: an output in HDR mode.
+    Hdr(String, bool),
     /// Per-tag canvas bounds and windows (ids for previews, rects, icons) plus each monitor's view
     /// per tag: everything an overview strip / minimap needs, in canvas px.
     Minimap,
     /// Every key and mouse bind.
     Binds,
+    /// `shortcuts`: what programs offer to do for a bind with `global-shortcut`.
+    Shortcuts,
+    Timing,
     Reload,
     Quit,
 }
@@ -187,9 +194,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mode OUTPUT W H [HZ]", "change an output's video mode (the fastest refresh rate of that size without HZ; real session only)"),
     ("scale OUTPUT S", "change an output's scale (0.1-10)"),
     ("position OUTPUT X Y", "place an output next to the others (its top-left corner, logical px)"),
+    ("mirror OUTPUT OTHER|off", "have an output show what another one shows, or be a monitor of its own again"),
+    ("hdr OUTPUT on|off", "put an output in HDR mode, or take it out (real session only)"),
     ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
+    ("shortcuts", "what programs in the background offer to do when a key is pressed (the action `global-shortcut`)"),
     ("binds", "every key and mouse bind: its mode, keys, action and title"),
+    ("timing", "how long uwc took over frames and turns of its event loop since this was last asked"),
     ("reload | quit", ""),
 ];
 
@@ -393,6 +404,8 @@ impl Request {
             "back" | "forward" => none(Request::History { back: cmd == "back" })?,
             "minimap" => none(Request::Minimap)?,
             "binds" => none(Request::Binds)?,
+            "shortcuts" => none(Request::Shortcuts)?,
+            "timing" => none(Request::Timing)?,
             "dpms" => {
                 let on = match args.first().copied() {
                     Some("on") => true,
@@ -434,6 +447,16 @@ impl Request {
                 }
                 Request::Position(name, x as i32, y as i32)
             }
+            "mirror" => match args[..] {
+                [name, "off"] => Request::Mirror(name.to_string(), None),
+                [name, of] => Request::Mirror(name.to_string(), Some(of.to_string())),
+                _ => return Err("mirror OUTPUT OTHER|off".into()),
+            },
+            "hdr" => match args[..] {
+                [name, "on"] => Request::Hdr(name.to_string(), true),
+                [name, "off"] => Request::Hdr(name.to_string(), false),
+                _ => return Err("hdr OUTPUT on|off".into()),
+            },
             "vrr" => match (args.first(), args.get(1).and_then(|w| Vrr::parse(w)), args.len()) {
                 (Some(name), Some(vrr), 2) => Request::Vrr(name.to_string(), vrr),
                 _ => return Err("vrr OUTPUT off|on|fullscreen".into()),
@@ -526,6 +549,18 @@ pub struct Mode {
     pub preferred: bool,
 }
 
+/// Something a program offers to do when a key is pressed (shortcuts.rs).
+#[derive(Serialize)]
+pub struct Shortcut {
+    pub app_id: String,
+    pub id: String,
+    pub description: String,
+    /// The key the program has in mind.
+    pub trigger: String,
+    /// Whether a bind sets it off.
+    pub bound: bool,
+}
+
 #[derive(Serialize)]
 pub struct Monitor {
     pub name: String,
@@ -539,6 +574,12 @@ pub struct Monitor {
     /// Variable refresh rate: the setting (off, on, fullscreen), and whether it is on now.
     pub vrr: &'static str,
     pub vrr_active: bool,
+    /// The light it gives in HDR mode, in cd/m²: that of white and the most there is. Null when it is not in it.
+    pub hdr: Option<Hdr>,
+    /// Its frames do not wait for its refresh now: a fullscreen window is on it that `tearing` lets do so.
+    pub tearing: bool,
+    /// The outputs that show the same (`mirror`).
+    pub mirrors: Vec<String>,
     /// The white a night light made of it: how much red, green and blue is left (0-1). Null without one.
     pub white_point: Option<[f64; 3]>,
     pub modes: Vec<Mode>,
@@ -550,6 +591,12 @@ pub struct Monitor {
     pub animating: bool,
     pub layers: Vec<Layer>,
     pub tags: Vec<Tag>,
+}
+
+#[derive(Serialize)]
+pub struct Hdr {
+    pub white: f64,
+    pub peak: f64,
 }
 
 #[derive(Serialize)]
@@ -679,8 +726,16 @@ pub enum Event {
     Inputs {
         inputs: Vec<Input>,
     },
+    Shortcuts {
+        shortcuts: Vec<Shortcut>,
+    },
     Binds {
         binds: Vec<crate::bindlist::BindLine>,
+    },
+    Timing {
+        scene: crate::timing::Took,
+        draw: crate::timing::Took,
+        turn: crate::timing::Took,
     },
     Rules {
         file: usize,
@@ -726,6 +781,8 @@ mod tests {
         assert_eq!(Request::parse("swipe-end 1"), Ok(Request::SwipeEnd(true)));
         assert_eq!(Request::parse("swipe-end 0"), Ok(Request::SwipeEnd(false)));
         assert_eq!(Request::parse("pinch-begin 2"), Ok(Request::PinchBegin(2)));
+        assert_eq!(Request::parse("hdr DP-1 on"), Ok(Request::Hdr("DP-1".into(), true)));
+        assert!(Request::parse("hdr DP-1").is_err() && Request::parse("hdr DP-1 maybe").is_err());
         assert_eq!(Request::parse("pinch-update 0 0 1.5"), Ok(Request::PinchUpdate(0.0, 0.0, 1.5)));
         assert_eq!(Request::parse("pinch-end true"), Ok(Request::PinchEnd(true)));
         assert_eq!(Request::parse("touch down 1 20 30.5"), Ok(Request::Touch(1, TouchCmd::Down(20.0, 30.5))));

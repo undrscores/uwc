@@ -378,6 +378,12 @@ impl Uwc {
                     powered: m.powered,
                     vrr: self.vrr_of(&m.output.name()).word(),
                     vrr_active: m.vrr,
+                    hdr: m.hdr.on.map(|l| P::Hdr { white: l.white, peak: l.peak }),
+                    tearing: m.tearing,
+                    mirrors: {
+                        let its = self.away.mirrors.iter().filter(|(_, of)| *of == m.output.name());
+                        its.map(|(o, _)| o.name()).collect()
+                    },
                     white_point: self.white_point(&m.output.name()),
                     modes: {
                         let (cur, pref) = (m.output.current_mode(), m.output.preferred_mode());
@@ -527,6 +533,8 @@ impl Uwc {
             R::Mode(name, w, h, hz) => self.output_set(&name, Some((w, h, hz)), None, None, None)?,
             R::Scale(name, s) => self.output_set(&name, None, Some(s), None, None)?,
             R::Position(name, x, y) => self.output_set(&name, None, None, Some((x, y)), None)?,
+            R::Mirror(name, of) => self.set_mirror(&name, of.as_deref())?,
+            R::Hdr(name, on) => self.set_hdr(&name, on)?,
             R::Vrr(name, vrr) => self.output_set(&name, None, None, None, Some(vrr))?,
             R::Subscribe => {
                 if let Some(c) = self.ipc.conns.iter_mut().find(|c| c.id == id) {
@@ -549,7 +557,18 @@ impl Uwc {
             R::Rule(line) => self.ipc_rule(&line)?,
             R::PickWindow => unreachable!("answered in ipc_line"),
             R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),
+            R::Shortcuts => {
+                return Self::event(P::Event::Shortcuts { shortcuts: self.shortcut_list() });
+            }
             R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
+            R::Timing => {
+                let t = &mut self.timing;
+                return Self::event(P::Event::Timing {
+                    scene: t.scene.take(),
+                    draw: t.draw.take(),
+                    turn: t.turn.take(),
+                });
+            }
             R::Rules => {
                 return Self::event(P::Event::Rules {
                     file: self.config.rules.len(),

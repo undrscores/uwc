@@ -11,6 +11,8 @@ mod canvas;
 mod capture;
 mod client;
 mod coast;
+mod color;
+mod color_management;
 mod completions;
 mod config;
 mod constraints;
@@ -30,6 +32,7 @@ mod ghosts;
 mod globals;
 mod group;
 mod handlers;
+mod hdr;
 mod held;
 mod hints;
 mod history;
@@ -48,6 +51,7 @@ mod layout;
 mod marks;
 mod maximize;
 mod menus;
+mod mirror;
 mod monitors;
 mod notice;
 mod options;
@@ -68,6 +72,7 @@ mod scale;
 mod screencopy;
 mod session;
 mod sessionlock;
+mod shortcuts;
 mod snap;
 mod stack;
 mod state;
@@ -77,8 +82,10 @@ mod switcher;
 mod sync;
 mod tablet;
 mod tags;
+mod tearing;
 mod text;
 mod tiling;
+mod timing;
 mod titles;
 mod toplevel_drag;
 mod toplevels;
@@ -344,10 +351,14 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             event_loop.run(None, &mut *state, |state| {
                 state.vrr_update();
+                state.tearing_update();
+                state.hdr_update();
                 state.udev_render();
                 state.winit_wake();
+                let started = std::time::Instant::now();
                 if state.turn_changed() {
                     state.sync_scales();
+                    state.color_refresh();
                     state.x11_sync();
                     state.workspace_refresh();
                     state.toplevels_refresh();
@@ -361,6 +372,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.ext_capture_flush();
                 state.history_note();
                 state.ipc_flush();
+                state.timing.turn.since(started);
                 let _ = state.display_handle.flush_clients();
             })
         }));

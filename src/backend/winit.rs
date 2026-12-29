@@ -1,6 +1,8 @@
 //! Nested backend: uwc as a window in another Wayland (or X11) session. Mouse and keyboard come from
 //! that window. uwc draws its own pointer (as in a real session), so the host's is hidden.
 
+use std::time::Instant;
+
 use smithay::{
     backend::{
         egl::EGLContext,
@@ -21,6 +23,8 @@ pub struct WinitData {
     tracker: OutputDamageTracker,
     /// What the tracker was made for: the output's size, scale and how it is turned.
     tracked: (Size<i32, Physical>, f64, Transform),
+    /// `UWC_DEBUG_HDR=1`: draw as for a monitor in HDR mode, if the settings say so.
+    encoder: Option<crate::hdr::Encoder>,
 }
 
 /// GL has a window upside down, on top of how the output is turned.
@@ -62,7 +66,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Resul
 
     let tracked = (size, 1.0, Transform::Normal);
     let tracker = OutputDamageTracker::new(size, 1.0, upside_down(Transform::Normal));
-    state.backend = Backend::Winit(Box::new(WinitData { backend, output, tracker, tracked }));
+    state.backend = Backend::Winit(Box::new(WinitData { backend, output, tracker, tracked, encoder: None }));
 
     handle
         .insert_source(winit, move |event, _, state| match event {
@@ -115,8 +119,28 @@ impl Uwc {
             let age = w.backend.buffer_age().unwrap_or(0);
             let damage = match w.backend.bind() {
                 Ok((renderer, mut fb)) => {
-                    let elements = self.frame_elements(renderer, 0);
-                    match w.tracker.render_output(renderer, &mut fb, age, &elements, self.tag_look().0) {
+                    let mut elements = self.frame_elements(renderer, 0);
+                    let clear = self.tag_look().0;
+                    let started = Instant::now();
+                    if let Some(light) = self.monitors[0].hdr.on {
+                        // (Drawing into a texture leaves the renderer there, but the frame binds its target itself.)
+                        let left = self.white_point(&w.output.name()).unwrap_or([1.0; 3]);
+                        match super::udev::hdr_picture(
+                            &mut w.encoder,
+                            renderer,
+                            &w.output,
+                            &elements,
+                            clear,
+                            light,
+                            left,
+                        ) {
+                            Ok(picture) => elements = vec![crate::render::UwcElement::Monitor(picture)],
+                            Err(e) => tracing::error!("the HDR picture: {e}"),
+                        }
+                    }
+                    let drawn = w.tracker.render_output(renderer, &mut fb, age, &elements, clear);
+                    self.timing.draw.since(started);
+                    match drawn {
                         Ok(r) => {
                             if r.damage.is_some_and(|d| !d.is_empty()) {
                                 self.captures.frames_drawn += 1;

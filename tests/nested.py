@@ -17,7 +17,7 @@ same for a precondition. `settle` is for the opposite, giving something that mus
 
 Needs: Xvfb, xdotool, python3-pil, and Xwayland for the section `x11` (skipped without). Run from the repo root.
 """
-import atexit, contextlib, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+import atexit, contextlib, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
@@ -25,6 +25,7 @@ TIMEOUT = float(os.environ.get("UWC_TEST_TIMEOUT", 15))   # for one condition; o
 SECTION_TIMEOUT = 180   # for a whole section
 SCRIPT = __file__   # real.py has sections of its own
 ROOT, BAR = (32, 32, 32), (0x24, 0x28, 0x3b)
+UWC = "./target/debug/uwc"
 PAINT, XPAINT, CAPTURE = (f"./target/debug/examples/{e}" for e in ["paint", "xpaint", "capture"])
 
 # ---- the session a section runs in ---------------------------------------------------------
@@ -140,7 +141,7 @@ def start(config=""):
         f.write('tag 2 { root-color "#003366" }\noptions { mod-key "Alt"\n border-width 0\n corner-radius 0\n'
                 f' shadow-size 0\n warp-cursor false\n root-color "#202020"\n{config}\n}}\n')
     log = open(SP + "/uwc.log", "w")
-    uwc_proc = spawn(["./target/debug/uwc", "-c", SP + "/scen.kdl"], env=env, stdout=log, stderr=log)
+    uwc_proc = spawn([UWC, "-c", SP + "/scen.kdl"], env=env, stdout=log, stderr=log)
     sock = need("uwc's socket", lambda: uwc_proc.poll() is not None or glob.glob(run + "/uwc-*.sock"))
     if sock is True:
         sys.exit("FAIL uwc did not start")
@@ -539,6 +540,52 @@ def blur():
     check("blur-radius 0 turns it off again", around, before)
 
 
+def edges():
+    """What is out of view is not drawn, but what sticks into view of it is, and it is all there when it comes back."""
+    start("open-ms 0\n move-ms 0\n view-ms 0\n border-color \"#00ff00\"\n focus-color \"#00ff00\"\n offscreen-marks \"off\"")
+    vp = view()
+    W = paint("W", 400, 300, "d03030")
+    place = lambda i, x, y: (cmd(f"move {i} {vp['x'] + x} {vp['y'] + y}"), settled())
+    cmd("set border-width 20")
+    place(W, -410, 200)
+    check("only the border is in view", lambda: (px(4, 350), px(20, 350)), ((0, 255, 0), ROOT))
+    cmd("set border-width 0"); cmd('set shadow-color "#000000ff"'); cmd("set shadow-size 60")
+    check("only the shadow is", lambda: px(1, 350)[0] < ROOT[0] - 8 and px(100, 350) == ROOT)
+    cmd("set shadow-size 0"); cmd("set shadow-offset-x 0")
+
+    # A gradient that turns needs every frame, but not when nobody can see it.
+    cmd("set border-width 4"); cmd('set border-gradient "#ff0000" "#0000ff"'); cmd('set focus-gradient "#ff0000" "#0000ff"')
+    cmd("set border-spin-ms 1000")
+
+    def frames():
+        cmd("timing")
+        settle(0.5)
+        return cmd("timing")["scene"]["count"]
+    place(W, 300, 200)
+    check("a border that turns is drawn all the time", lambda: frames() > 5)
+    place(W, -2000, 200)
+    check("but not out of view", lambda: frames() < 3)
+    place(W, 300, 200)
+    check("and goes on when it is back", lambda: frames() > 5)
+    cmd("set border-spin-ms 0"); cmd("set border-width 0")
+
+    # The blur of a window that was away.
+    K = paint("K", 300, 300, "000000")
+    cmd('rule { match title="K"; opacity 0.5; blur-radius 30 }')
+    place(W, 200, 150); place(K, 525, 330)
+    edge = lambda: tuple(shot().getpixel((600 + d, 375))[0] for d in (-8, 8))
+    need("a soft edge", lambda: (e := edge())[0] > e[1] + 6 and e[1] > 26)
+    settle()
+    before = edge()
+    place(K, 5000, 330)
+    check("the blurred window is gone", lambda: edge()[0] > 180)
+    place(K, 525, 330)
+    check("and blurs as before when it is back", edge, before)
+    # Half out of view on the right: what is just beyond the edge counts for the blur.
+    place(K, 1130, 330); place(W, 1290, 200)
+    check("a blur takes in what is just out of view", lambda: px(1276, 420)[0] > px(1180, 420)[0] + 6)
+
+
 def picture():
     """background-image: tiled, once and filling, panned and zoomed, faded in and read again when it changes."""
     start("open-ms 0\n move-ms 0\n view-ms 0\n layer-ms 0")
@@ -786,6 +833,7 @@ def x11():
         print("SKIP x11: no Xwayland here", flush=True)
         return
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n}\n"
+          "binds { F12 { send-key \"F9\" \"xpaint\"; } }\n"
           "hooks { tag-change \"echo $DISPLAY > $XDG_RUNTIME_DIR/display\"\n"
           "window-open \"echo $UWC_TITLE >> $XDG_RUNTIME_DIR/opened\"")
     display = need("Xwayland", lambda: cmd("state")["x11_display"])
@@ -867,6 +915,18 @@ def x11():
     focus_x_window()
     xdo("key", "a")
     check("what is typed reaches it", lambda: px(300, 200), (0x20, 0xd0, 0x20))
+    # A key for a program that does not have the keyboard: the X server has to believe that it does.
+    tell("hotkey 75")
+    paint("Front", 900, 400, "30d030")
+    front = win("Front")["id"]
+    cmd(f"focus {front}")
+    cmd("key down 88")
+    check("a hotkey of an X11 program works in the background", lambda: find("down") is not None, True)
+    cmd("key up 88")
+    check("until it is let go", lambda: find("up") is not None, True)
+    check("the focus did not move", find("Front")["focused"], True)
+    tell("title X")
+    cmd(f"close {front}")
     # Bars follow along through `subscribe`.
     news = SP + "/run/news"
     with open(news, "w") as f:
@@ -1138,7 +1198,80 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, glass, picture, titles]}
+def colors():
+    """Pictures with other colors than those of an ordinary monitor, on one and on one in HDR mode."""
+    os.environ["UWC_DEBUG_HDR"] = "1"   # what would go to the monitor is in the window then
+    start("corner-radius 12")
+
+    def pq(nits):
+        """ST 2084: the number (0-1) for an amount of light."""
+        p = (max(nits, 0) / 10000) ** 0.1593017578125
+        return ((0.8359375 + 18.8515625 * p) / (1 + 18.6875 * p)) ** 78.84375
+
+    def fit(light, room, peak=10000 / 203):
+        """What is made of light (white is 1) where there is room for `room` times white."""
+        knee, much = 0.6 * room, (peak - 0.6 * room) / (0.4 * room)
+        t = (light - knee) / (0.4 * room)
+        return light if t <= 0 else knee + 0.4 * room * t * (1 + t / much ** 2) / (1 + t)
+
+    def sdr(*light):
+        return tuple(round(255 * min(max(v, 0), 1) ** (1 / 2.2)) for v in light)
+
+    def hdr(r, g, b, white=203):
+        """The numbers for a monitor in HDR mode of light in sRGB's colors."""
+        bt2020 = [(0.6274, 0.3293, 0.0433), (0.0691, 0.9195, 0.0114), (0.0164, 0.0880, 0.8956)]
+        return tuple(round(255 * pq(white * (r * x + g * y + b * z))) for x, y, z in bt2020)
+
+    def is_about(name, x, y, want, by=2):
+        def near(p):
+            return all(abs(a - b) <= by for a, b in zip(p, want))
+        got = lambda: True if near(px(x, y)) else px(x, y)
+        check(f"{name} is about {want}", got, True)
+
+    def nits(v):
+        """The other way round, from 0-255."""
+        p = (v / 255) ** (1 / 78.84375)
+        return 10000 * (max(p - 0.8359375, 0) / (18.8515625 - 18.6875 * p)) ** (1 / 0.1593017578125)
+
+    # In PQ: what is about white (203 cd/m²), and something far above it. Then light by itself.
+    white = round(255 * pq(203))
+    for name, kind, v, (x, y) in [("page", "pq", white, (50, 50)), ("sun", "pq", 200, (400, 50)),
+                                  ("half", "linear", 128, (750, 50)), ("leaf", "p3", 128, (50, 350))]:
+        spawn([PAINT, "--colors", kind, name, "300", "200", f"{v:02x}" * 3])
+        cmd(f"move {win(name)['id']} {x} {y}")
+    red = paint("red", 300, 200, "ff0000")
+    cmd(f"move {red} 400 350")
+    settled()
+    page, sun = nits(white) / 203, nits(200) / 203
+    is_about("on an ordinary monitor, a page in a film", 200, 150, sdr(*[fit(page, 1)] * 3))
+    is_about("the sun in it", 550, 150, sdr(*[fit(sun, 1)] * 3))
+    is_about("half the light", 900, 150, sdr(0.5, 0.5, 0.5))
+    is_about("a gray of another monitor", 200, 450, (128, 128, 128))
+    is_about("an ordinary window", 550, 450, (255, 0, 0), 0)
+    is_about("the corner of one is round", 51, 51, ROOT, 0)
+
+    cmd("hdr winit on")
+    check("in HDR mode", lambda: (mon()["hdr"] or {}).get("peak"), 812.0)
+    room = 812 / 203
+    is_about("a page is as bright as it says", 200, 150, hdr(*[fit(page, room)] * 3))
+    is_about("the sun is brighter", 550, 150, hdr(*[fit(sun, room)] * 3))
+    is_about("half the light still is", 900, 150, hdr(0.5, 0.5, 0.5))
+    is_about("the ordinary window is the same red", 550, 450, hdr(1, 0, 0))
+    is_about("the background", 1200, 650, hdr(*[(32 / 255) ** 2.2] * 3))
+    cmd(f"move {red} 850 350")
+    is_about("a window moves", 1000, 450, hdr(1, 0, 0))
+    is_about("and leaves nothing", 550, 450, hdr(*[(32 / 255) ** 2.2] * 3))
+    out = SP + "/cap.ppm"
+    subprocess.run([CAPTURE, "--output", out], env=wenv, timeout=30, stdout=subprocess.DEVNULL)
+    shown = Image.open(out).convert("RGB")
+    want = [sdr(*[fit(page, 1)] * 3)[0], sdr(*[fit(sun, 1)] * 3)[0], ROOT[0]]
+    got = [shown.getpixel(at)[0] for at in [(200, 150), (550, 150), (550, 450)]]
+    check(f"a picture of it is an ordinary one, {want}", all(abs(a - b) <= 2 for a, b in zip(got, want)) or got)
+    cmd("hdr winit off")
+    is_about("and an ordinary monitor again", 200, 150, sdr(*[fit(page, 1)] * 3))
+
+
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, titles, colors]}
 
 # ---- running them --------------------------------------------------------------------------------
 
@@ -1161,8 +1294,9 @@ def main(args):
     if args[:1] == ["--section"]:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
         SECTIONS[args[1]]()
-        # A lost frame (the GL context was elsewhere at the swap) shows up only here.
-        check("no EGL errors", [l for l in open(SP + "/uwc.log") if "[EGL]" in l][:3], [])
+        if SP:   # (A section that was skipped started nothing.)
+            # A lost frame (the GL context was elsewhere at the swap) shows up only here.
+            check("no EGL errors", [l for l in open(SP + "/uwc.log") if "[EGL]" in l][:3], [])
         sys.exit(1 if failed else 0)
     jobs = min(4, os.cpu_count() or 1)
     names = []

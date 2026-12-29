@@ -33,6 +33,8 @@ client-side decorations, a built-in bar.
   without `/dev/kvm` too, about eight minutes in all (name sections to run only those). It needs a kernel
   (`--kernel DIR`; how to get one is at its top). Run it after touching `src/backend/udev.rs`, `across.rs`, monitors, input
   devices or VT switching: its first run found four bugs.
+- `tests/speed.py` measures (it is no test) what a frame costs uwc itself with many windows. Run it before and after
+  touching what is done for every window in every frame; `uwc msg timing` tells the same of a running uwc.
 - Windows have a placement (`Uwc::place`): canvas windows follow the viewport and zoom; pinned and fullscreen
   windows are fixed to the screen at zoom 1. Drawing, hit-testing (`window_under`), the pointer location given to
   the seat and drags all go through it; never compute a window's screen position from the viewport directly.

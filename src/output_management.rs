@@ -123,7 +123,9 @@ impl OutputManagement {
             let at = m.origin.to_i32_round::<i32>();
             (&m.output, info(&m.output, Some((at.x, at.y))))
         });
-        let outputs: Vec<(&Output, HeadInfo)> = on.chain(state.away.off.iter().map(|o| (o, info(o, None)))).collect();
+        // (There is no word for mirroring: turned on, such an output is a monitor of its own.)
+        let off = state.away.off.iter().chain(state.away.mirrors.iter().map(|(o, _)| o));
+        let outputs: Vec<(&Output, HeadInfo)> = on.chain(off.map(|o| (o, info(o, None)))).collect();
         self.managers.retain(Resource::is_alive);
         self.heads.retain(|h| {
             // The same output with other modes is another display: a new head.
@@ -240,6 +242,9 @@ impl Uwc {
         vrr: Option<Vrr>,
     ) -> Result<(), String> {
         let Some(mon) = self.monitors.iter().find(|m| m.output.name() == name) else {
+            if let Some((_, of)) = self.away.mirrors.iter().find(|(o, _)| o.name() == name) {
+                return Err(format!("`{name}` mirrors `{of}`"));
+            }
             return Err(format!("no output `{name}`"));
         };
         let mode = match mode {
@@ -290,7 +295,8 @@ impl Uwc {
                     o.name() == h.monitor
                         && o.current_mode().is_some_and(|m| m.size == (w, hh).into() && m.refresh == r)
                 };
-                let mut outputs = self.monitors.iter().map(|m| &m.output).chain(&self.away.off);
+                let away = self.away.off.iter().chain(self.away.mirrors.iter().map(|(o, _)| o));
+                let mut outputs = self.monitors.iter().map(|m| &m.output).chain(away);
                 if !real && !outputs.any(has) {
                     return false;
                 }
@@ -306,20 +312,16 @@ impl Uwc {
             return true;
         }
         for h in heads {
-            let i = self.config.monitors.iter().position(|c| c.name == h.monitor).unwrap_or_else(|| {
-                self.config.monitors.push(crate::config::MonitorConfig {
-                    name: h.monitor.clone(),
-                    mode: None,
-                    scale: None,
-                    transform: None,
-                    position: None,
-                    off: false,
-                    vrr: Vrr::Off,
-                });
-                self.config.monitors.len() - 1
-            });
-            let c = &mut self.config.monitors[i];
+            let mirrors = self.away.mirrors.iter().any(|(o, _)| o.name() == h.monitor);
+            // It was listed as one that is off, so this is how it was.
+            if mirrors && !h.enabled {
+                continue;
+            }
+            let c = self.config.monitor_mut(&h.monitor);
             c.off = !h.enabled;
+            if mirrors {
+                c.mirror = None;
+            }
             c.mode = h.mode.map(|(w, hh, r)| (w, hh, Some(r as f64 / 1000.0))).or(c.mode);
             c.scale = h.scale.or(c.scale);
             c.transform = h.transform.or(c.transform);
@@ -333,11 +335,16 @@ impl Uwc {
                 }
             }
         }
+        self.monitor_config_changed();
+        true
+    }
+
+    /// `config.monitors` was changed while running: set up what is different.
+    pub fn monitor_config_changed(&mut self) {
         self.backend.config_changed(&self.config);
         self.udev_scan_connectors();
         self.headless_outputs();
         self.monitors_changed();
-        true
     }
 }
 

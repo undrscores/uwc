@@ -289,6 +289,7 @@ fn sandboxed_clients_do_not_see_the_privileged_globals() {
         "ext_foreign_toplevel_list_v1",
         "zwlr_foreign_toplevel_manager_v1",
         "hyprland_toplevel_export_manager_v1",
+        "hyprland_global_shortcuts_manager_v1",
         "ext_workspace_manager_v1",
         "zwp_input_method_manager_v2",
         "wp_security_context_manager_v1",

@@ -300,7 +300,7 @@ impl Uwc {
                 let c = &state.clients[i];
                 let g = c.geo_loc().to_f64();
                 let at: Point<i32, Physical> = Point::<f64, Physical>::from((-g.x * k, -g.y * k)).to_i32_round();
-                let elements = c.render_content(r, at, k, 1.0);
+                let elements = state.content_elements(r, c, at, k);
                 render_to_memory(r, &elements, px, k)
             })
             .unwrap_or_else(|| Err("this backend cannot render (headless)".into()))
@@ -316,7 +316,7 @@ impl Uwc {
             fullscreen,
             fs_mon,
             plane,
-            deco,
+            deco: (*deco).clone(),
             focused,
             alpha: 1.0,
             scale_fx: 1.0,
@@ -347,7 +347,7 @@ impl Uwc {
                 let black = crate::render::black_box(None, &c.deco_ids[1], state.deco_commit, all, 0.0);
                 return render_into(r, &[black], picture, buffer, offer.as_ref());
             }
-            let elements = c.render_content(r, at, scale, 1.0);
+            let elements = state.content_elements(r, c, at, scale);
             render_into(r, &elements, picture, buffer, offer.as_ref())
         });
         res.unwrap_or_else(|| Err("this backend cannot render (headless)".into()))

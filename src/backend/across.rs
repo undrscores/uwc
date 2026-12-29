@@ -13,12 +13,12 @@ use smithay::{
         renderer::{
             damage::OutputDamageTracker,
             element::{Element, Id, Kind, RenderElement},
-            gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture},
+            gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform},
             utils::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, OpaqueRegions},
             Bind, ExportMem, ImportDma, ImportMem, Offscreen, Renderer,
         },
     },
-    utils::{Buffer, Physical, Rectangle, Scale, Size, Transform},
+    utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
 /// What is drawn on the monitor: its size in pixels (upright), its scale and what is behind everything.
@@ -128,7 +128,7 @@ impl Across {
             self.damage.add(changed.into_iter().filter_map(|r| r.intersection(all)).map(to_buffer));
         }
         let (id, damage) = (self.id.clone(), self.damage.snapshot());
-        Ok(Shown { id, texture: texture.clone(), size: self.size, damage })
+        Ok(Shown::new(id, texture.clone(), self.size, all, damage))
     }
 }
 
@@ -170,7 +170,7 @@ impl Way {
 }
 
 /// (Upright and pixel for pixel, they are the same.)
-fn to_buffer(r: Rectangle<i32, Physical>) -> Rectangle<i32, Buffer> {
+pub fn to_buffer(r: Rectangle<i32, Physical>) -> Rectangle<i32, Buffer> {
     Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into())
 }
 
@@ -183,12 +183,50 @@ fn paste(whole: &mut [u8], width: i32, piece: &[u8], at: Rectangle<i32, Buffer>)
     }
 }
 
-/// A picture that came across, for the card that shows it.
+/// A picture of a whole monitor, to be drawn on another one.
 pub struct Shown {
     id: Id,
     texture: GlesTexture,
     size: Size<i32, Physical>,
+    /// Where on the monitor.
+    at: Rectangle<i32, Physical>,
     damage: DamageSnapshot<i32, Buffer>,
+    /// The shader that draws it, if not the ordinary one.
+    through: Option<(GlesTexProgram, Vec<Uniform<'static>>)>,
+}
+
+impl Shown {
+    pub fn new(
+        id: Id,
+        texture: GlesTexture,
+        size: Size<i32, Physical>,
+        at: Rectangle<i32, Physical>,
+        damage: DamageSnapshot<i32, Buffer>,
+    ) -> Shown {
+        Shown { id, texture, size, at, damage, through: None }
+    }
+
+    pub fn through(self, program: GlesTexProgram, uniforms: Vec<Uniform<'static>>) -> Shown {
+        Shown { through: Some((program, uniforms)), ..self }
+    }
+
+    /// Where on the monitor a piece of the picture is, relative to all of it. (Larger or smaller, a pixel is mixed
+    /// with the ones next to it.)
+    fn piece(&self, r: Rectangle<i32, Buffer>) -> Rectangle<i32, Physical> {
+        let r = Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into());
+        if self.at.size == self.size {
+            return r;
+        }
+        let by = Scale::from((
+            f64::from(self.at.size.w) / f64::from(self.size.w),
+            f64::from(self.at.size.h) / f64::from(self.size.h),
+        ));
+        let mut r = r.to_f64().upscale(by).to_i32_up();
+        let more = Point::from((by.x.ceil() as i32 + 1, by.y.ceil() as i32 + 1));
+        r.loc -= more;
+        r.size += more.to_size().upscale(2);
+        r.intersection(Rectangle::from_size(self.at.size)).unwrap_or_default()
+    }
 }
 
 impl Element for Shown {
@@ -205,18 +243,18 @@ impl Element for Shown {
     }
 
     fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
-        Rectangle::from_size(self.size)
+        self.at
     }
 
     fn damage_since(&self, _: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
         let Some(damage) = self.damage.damage_since(commit) else {
-            return DamageSet::from_slice(&[Rectangle::from_size(self.size)]);
+            return DamageSet::from_slice(&[Rectangle::from_size(self.at.size)]);
         };
-        damage.iter().map(|r| Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into())).collect()
+        damage.iter().map(|r| self.piece(*r)).collect()
     }
 
     fn opaque_regions(&self, _: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        OpaqueRegions::from_slice(&[Rectangle::from_size(self.size)])
+        OpaqueRegions::from_slice(&[Rectangle::from_size(self.at.size)])
     }
 
     fn kind(&self) -> Kind {
@@ -233,7 +271,12 @@ impl RenderElement<GlesRenderer> for Shown {
         damage: &[Rectangle<i32, Physical>],
         opaque: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
-        frame.render_texture_from_to(&self.texture, src, dst, damage, opaque, Transform::Normal, 1.0, None, &[])
+        let (program, uniforms) = match &self.through {
+            Some((program, uniforms)) => (Some(program), uniforms.as_slice()),
+            None => (None, &[][..]),
+        };
+        let turn = Transform::Normal;
+        frame.render_texture_from_to(&self.texture, src, dst, damage, opaque, turn, 1.0, program, uniforms)
     }
 }
 

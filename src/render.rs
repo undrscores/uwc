@@ -4,7 +4,7 @@
 //! window (no scene graph to fight, unlike wlroots). Decoration (corners, border, shadow, dim,
 //! backdrop) comes from the shaders in `deco.rs`; without them, borders are four solid rects.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 use smithay::{
     backend::renderer::{
@@ -14,7 +14,7 @@ use smithay::{
             solid::SolidColorRenderElement,
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
             utils::RescaleRenderElement,
-            AsRenderElements, Id, Kind,
+            AsRenderElements, Element, Id, Kind,
         },
         gles::{GlesPixelProgram, GlesRenderer},
         utils::CommitCounter,
@@ -24,6 +24,7 @@ use smithay::{
 
 use crate::{
     client::Client,
+    color::Colors,
     config::Color,
     deco::{compile_user, spin_degrees, uses_time, Paint, RoundedElement, ShaderElement, Shaders, UserShader, GL_LOG},
     rules::Deco,
@@ -42,6 +43,7 @@ render_elements! {
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     Layer=WaylandSurfaceRenderElement<GlesRenderer>,
     Ghost=RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
+    Monitor=crate::backend::across::Shown,
     RoundedGhost=RoundedElement<RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>>,
 }
 
@@ -82,6 +84,23 @@ impl Client {
         let Some(surface) = self.surface() else { return Vec::new() };
         render_elements_from_surface_tree(renderer, &surface, origin, Scale::from(scale), alpha, Kind::Unspecified)
     }
+}
+
+/// The parts of a surface as they are, but for their colors.
+pub fn in_colors(
+    parts: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    shaders: Option<&Shaders>,
+    colors: &Colors,
+    scale: f64,
+) -> Vec<UwcElement> {
+    let part = |e: WaylandSurfaceRenderElement<GlesRenderer>| {
+        if colors.of(e.id()).is_none() {
+            return UwcElement::Layer(e);
+        }
+        let e = RescaleRenderElement::from_element(e, (0, 0).into(), 1.0);
+        RoundedElement::wrap(e, shaders, colors, Rectangle::default(), 0.0, Scale::from(scale))
+    };
+    parts.into_iter().map(part).collect()
 }
 
 /// `from` moved `t` of the way to `to` (the focus crossfade, `focus-ms`).
@@ -210,12 +229,14 @@ impl Uwc {
     /// Everything on one monitor for one frame, front to back: the pointer, overlay and top layer
     /// surfaces, the canvas, then bottom and background layer surfaces.
     pub fn frame_elements(&mut self, renderer: &mut GlesRenderer, m: usize) -> Vec<UwcElement> {
-        self.scene_elements(renderer, m, true)
+        let started = Instant::now();
+        let scene = self.scene_elements(renderer, m, true);
+        self.timing.scene.since(started);
+        scene
     }
 
     /// The whole picture of monitor `m`; `with_cursor` false leaves the pointer out (screencopy).
     pub fn scene_elements(&mut self, renderer: &mut GlesRenderer, m: usize, with_cursor: bool) -> Vec<UwcElement> {
-        use smithay::wayland::shell::wlr_layer::Layer;
         let scale = self.output_scale_of(m);
         // A monitor asked to be off draws nothing.
         if !self.monitors.get(m).is_some_and(|x| x.powered) {
@@ -234,6 +255,14 @@ impl Uwc {
         if self.step_animations() {
             self.animating = true;
         }
+        self.decos.get_mut().begin();
+        let scene = self.whole_scene(renderer, m, with_cursor, scale);
+        self.decos.get_mut().end();
+        scene
+    }
+
+    fn whole_scene(&mut self, renderer: &mut GlesRenderer, m: usize, with_cursor: bool, scale: f64) -> Vec<UwcElement> {
+        use smithay::wayland::shell::wlr_layer::Layer;
         // A spinning gradient border changes every frame: new content, and another frame after this one.
         if self.spinning_border_visible() {
             self.deco_commit.increment();
@@ -251,8 +280,8 @@ impl Uwc {
         let wanted: Vec<String> = self
             .clients
             .iter()
-            .filter(|c| self.visible_on(m, c) && !c.fullscreen)
-            .map(|c| self.deco_for(c).border_shader)
+            .filter(|c| !c.fullscreen && self.drawn_on(m, c))
+            .map(|c| self.deco_for(c).border_shader.clone())
             .chain(
                 self.ghosts
                     .fading
@@ -353,6 +382,19 @@ impl Uwc {
         out
     }
 
+    /// What is in a window, with its menus, for a picture of it in ordinary colors.
+    pub fn content_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        c: &Client,
+        origin: Point<i32, Physical>,
+        scale: f64,
+    ) -> Vec<UwcElement> {
+        let colors = c.surface().map(|s| self.colors(&s, 1.0)).unwrap_or_default();
+        let parts = c.render_content(renderer, origin, scale, 1.0);
+        in_colors(parts, Shaders::get(renderer).as_ref(), &colors, scale)
+    }
+
     /// A user shader file, compiled once per config (`None` if it is unset or does not compile;
     /// then the reason is in `shader_errors`). The bool: it uses its time parameter.
     fn user_shader(&mut self, r: &mut GlesRenderer, kind: UserShader, file: &str) -> Option<(GlesPixelProgram, bool)> {
@@ -396,11 +438,56 @@ impl Uwc {
 
     /// Some visible window shows a gradient border that turns (rules can turn it on per window).
     fn spinning_border_visible(&self) -> bool {
-        self.clients.iter().filter(|w| self.visible(w) && !w.fullscreen).any(|w| {
+        self.clients.iter().filter(|w| !w.fullscreen && self.drawn(w)).any(|w| {
             let d = self.deco_for(w);
             let gradient = d.border_gradient.is_some() || (d.focus_gradient.is_some() && self.focus == Some(w.id));
             d.border_spin_ms != 0.0 && d.border_width > 0 && gradient
         })
+    }
+
+    /// The window's content box and everything uwc and the program draw around it, on monitor `m` (px of its picture),
+    /// without its menus.
+    fn drawn_box(&self, m: usize, c: &Client) -> Rectangle<f64, Physical> {
+        let (pl, scale) = (self.place_on(m, c, &c.fx), self.output_scale_of(m));
+        let k = pl.zoom * scale;
+        // The program's own shadows are outside its geometry.
+        let of = match &c.shell {
+            crate::client::Shell::Wayland(w) => {
+                let mut b = w.bbox();
+                b.loc -= c.geo_loc();
+                b.merge(Rectangle::from_size(c.size()))
+            }
+            crate::client::Shell::X11(_) => Rectangle::from_size(c.size()),
+        };
+        let o = self.deco_for(c);
+        let shadow = o.shadow_size.max(o.focus_shadow_size.unwrap_or(0.0)) + o.shadow_spread.max(0.0);
+        let shadow = shadow + o.shadow_offset_x.abs().max(o.shadow_offset_y.abs());
+        // (And a pixel or two of rounding.)
+        let around = if c.fullscreen { 0.0 } else { (o.border_width as f64 + shadow) * k } + 2.0;
+        Rectangle::new(
+            (
+                (pl.origin.x * scale + of.loc.x as f64 * k) - around,
+                (pl.origin.y * scale + of.loc.y as f64 * k) - around,
+            )
+                .into(),
+            (of.size.w as f64 * k + 2.0 * around, of.size.h as f64 * k + 2.0 * around).into(),
+        )
+    }
+
+    /// The picture of monitor `m`, in its own px.
+    fn picture_box(&self, m: usize) -> Rectangle<f64, Physical> {
+        let ((w, h), scale) = (self.screen_size_of(m), self.output_scale_of(m));
+        Rectangle::from_size((w * scale, h * scale).into())
+    }
+
+    /// Some of the window, its border or its shadow is in view on monitor `m`.
+    fn drawn_on(&self, m: usize, c: &Client) -> bool {
+        self.visible_on(m, c) && self.drawn_box(m, c).overlaps(self.picture_box(m))
+    }
+
+    /// The same on any monitor.
+    pub fn drawn(&self, c: &Client) -> bool {
+        (0..self.monitors.len()).any(|m| self.drawn_on(m, c))
     }
 
     fn look(&self, c: &Client, o: &Deco) -> Look {
@@ -471,11 +558,19 @@ impl Uwc {
     ) -> Vec<UwcElement> {
         let mut out: Vec<UwcElement> = Vec::new();
         let commit = self.deco_commit;
+        // What is outside the picture is left out, but a blur at its edge takes in what is just beyond.
+        let picture = self.picture_box(m);
+        let beyond = if self.blur.cache.is_empty() { 0.0 } else { crate::blur::FARTHEST };
+        let near = Rectangle::new(
+            picture.loc - Point::from((beyond, beyond)),
+            picture.size + Size::from((2.0 * beyond, 2.0 * beyond)),
+        );
 
         for c in self.in_pass(m, pass) {
             // The options with this window's rules applied.
             let deco = self.deco_for(c);
-            let o = &deco;
+            let o: &Deco = &deco;
+            let is_near = self.drawn_box(m, c).overlaps(near);
             let look = self.look(c, o);
             let pl = self.place_on(m, c, &c.fx);
             // Window px to physical output px.
@@ -503,14 +598,24 @@ impl Uwc {
             let secret = self.captures.drawing && o.hide_from_capture;
             // Popups sit above their toplevel.
             if let Some(surface) = c.surface().filter(|_| !secret) {
-                let o =
-                    crate::menus::Owner { at: origin, scale, zoom: z, inset: g, alpha: look.alpha, fade: c.fx.alpha };
+                let o = crate::menus::Owner {
+                    mon: m,
+                    at: origin,
+                    scale,
+                    zoom: z,
+                    inset: g,
+                    alpha: look.alpha,
+                    fade: c.fx.alpha,
+                };
                 out.extend(self.menu_elements(renderer, shaders, &surface, o, &deco));
                 if pl.on_canvas {
                     out.extend(self.title_element(renderer, c, m, content, scale));
                 }
             }
 
+            if !is_near {
+                continue;
+            }
             if let (Some(s), true) = (shaders, decorated && look.dim > 0.0) {
                 out.push(dim_box(s, dim_id, commit, content, inner_radius, look.dim));
             }
@@ -519,9 +624,10 @@ impl Uwc {
                 out.push(black_box(shaders, backdrop_id, commit, content, inner_radius));
             } else {
                 let els = c.render_window(renderer, origin, scale, look.alpha);
+                let colors = c.surface().map(|s| self.colors_on(m, &s)).unwrap_or_default();
                 for e in els {
                     let e = RescaleRenderElement::from_element(e, origin, z);
-                    out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
+                    out.push(RoundedElement::wrap(e, shaders, &colors, content, inner_radius, Scale::from(scale)));
                 }
             }
 
@@ -532,7 +638,8 @@ impl Uwc {
                 out.extend(self.solid_border(m, c, o, &look, scale));
                 continue;
             };
-            let blur = self.window_blur(c, o).filter(|_| c.fx.alpha > 0.0 && s.blur.is_some()).map(|b| {
+            let blurs = c.fx.alpha > 0.0 && s.blur.is_some() && content.overlaps(picture);
+            let blur = self.window_blur(c, o).filter(|_| blurs).map(|b| {
                 let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, c.fx.alpha as f32);
                 crate::blur::BlurElement::of_window(&self.blur.cache, s, &b, content, k, p)
             });
@@ -596,7 +703,8 @@ impl Uwc {
             match e {
                 Ok(e) => {
                     let e = RescaleRenderElement::from_element(e, origin, pl.zoom * scale / g.k);
-                    out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
+                    let colors = Colors::default();
+                    out.push(RoundedElement::wrap(e, shaders, &colors, content, inner_radius, Scale::from(scale)));
                 }
                 Err(e) => tracing::warn!("ghost: {e}"),
             }
