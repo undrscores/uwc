@@ -45,6 +45,7 @@ mod output_management;
 mod output_power;
 mod pick;
 mod placement;
+mod pointer_warp;
 mod presentation;
 mod protocol;
 mod protocols;

@@ -39,6 +39,7 @@ use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_group_handle_v1 as ws_group, ext_workspace_handle_v1 as ws_handle,
     ext_workspace_manager_v1 as ws_manager,
 };
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1;
 use wayland_protocols::wp::{
     commit_timing::v1::client::{wp_commit_timer_v1, wp_commit_timing_manager_v1},
     fifo::v1::client::{wp_fifo_manager_v1, wp_fifo_v1},
@@ -281,6 +282,8 @@ struct App {
     /// serial to ack.
     lock_events: Vec<String>,
     lock_serial: Option<u32>,
+    /// Of the last time the pointer came to this client.
+    pointer_serial: u32,
     /// Of the last time the keyboard came to this client.
     key_serial: u32,
     /// The locked modifiers (Num Lock is 0x10, Caps Lock 0x2).
@@ -385,6 +388,7 @@ impl Client {
             popup_done: false,
             lock_events: vec![],
             lock_serial: None,
+            pointer_serial: 0,
             key_serial: 0,
             locked_mods: 0,
             constraint_events: vec![],
@@ -1020,7 +1024,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
         use wl_pointer::Event as E;
         let on = |s| matches!(s, wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed));
         app.pointer.push(match e {
-            E::Enter { surface_x, surface_y, .. } => format!("enter {surface_x},{surface_y}"),
+            E::Enter { serial, surface_x, surface_y, .. } => {
+                app.pointer_serial = serial;
+                format!("enter {surface_x},{surface_y}")
+            }
             E::Leave { .. } => "leave".into(),
             E::Motion { surface_x, surface_y, .. } => format!("motion {surface_x},{surface_y}"),
             E::Button { button, state, .. } => format!("{} {button:#x}", if on(state) { "press" } else { "release" }),
@@ -1056,6 +1063,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
 }
 noop!(export_manager::HyprlandToplevelExportManagerV1);
 noop!(sc_manager::ZwlrScreencopyManagerV1);
+noop!(wp_pointer_warp_v1::WpPointerWarpV1);
 noop!(xdg_activation_v1::XdgActivationV1);
 noop!(ext_idle_notifier_v1::ExtIdleNotifierV1);
 noop!(wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1);
@@ -4027,6 +4035,63 @@ fn pointer_constraints_activate_over_the_window() {
     // A lock takes over: the cursor is held still and the client reads the deltas.
     let _locked = manager.lock_pointer(&w.surface, &pointer, None, Lifetime::Oneshot, &qh, ());
     c.wait_constraint("locked");
+}
+
+#[test]
+fn a_program_can_put_the_pointer_elsewhere_on_its_window() {
+    let mut uwc = Uwc::start("pointerwarp", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }"));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let w = c.window("A", 300, 200);
+    // The window without the shadow its program draws around it.
+    w.xdg.set_window_geometry(10, 20, 280, 160);
+    w.surface.commit();
+    c.sync();
+    let id = win(&uwc.state(), "A")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok("home");
+    uwc.ok("zoom 0.5 0 0");
+    let seat = c.bind_seat();
+    let pointer = seat.get_pointer(&qh, ());
+    let warp: wp_pointer_warp_v1::WpPointerWarpV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    c.sync();
+    let mut other = uwc.connect();
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 100.0, 100.0);
+    c.sync();
+    let serial = c.app.pointer_serial;
+    c.app.pointer.clear();
+    // 50,60 on the surface is 40,40 on the window, which is at 50,50 on the screen at half its size.
+    warp.warp_pointer(&w.surface, &pointer, 50.0, 60.0, serial);
+    c.sync();
+    assert_eq!(cursor(&uwc.state()), (70.0, 70.0));
+    c.sync();
+    assert_eq!(c.app.pointer, ["motion 50,60"], "and hears of it like of any other move");
+    // Not with another serial, not off the surface, and not for a program that does not have the pointer.
+    warp.warp_pointer(&w.surface, &pointer, 80.0, 80.0, serial + 1);
+    warp.warp_pointer(&w.surface, &pointer, 300.0, 80.0, serial);
+    c.sync();
+    let (seat, oh) = (other.bind_seat(), other.queue.handle());
+    let own = seat.get_pointer(&oh, ());
+    let sneaky: wp_pointer_warp_v1::WpPointerWarpV1 = other.globals.bind(&oh, 1..=1, ()).unwrap();
+    let o = other.window("B", 100, 100);
+    let b = win(&uwc.state(), "B")["id"].clone();
+    uwc.ok(&format!("move {b} 1000 800"));
+    p.to(&mut uwc, 70.0, 70.0);
+    sneaky.warp_pointer(&o.surface, &own, 10.0, 10.0, serial);
+    other.sync();
+    assert_eq!(cursor(&uwc.state()), (70.0, 70.0));
+
+    // The other way a program does it: hold the pointer, say where it should be, let go.
+    use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1 as constraints;
+    let manager: constraints::ZwpPointerConstraintsV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let lock = manager.lock_pointer(&w.surface, &pointer, None, constraints::Lifetime::Oneshot, &qh, ());
+    c.wait_constraint("locked");
+    lock.set_cursor_position_hint(110.0, 120.0);
+    w.surface.commit();
+    lock.destroy();
+    c.sync();
+    assert_eq!(cursor(&uwc.state()), (100.0, 100.0));
 }
 
 #[test]

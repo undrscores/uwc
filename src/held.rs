@@ -52,6 +52,28 @@ impl Uwc {
         })
     }
 
+    /// The same for a surface its client named: the one the pointer is on or held by, or a window's main surface.
+    pub fn hold_surface(&self, surface: &WlSurface) -> Option<Held> {
+        let here = self.press.clone().filter(|h| h.surface == *surface);
+        here.or_else(|| self.hold(self.cursor).filter(|h| h.surface == *surface)).or_else(|| {
+            let c = self.clients.iter().find(|c| c.surface().as_ref() == Some(surface) && self.visible(c))?;
+            let mon = self.mon_of(c);
+            let pl = self.place_on(mon, c, &c.fx);
+            let space = if pl.on_canvas { c.canvas } else { pl.origin };
+            // The window may start inside its surface (a shadow of its own around it).
+            let offset = P::default() - c.geo_loc().to_f64();
+            Some(Held { surface: surface.clone(), origin: space + offset, mon, at: At::Window { id: c.id, offset } })
+        })
+    }
+
+    /// The other way around: where `at`, in a held surface's px, is on the screen.
+    pub fn held_on_screen(&self, h: &Held, at: P) -> Option<P> {
+        let (corner, right) = (self.held_at(h, (0.0, 0.0).into())?, self.held_at(h, (1.0, 0.0).into())?);
+        // That is where the screen's corner is on the surface, and how much of it a screen px is.
+        let per_px = right.x - corner.x;
+        Some(((at.x - corner.x) / per_px, (at.y - corner.y) / per_px).into())
+    }
+
     /// Where `pos` (screen px) is on a held surface, in its px. None when the surface is gone.
     pub fn held_at(&self, h: &Held, pos: P) -> Option<P> {
         if !h.surface.is_alive() || h.mon >= self.monitors.len() {
