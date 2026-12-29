@@ -105,7 +105,13 @@ impl Uwc {
             }
         }
         self.popups.cleanup();
-        w.backend.window().request_redraw();
         self.backend = Backend::Winit(w);
+    }
+
+    /// Ask the host for a frame if there is something to draw. (Asked for all the time, it answers all the time.)
+    pub fn winit_wake(&self) {
+        if let (Backend::Winit(w), true) = (&self.backend, self.redraw) {
+            w.backend.window().request_redraw();
+        }
     }
 }

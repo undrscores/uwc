@@ -600,6 +600,14 @@ def titles():
     check("under what covers it", lambda: colors(200, 125), ("", ""))
     cmd("set title-below-zoom 0")
     check("off", lambda: colors(300, 175), ("", ""))
+    # Nothing happens now, so nothing is to be done. (Asking the host for frames all the time took a whole core.)
+    def ticks():
+        fields = open(f"/proc/{uwc_proc.pid}/stat").read().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+    settled(); settle()
+    before = ticks()
+    time.sleep(1)
+    check("at rest it uses no CPU", ticks() - before < 0.2 * os.sysconf("SC_CLK_TCK"), True)
 
 
 def glass():

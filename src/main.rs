@@ -334,6 +334,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
             event_loop.run(None, &mut *state, |state| {
                 state.vrr_update();
                 state.udev_render();
+                state.winit_wake();
                 if state.turn_changed() {
                     state.sync_scales();
                     state.x11_sync();
