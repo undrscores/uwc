@@ -391,8 +391,7 @@ impl Uwc {
                 x: self.cursor.x.round() as i64,
                 y: self.cursor.y.round() as i64,
                 shape: self.cursor_shape(),
-                hidden: self.pointer_locked()
-                    || matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Hidden),
+                hidden: self.cursor_hidden(),
                 under: self.under_name(self.cursor),
             },
             windows,

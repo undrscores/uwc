@@ -67,6 +67,7 @@ impl Uwc {
     pub fn key(&mut self, code: Keycode, state: KeyState, time: u32) {
         let pressed = state == KeyState::Pressed;
         let kb = self.keyboard();
+        let mut typed = false;
         let take = kb.input::<Take, _>(self, code, state, SERIAL_COUNTER.next_serial(), time, |state, mods, key| {
             if !pressed {
                 let taken = state.keys.taken.contains(&code);
@@ -78,9 +79,15 @@ impl Uwc {
                     state.keys.taken.push(code);
                     FilterResult::Intercept(take)
                 }
-                None => FilterResult::Forward,
+                None => {
+                    typed = !key.modified_sym().is_modifier_key();
+                    FilterResult::Forward
+                }
             }
         });
+        if typed && self.config.cursor_hide_typing {
+            self.cursor_hide();
+        }
         // Letting go of the key, or changing the modifiers, ends its repeat; so does another bind.
         let mods = mods_of(&kb.modifier_state());
         let ended = |r: &Repeat| (r.code == code && !pressed) || r.mods != mods || matches!(take, Some(Take::Run(_)));

@@ -420,6 +420,9 @@ pub struct Config {
     /// xcursor theme ("" = $XCURSOR_THEME, else "default") and size in px.
     pub cursor_theme: String,
     pub cursor_size: u32,
+    /// Hide the pointer image while a client gets keys, and after this long without use (0 = never).
+    pub cursor_hide_typing: bool,
+    pub cursor_hide_ms: f64,
     /// Real session only: use the GPU's cursor plane for the pointer.
     pub hardware_cursor: bool,
     /// Real session only: let a fullscreen-sized client buffer go straight to the screen.
@@ -600,6 +603,8 @@ impl Config {
             new_window_offset: 32,
             cursor_theme: String::new(),
             cursor_size: 24,
+            cursor_hide_typing: false,
+            cursor_hide_ms: 0.0,
             hardware_cursor: true,
             direct_scanout: true,
             explicit_sync: true,

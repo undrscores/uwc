@@ -2,7 +2,10 @@
 //! (the config's `cursor-theme` / `cursor-size`), a built-in arrow when no theme has one, or the
 //! surface a client set with `wl_pointer.set_cursor`.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::renderer::gles::GlesRenderer,
@@ -16,6 +19,7 @@ use smithay::{
         },
     },
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
+    reexports::calloop::timer::{TimeoutAction, Timer},
     utils::{IsAlive, Logical, Physical, Point, Scale, Transform},
     wayland::compositor::with_states,
 };
@@ -169,9 +173,65 @@ fn arrow(px: u32) -> CursorImage {
     CursorImage { buffer, hotspot: (0, 0) }
 }
 
+/// Whether the pointer image is out of the way, and when the pointer was last used.
+pub struct Presence {
+    /// Not shown until the pointer is used again.
+    pub away: bool,
+    last: Instant,
+    /// A timer runs that will look at `last`.
+    armed: bool,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Presence { away: false, last: Instant::now(), armed: false }
+    }
+}
+
 impl Uwc {
-    /// The shape shown, unless a client draws the pointer itself or hid it.
+    /// A mouse, touchpad or pen moved or pressed something: the pointer is there again.
+    pub fn cursor_used(&mut self) {
+        self.cursor_presence.last = Instant::now();
+        if std::mem::take(&mut self.cursor_presence.away) {
+            self.damage();
+        }
+        if self.config.cursor_hide_ms > 0.0 && !self.cursor_presence.armed {
+            self.cursor_presence.armed = true;
+            let wait = Duration::from_millis(self.config.cursor_hide_ms as u64);
+            let _ = self.loop_handle.insert_source(Timer::from_duration(wait), |_, _, state| {
+                // The option as it is by now: 0 turned it off.
+                let wait = Duration::from_millis(state.config.cursor_hide_ms as u64);
+                if !wait.is_zero() {
+                    let left = wait.saturating_sub(state.cursor_presence.last.elapsed());
+                    if !left.is_zero() || !state.buttons_down.is_empty() {
+                        return TimeoutAction::ToDuration(left.max(Duration::from_millis(100)));
+                    }
+                    state.cursor_hide();
+                }
+                state.cursor_presence.armed = false;
+                TimeoutAction::Drop
+            });
+        }
+    }
+
+    /// Typing, a finger on the screen, or nothing for `cursor-hide-ms`: the image goes until the pointer is used.
+    pub fn cursor_hide(&mut self) {
+        if !self.cursor_presence.away && self.buttons_down.is_empty() {
+            self.cursor_presence.away = true;
+            self.damage();
+        }
+    }
+
+    /// Nothing is drawn for the pointer now.
+    pub fn cursor_hidden(&self) -> bool {
+        self.cursor_presence.away || self.pointer_locked() || matches!(self.cursor_status, CursorImageStatus::Hidden)
+    }
+
+    /// The shape shown, unless a client draws the pointer itself or it is hidden.
     pub fn cursor_shape(&self) -> Option<&'static str> {
+        if self.cursor_presence.away {
+            return None;
+        }
         let own = match &self.cursor_status {
             CursorImageStatus::Named(icon) => Some(*icon),
             _ => None,
@@ -187,7 +247,7 @@ impl Uwc {
         scale: f64,
         pos: Point<f64, Logical>,
     ) -> Vec<UwcElement> {
-        if self.pointer_locked() {
+        if self.pointer_locked() || self.cursor_presence.away {
             return vec![];
         }
         let pos: Point<f64, Physical> = (pos.x * scale, pos.y * scale).into();
