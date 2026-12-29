@@ -242,8 +242,8 @@ options {
 //     vrr "fullscreen"           // variable refresh rate (FreeSync, G-Sync): off, on, or only while a fullscreen
 //                                // window is on it, which spares monitors that flicker with it (`uwc msg vrr OUTPUT on`)
 //     hdr                        // HDR mode (`uwc msg hdr OUTPUT on`, the action toggle-hdr): films and games that
-//                                // are made for it get their brightest parts, the rest looks as it did. Only on the
-//                                // video card that draws. New, and not tried on a real monitor yet
+//                                // are made for it get their brightest parts, the rest looks as it did. New, and
+//                                // not tried on a real monitor yet
 //     hdr-white 203              // how bright white is in it, in cd/m² (40-10000): the brightness of your desktop
 //     hdr-peak 1000              // the brightest it can, if the monitor does not say or is wrong about it
 //     mirror "HDMI-A-1"          // show what that monitor shows, as large as it fits, instead of a part of the canvas

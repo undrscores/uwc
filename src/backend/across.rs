@@ -33,6 +33,8 @@ pub struct Picture {
 pub struct Across {
     size: Size<i32, Physical>,
     scale: f64,
+    /// For a monitor in HDR mode: 10 bits a color.
+    fine: bool,
     way: Way,
     tracker: OutputDamageTracker,
     /// What is in the buffers cannot be built on: nothing was drawn yet, or something went wrong on the way.
@@ -44,28 +46,31 @@ pub struct Across {
 enum Way {
     /// A buffer of the card that draws, and what it is for the other one.
     Shared { buffer: Dmabuf, texture: GlesTexture },
-    /// A picture of the card that draws, the same in main memory, and in the other card.
-    Copied { drawn: GlesTexture, pixels: Vec<u8>, texture: GlesTexture },
+    /// A picture of the card that draws, the same in main memory (of this format), and in the other card.
+    Copied { drawn: GlesTexture, format: Fourcc, pixels: Vec<u8>, texture: GlesTexture },
 }
 
-/// Of the buffer they share: without transparency, as it is all there is on the monitor.
-const FORMAT: Fourcc = Fourcc::Xrgb8888;
-/// In main memory: what can be read back everywhere.
-const COPY: Fourcc = Fourcc::Argb8888;
+/// Of the buffer they share, the first that both can use: without transparency, as it is all there is on the monitor.
+const FORMATS: &[Fourcc] = &[Fourcc::Xrgb8888];
+const FINE: &[Fourcc] = &[Fourcc::Xrgb2101010, Fourcc::Xbgr2101010];
+/// In the card that draws, and in main memory: what can be read back everywhere. 4 bytes a pixel.
+const COPY: (Fourcc, Fourcc) = (Fourcc::Abgr8888, Fourcc::Argb8888);
+const FINE_COPY: (Fourcc, Fourcc) = (Fourcc::Abgr2101010, Fourcc::Abgr2101010);
 
 impl Across {
-    /// `from` draws, with buffers of `gbm`, and `to` shows.
+    /// `from` draws, with buffers of `gbm`, and `to` shows; in 10 bits if `fine`.
     pub fn new(
         from: &mut GlesRenderer,
         gbm: &GbmDevice<DrmDeviceFd>,
         to: &mut GlesRenderer,
         picture: Picture,
+        fine: bool,
     ) -> Result<Across, String> {
         let Picture { size, scale, .. } = picture;
         let shared = if std::env::var("UWC_GPU_COPY").is_ok_and(|v| v == "memory") {
             Err("UWC_GPU_COPY says so".to_string())
         } else {
-            Way::shared(from, gbm, to, size)
+            Way::shared(from, gbm, to, size, if fine { FINE } else { FORMATS })
         };
         let way = match shared {
             Ok(way) => {
@@ -74,15 +79,17 @@ impl Across {
             }
             Err(e) => {
                 tracing::info!("the picture goes from card to card through main memory: {e}");
-                Way::copied(from, to, size)?
+                let copied = Way::copied(from, to, size, if fine { FINE_COPY } else { COPY });
+                // (Better coarse than nothing.)
+                copied.or_else(|e| if fine { Way::copied(from, to, size, COPY) } else { Err(e) })?
             }
         };
         let tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
-        Ok(Across { size, scale, way, tracker, fresh: true, id: Id::new(), damage: DamageBag::default() })
+        Ok(Across { size, scale, fine, way, tracker, fresh: true, id: Id::new(), damage: DamageBag::default() })
     }
 
-    pub fn fits(&self, picture: Picture) -> bool {
-        self.size == picture.size && self.scale == picture.scale
+    pub fn fits(&self, picture: Picture, fine: bool) -> bool {
+        self.size == picture.size && self.scale == picture.scale && self.fine == fine
     }
 
     /// Draw what changed in `elements` (front to back) with `from`, and hand it to `to`. The buffer must not be on its
@@ -107,7 +114,7 @@ impl Across {
                 }
                 (texture, drawn.damage.cloned())
             }
-            Way::Copied { drawn: target, pixels, texture } => {
+            Way::Copied { drawn: target, format, pixels, texture } => {
                 let mut fb = from.bind(target).map_err(|e| format!("bind: {e}"))?;
                 let drawn = self.tracker.render_output(from, &mut fb, age, elements, picture.clear);
                 let changed = drawn.map_err(|e| format!("render: {e:?}"))?.damage.cloned();
@@ -115,7 +122,7 @@ impl Across {
                     // One piece, with all that changed in it.
                     let piece = changed.iter().copied().reduce(Rectangle::merge).unwrap_or(all);
                     let piece = to_buffer(piece.intersection(all).unwrap_or(all));
-                    let mapping = from.copy_framebuffer(&fb, piece, COPY).map_err(|e| format!("read: {e}"))?;
+                    let mapping = from.copy_framebuffer(&fb, piece, *format).map_err(|e| format!("read: {e}"))?;
                     let read = from.map_texture(&mapping).map_err(|e| format!("map: {e}"))?;
                     paste(pixels, self.size.w, read, piece);
                     to.update_memory(texture, pixels, piece).map_err(|e| format!("write: {e}"))?;
@@ -138,20 +145,19 @@ impl Way {
         gbm: &GbmDevice<DrmDeviceFd>,
         to: &mut GlesRenderer,
         size: Size<i32, Physical>,
+        formats: &[Fourcc],
     ) -> Result<Way, String> {
         // (Not `Invalid`: that is whatever a driver likes, and here there are two.)
         let read = to.dmabuf_formats();
         let write = from.egl_context().dmabuf_render_formats();
-        let modifiers: Vec<Modifier> = read
-            .intersection(write)
-            .filter(|f| f.code == FORMAT && f.modifier != Modifier::Invalid)
-            .map(|f| f.modifier)
-            .collect();
-        if modifiers.is_empty() {
-            return Err("there is no kind of buffer that both can use".into());
-        }
+        let modifiers = |code: Fourcc| -> Vec<Modifier> {
+            let both = read.intersection(write).filter(|f| f.code == code && f.modifier != Modifier::Invalid);
+            both.map(|f| f.modifier).collect()
+        };
+        let can = |code: &Fourcc| Some((*code, modifiers(*code))).filter(|(_, m)| !m.is_empty());
+        let (format, modifiers) = formats.iter().find_map(can).ok_or("there is no kind of buffer that both can use")?;
         let mut buffer = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING)
-            .create_buffer(size.w as u32, size.h as u32, FORMAT, &modifiers)
+            .create_buffer(size.w as u32, size.h as u32, format, &modifiers)
             .map_err(|e| format!("allocating: {e}"))?
             .export()
             .map_err(|e| format!("exporting: {e}"))?;
@@ -160,12 +166,17 @@ impl Way {
         Ok(Way::Shared { buffer, texture })
     }
 
-    fn copied(from: &mut GlesRenderer, to: &mut GlesRenderer, size: Size<i32, Physical>) -> Result<Way, String> {
+    fn copied(
+        from: &mut GlesRenderer,
+        to: &mut GlesRenderer,
+        size: Size<i32, Physical>,
+        (there, format): (Fourcc, Fourcc),
+    ) -> Result<Way, String> {
         let whole = to_buffer(Rectangle::from_size(size)).size;
-        let drawn = from.create_buffer(Fourcc::Abgr8888, whole).map_err(|e| format!("a texture: {e}"))?;
+        let drawn = from.create_buffer(there, whole).map_err(|e| format!("a texture: {e}"))?;
         let pixels = vec![0; size.w as usize * size.h as usize * 4];
-        let texture = to.import_memory(&pixels, COPY, whole, false).map_err(|e| format!("a texture: {e}"))?;
-        Ok(Way::Copied { drawn, pixels, texture })
+        let texture = to.import_memory(&pixels, format, whole, false).map_err(|e| format!("a texture: {e}"))?;
+        Ok(Way::Copied { drawn, format, pixels, texture })
     }
 }
 

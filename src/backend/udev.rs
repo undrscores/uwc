@@ -226,10 +226,7 @@ impl UdevData {
 
     /// What a monitor can do in HDR mode, or why it has none.
     pub fn hdr(&self, output: &str) -> Result<Can, String> {
-        let (gpu, out) = self.out(output).ok_or("it is not on")?;
-        if gpu.node != self.primary || gpu.second.is_some() {
-            return Err("it is on another GPU than the one that draws".into());
-        }
+        let (_, out) = self.out(output).ok_or("it is not on")?;
         // `UWC_DEBUG_HDR=1`: draw as if the monitor had been told.
         match &out.signal {
             Err(_) if std::env::var_os("UWC_DEBUG_HDR").is_some() => Ok(Can { pq: true, ..Can::default() }),
@@ -239,12 +236,21 @@ impl UdevData {
 
     pub fn set_hdr(&mut self, output: &str, light: Option<Light>) -> Option<Result<(), String>> {
         let active = self.session.is_active();
+        // The picture is made by the card that draws, whatever card the monitor is on.
         let gpu = self.gpu.as_mut()?;
-        let out = gpu.outs.iter_mut().find(|o| o.output.name() == output)?;
+        let is = |o: &&mut Out| o.output.name() == output;
+        let (out, gbm, shows) = match gpu.outs.iter_mut().find(is) {
+            Some(out) => (out, &gpu.gbm, None),
+            None => {
+                self.others.iter_mut().find_map(|g| Some((g.outs.iter_mut().find(is)?, &g.gbm, Some(&g.renderer))))?
+            }
+        };
         if out.pending || out.dark || !active {
             return None;
         }
-        Some(out.set_hdr(&gpu.gbm, &mut gpu.renderer, light.as_ref()))
+        // Find out now whether it can be drawn at all.
+        let encoder = light.map(|_| Encoder::new(&mut gpu.renderer, picture_of(&out.output, [0.0; 4])?)).transpose();
+        Some(encoder.and_then(|e| out.set_hdr(gbm, shows.unwrap_or(&gpu.renderer), e, light.as_ref())))
     }
 
     /// Whether the driver lets frames go to an output without waiting for its refresh.
@@ -294,17 +300,14 @@ impl UdevData {
 }
 
 impl Out {
+    /// `encoder` makes the pictures from now on. `gbm` and `renderer` are those of its own card.
     fn set_hdr(
         &mut self,
         gbm: &GbmDevice<DrmDeviceFd>,
-        renderer: &mut GlesRenderer,
+        renderer: &GlesRenderer,
+        encoder: Option<Encoder>,
         light: Option<&Light>,
     ) -> Result<(), String> {
-        // Find out now whether it can be drawn at all.
-        let encoder = match light {
-            Some(_) => Some(Encoder::new(renderer, picture_of(&self.output, [0.0; 4])?)?),
-            None => None,
-        };
         // (Another amount of light only: the same pictures.)
         if light.is_some() != self.encoder.is_some() {
             self.set_depth(gbm, renderer, light.is_some());
@@ -1279,10 +1282,10 @@ fn draw_across(
     elements: &[UwcElement],
     clear: [f32; 4],
 ) -> Result<bool, String> {
-    let picture = picture_of(&out.output, clear)?;
-    if !out.across.as_ref().is_some_and(|a| a.fits(picture)) {
+    let (picture, fine) = (picture_of(&out.output, clear)?, out.encoder.is_some());
+    if !out.across.as_ref().is_some_and(|a| a.fits(picture, fine)) {
         tracing::info!("output {} is on another GPU than the one that draws", out.output.name());
-        out.across = Some(Across::new(renderer, gbm, shows, picture)?);
+        out.across = Some(Across::new(renderer, gbm, shows, picture, fine)?);
     }
     let shown = [out.across.as_mut().unwrap().draw(renderer, shows, elements, picture)?];
     // No planes: there is one picture, and it is not in the memory of this card.
