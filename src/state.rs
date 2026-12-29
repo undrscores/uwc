@@ -1,7 +1,7 @@
 //! Compositor state: `Uwc`, which owns everything, and the window list. Protocol handlers live in `handlers.rs`,
 //! input in `input.rs`, drawing in `render.rs`, the control socket in `ipc.rs`; see docs/HACKING.md for the rest.
 
-use std::{ffi::OsString, sync::Arc, time::Instant};
+use std::{cell::RefCell, ffi::OsString, rc::Rc, sync::Arc, time::Instant};
 
 use smithay::{
     backend::renderer::element::Id,
@@ -149,6 +149,8 @@ pub struct Uwc {
     pub animating: bool,
     /// When the eased view move last stepped.
     pub anim_stepped: Instant,
+    pub timing: crate::timing::Timing,
+    pub decos: RefCell<crate::rules::DecoCache>,
     pub ipc: Ipc,
 }
 
@@ -258,6 +260,8 @@ impl Uwc {
             pictures: Default::default(),
             animating: false,
             anim_stepped: Instant::now(),
+            timing: Default::default(),
+            decos: Default::default(),
             ipc,
         })
     }
@@ -503,6 +507,7 @@ impl Uwc {
         self.coast.fling = None;
         self.drag.in_motion = false;
         self.captures.drawing = false;
+        self.decos.get_mut().end();
         self.carry_reset();
         self.buttons.consumed = false;
         self.drag.from_client = false;
@@ -587,11 +592,16 @@ impl Uwc {
 
     /// What rules see of a window, and its decoration: the options with every fitting rule applied
     /// (the file's rules, then those added over IPC).
-    pub fn deco_for(&self, c: &Client) -> crate::rules::Deco {
+    pub fn deco_for(&self, c: &Client) -> Rc<crate::rules::Deco> {
+        if let Some(deco) = self.decos.borrow().get(c.id) {
+            return deco;
+        }
         let (app_id, title) = (c.app_id(), c.title());
         let f = self.facts(c, &app_id, &title);
         let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.config_file.ipc_rules).collect();
-        crate::rules::resolve_deco(&self.config.deco, &rules, &f, &self.config.vars)
+        let deco = Rc::new(crate::rules::resolve_deco(&self.config.deco, &rules, &f, &self.config.vars));
+        self.decos.borrow_mut().put(c.id, &deco);
+        deco
     }
 
     pub fn facts<'a>(&self, c: &Client, app_id: &'a str, title: &'a str) -> crate::rules::Facts<'a> {

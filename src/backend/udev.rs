@@ -14,7 +14,7 @@
 use std::{
     os::fd::OwnedFd,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, Context, Result};
@@ -936,6 +936,7 @@ impl Uwc {
         }
         let elements = self.frame_elements(renderer, m);
         let clear = self.tag_look().0;
+        let started = Instant::now();
         let drawn = match across {
             None => {
                 let frame = out.drm_output.render_frame(renderer, &elements, clear, flags);
@@ -943,6 +944,7 @@ impl Uwc {
             }
             Some((gbm, shows)) => draw_across(out, renderer, gbm, shows, &elements, clear),
         };
+        self.timing.draw.since(started);
         let queued = match drawn {
             Ok(true) => match out.drm_output.queue_frame(self.take_feedback(&out.output)) {
                 Ok(()) => {

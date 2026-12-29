@@ -23,7 +23,6 @@ use smithay::{
 
 use crate::{
     client::{Client, Shell},
-    stack::Pass,
     state::Uwc,
 };
 
@@ -37,17 +36,14 @@ impl Uwc {
         if !mon.powered || self.is_locked() || !self.visible_on(m, c) {
             return false;
         }
-        // Under a fullscreen window there is only its background.
-        if self.in_pass(m, Pass::Fullscreen).next().is_some() && self.in_pass(m, Pass::Canvas).any(|o| o.id == c.id) {
-            return false;
-        }
         let at = self.place_on(m, c, &c.fx);
         let of = c.extent().to_f64();
         let shown: Rectangle<f64, Logical> = Rectangle::new(
             (at.origin.x + of.loc.x * at.zoom, at.origin.y + of.loc.y * at.zoom).into(),
             (of.size.w * at.zoom, of.size.h * at.zoom).into(),
         );
-        shown.overlaps(Rectangle::from_size(mon.size.to_f64()))
+        // (Under a fullscreen window there is only its background.)
+        shown.overlaps(Rectangle::from_size(mon.size.to_f64())) && !self.is_under_fullscreen(m, c)
     }
 
     /// Some monitor shows the window.

@@ -1,6 +1,8 @@
 //! Nested backend: uwc as a window in another Wayland (or X11) session. Mouse and keyboard come from
 //! that window. uwc draws its own pointer (as in a real session), so the host's is hidden.
 
+use std::time::Instant;
+
 use smithay::{
     backend::{
         egl::EGLContext,
@@ -116,7 +118,10 @@ impl Uwc {
             let damage = match w.backend.bind() {
                 Ok((renderer, mut fb)) => {
                     let elements = self.frame_elements(renderer, 0);
-                    match w.tracker.render_output(renderer, &mut fb, age, &elements, self.tag_look().0) {
+                    let started = Instant::now();
+                    let drawn = w.tracker.render_output(renderer, &mut fb, age, &elements, self.tag_look().0);
+                    self.timing.draw.since(started);
+                    match drawn {
                         Ok(r) => {
                             if r.damage.is_some_and(|d| !d.is_empty()) {
                                 self.captures.frames_drawn += 1;

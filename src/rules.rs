@@ -16,7 +16,7 @@
 //! while decoration settings apply live and follow the window's state (`focused`, `tag`, `pinned`,
 //! `fullscreen`, `maximized`, `above`, `widget`, `urgent` matchers are re-checked whenever drawing); `exclude` exists.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use anyhow::{anyhow, bail, Context, Result};
 
@@ -151,29 +151,29 @@ pub fn parse_gradient(n: &Node, vars: &HashMap<String, String>) -> Result<Option
 
 /// `*` matches any run of characters, `?` any one; everything else is literal. No wildcards = exact.
 pub fn glob(pattern: &str, s: &str) -> bool {
-    let (p, s): (Vec<char>, Vec<char>) = (pattern.chars().collect(), s.chars().collect());
-    let (mut pi, mut si) = (0, 0);
-    let (mut star, mut mark) = (None, 0);
-    while si < s.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
-            pi += 1;
-            si += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            mark = si;
-            pi += 1;
-        } else if let Some(st) = star {
-            pi = st + 1;
-            mark += 1;
-            si = mark;
-        } else {
-            return false;
+    // (Every rule comes here for every window, often: no allocations.)
+    let (mut pattern, mut rest) = (pattern.chars(), s.chars());
+    // What comes after the last `*`, and where in the text that was tried.
+    let mut star: Option<(std::str::Chars, std::str::Chars)> = None;
+    loop {
+        let here = rest.clone();
+        match (pattern.next(), rest.next()) {
+            (Some('*'), _) => {
+                rest = here;
+                star = Some((pattern.clone(), rest.clone()));
+            }
+            (None, None) => return true,
+            (Some(p), Some(c)) if p == '?' || p == c => {}
+            // It does not fit here: the `*` takes one more character, if there is one.
+            _ => {
+                let Some((after, tried)) = &mut star else { return false };
+                if tried.next().is_none() {
+                    return false;
+                }
+                (pattern, rest) = (after.clone(), tried.clone());
+            }
         }
     }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 /// What a rule can look at.
@@ -490,6 +490,34 @@ impl Rule {
     }
 }
 
+/// The decorations that were worked out, kept while a picture is put together: that asks for each several times, and
+/// changes nothing they follow from.
+#[derive(Default)]
+pub struct DecoCache {
+    known: Option<HashMap<u32, Rc<Deco>>>,
+}
+
+impl DecoCache {
+    /// Start with nothing known; `end` it before anything changes.
+    pub fn begin(&mut self) {
+        self.known = Some(HashMap::new());
+    }
+
+    pub fn end(&mut self) {
+        self.known = None;
+    }
+
+    pub fn get(&self, window: u32) -> Option<Rc<Deco>> {
+        self.known.as_ref()?.get(&window).cloned()
+    }
+
+    pub fn put(&mut self, window: u32, deco: &Rc<Deco>) {
+        if let Some(known) = &mut self.known {
+            known.insert(window, deco.clone());
+        }
+    }
+}
+
 /// The decoration for a window: the options, then every fitting rule's settings in order.
 pub fn resolve_deco(base: &Deco, rules: &[&Rule], f: &Facts, vars: &HashMap<String, String>) -> Deco {
     let mut d = base.clone();
@@ -618,6 +646,33 @@ mod tests {
         assert!(glob("*", ""));
         assert!(glob("a*b*c", "aXXbYYc"));
         assert!(!glob("a*b*c", "aXXbYY"));
+        assert!(glob("*", "*starred*") && glob("?ñ*", "eñe"));
+        // Every pattern and text of up to five characters, against the definition.
+        fn slow(p: &[char], s: &[char]) -> bool {
+            match (p, s) {
+                ([], _) => s.is_empty(),
+                (['*', p @ ..], _) => (0..=s.len()).any(|n| slow(p, &s[n..])),
+                (_, []) => false,
+                ([a, p @ ..], [b, s @ ..]) => (*a == '?' || a == b) && slow(p, s),
+            }
+        }
+        let all = |of: &[char]| {
+            let mut words = vec![String::new()];
+            let mut from = 0;
+            for _ in 0..5 {
+                let longer: Vec<String> =
+                    words[from..].iter().flat_map(|w| of.iter().map(move |c| format!("{w}{c}"))).collect();
+                from = words.len();
+                words.extend(longer);
+            }
+            words
+        };
+        for p in all(&['a', 'b', '*', '?']) {
+            for s in all(&['a', 'b']) {
+                let (pc, sc): (Vec<char>, Vec<char>) = (p.chars().collect(), s.chars().collect());
+                assert_eq!(glob(&p, &s), slow(&pc, &sc), "{p} on {s}");
+            }
+        }
     }
 
     #[test]

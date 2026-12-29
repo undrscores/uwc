@@ -121,6 +121,7 @@ pub enum Request {
     Minimap,
     /// Every key and mouse bind.
     Binds,
+    Timing,
     Reload,
     Quit,
 }
@@ -190,6 +191,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
     ("binds", "every key and mouse bind: its mode, keys, action and title"),
+    ("timing", "how long uwc took over frames and turns of its event loop since this was last asked"),
     ("reload | quit", ""),
 ];
 
@@ -393,6 +395,7 @@ impl Request {
             "back" | "forward" => none(Request::History { back: cmd == "back" })?,
             "minimap" => none(Request::Minimap)?,
             "binds" => none(Request::Binds)?,
+            "timing" => none(Request::Timing)?,
             "dpms" => {
                 let on = match args.first().copied() {
                     Some("on") => true,
@@ -681,6 +684,11 @@ pub enum Event {
     },
     Binds {
         binds: Vec<crate::bindlist::BindLine>,
+    },
+    Timing {
+        scene: crate::timing::Took,
+        draw: crate::timing::Took,
+        turn: crate::timing::Took,
     },
     Rules {
         file: usize,

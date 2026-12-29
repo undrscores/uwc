@@ -76,6 +76,8 @@ impl Default for Blur {
 
 /// The most a blur reaches, in physical px; keeps the offscreen textures a sane size.
 const MAX_MARGIN: i32 = 256;
+/// The furthest from a blurred box that what is there can matter for it, physical px.
+pub const FARTHEST: f64 = MAX_MARGIN as f64 * 2.0;
 /// The most a blur texture may cover (one side, physical px).
 const MAX_SIDE: i32 = 8192;
 
@@ -114,6 +116,11 @@ impl BlurCache {
         let t: GlesTexture = r.create_buffer(Fourcc::Abgr8888, size).map_err(|e| format!("blur texture: {e}"))?;
         self.textures.insert((window, level), t.clone());
         Ok(t)
+    }
+
+    /// Nothing is blurred.
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
     }
 
     /// Make sure each of `windows` has a stable element id (see `new`, which only reads them).
@@ -451,7 +458,7 @@ impl Uwc {
         let mut keys: Vec<u32> = self
             .clients
             .iter()
-            .filter(|c| self.visible(c) && !c.fullscreen && self.deco_for(c).blur_radius > 0.0)
+            .filter(|c| !c.fullscreen && self.visible(c) && self.deco_for(c).blur_radius > 0.0 && self.drawn(c))
             .map(|c| c.id)
             .collect();
         keys.extend(self.blur.asked.values().map(|b| b.key));

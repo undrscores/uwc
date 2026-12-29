@@ -79,6 +79,7 @@ mod tablet;
 mod tags;
 mod text;
 mod tiling;
+mod timing;
 mod titles;
 mod toplevel_drag;
 mod toplevels;
@@ -346,6 +347,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.vrr_update();
                 state.udev_render();
                 state.winit_wake();
+                let started = std::time::Instant::now();
                 if state.turn_changed() {
                     state.sync_scales();
                     state.x11_sync();
@@ -361,6 +363,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.ext_capture_flush();
                 state.history_note();
                 state.ipc_flush();
+                state.timing.turn.since(started);
                 let _ = state.display_handle.flush_clients();
             })
         }));

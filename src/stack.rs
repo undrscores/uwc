@@ -47,6 +47,16 @@ pub enum Plane {
     Layer(smithay::wayland::shell::wlr_layer::Layer),
 }
 
+/// The pass of window `i`, with the topmost fullscreen window of the monitor at `cover`.
+fn pass_of(cover: Option<usize>, i: usize, c: &Client) -> Pass {
+    match cover {
+        _ if c.fullscreen => Pass::Fullscreen,
+        _ if c.widget => Pass::Canvas,
+        Some(f) if i > f => Pass::Over,
+        _ => Pass::Canvas,
+    }
+}
+
 impl Uwc {
     pub fn visible(&self, c: &Client) -> bool {
         c.mapped && c.minimized == 0 && (c.pin.is_some() || c.tags & self.tagset != 0)
@@ -74,15 +84,17 @@ impl Uwc {
         self.cover_of(m).is_some_and(|f| !self.clients[f + 1..].iter().any(|c| self.visible_on(m, c)))
     }
 
+    /// A fullscreen window hides window `c` on monitor `m`.
+    pub fn is_under_fullscreen(&self, m: usize, c: &Client) -> bool {
+        let Some(cover) = self.cover_of(m) else { return false };
+        let i = self.clients.iter().position(|o| o.id == c.id);
+        i.is_some_and(|i| pass_of(Some(cover), i, c) == Pass::Canvas)
+    }
+
     /// The visible windows of one pass on monitor `m`, topmost first.
     pub fn in_pass(&self, m: usize, pass: Pass) -> impl Iterator<Item = &Client> {
         let cover = self.cover_of(m);
-        let its = move |i: usize, c: &Client| match cover {
-            _ if c.fullscreen => Pass::Fullscreen,
-            _ if c.widget => Pass::Canvas,
-            Some(f) if i > f => Pass::Over,
-            _ => Pass::Canvas,
-        };
+        let its = move |i: usize, c: &Client| pass_of(cover, i, c);
         // The ones kept above come first, widgets last. (Mostly there are none of either.)
         let level = |i: usize| match &self.clients[i] {
             c if c.widget => 0,
