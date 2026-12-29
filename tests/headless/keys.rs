@@ -69,6 +69,26 @@ fn num_lock_can_be_on_from_the_start_and_outlives_a_reload() {
 }
 
 #[test]
+fn a_bar_is_told_that_mod_is_held() {
+    let mut uwc = Uwc::start("mod-held", None);
+    assert_eq!(uwc.state()["mod_held"], false);
+    let mut sub = UnixStream::connect(uwc.dir.join(format!("uwc-{}.sock", uwc.display))).unwrap();
+    sub.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    writeln!(sub, "subscribe").unwrap();
+    let mut lines = BufReader::new(sub).lines();
+    // They hear of it without anything else that changes.
+    let mut until = |held: bool| {
+        while serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap()["mod_held"] != held {}
+    };
+    uwc.ok(&format!("key down {K_SHIFT}"));
+    uwc.ok(&format!("key down {K_SUPER}"));
+    until(true);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    until(false);
+    uwc.ok(&format!("key up {K_SHIFT}"));
+}
+
+#[test]
 fn a_tap_of_a_modifier_and_keys_that_act_when_let_go() {
     let cfg = r"binds {
         Mod { view-tag 3; }

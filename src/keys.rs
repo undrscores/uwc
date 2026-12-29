@@ -93,6 +93,7 @@ impl Uwc {
             released = Some(self.keys.releases.remove(i).1);
         }
         let kb = self.keyboard();
+        let before = kb.modifier_state();
         let mut typed = false;
         let take = kb.input::<Take, _>(self, code, state, SERIAL_COUNTER.next_serial(), time, |state, mods, key| {
             if !pressed {
@@ -127,6 +128,8 @@ impl Uwc {
         if typed && self.config.cursor_hide_typing {
             self.cursor_hide();
         }
+        // (No new frame: only IPC tells it.)
+        self.ipc.dirty |= self.mod_held(&before) != self.mod_held(&kb.modifier_state());
         // Letting go of the key, or changing the modifiers, ends its repeat; so does another bind.
         let mods = mods_of(&kb.modifier_state());
         let ended = |r: &Repeat| (r.code == code && !pressed) || r.mods != mods || matches!(take, Some(Take::Run(_)));

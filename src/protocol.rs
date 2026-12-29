@@ -706,6 +706,8 @@ pub enum Event {
         hints: bool,
         /// The key mode in use (`enter-mode`).
         key_mode: Option<String>,
+        /// The key of `mod` is down: a bar can show for as long as it is.
+        mod_held: bool,
         /// The window switcher while it is up: its windows, last used first, and the one it would go to.
         switcher: Option<Switcher>,
         /// Something in view keeps the screen on (a video, a window with `inhibit-idle`).
