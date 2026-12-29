@@ -548,6 +548,9 @@ pub struct Uwc {
     pub pan_vel: (f64, f64),
     pub pan_sampled: Instant,
     pub touch: crate::touch::TouchState,
+    /// What the pointer's pressed button holds (held.rs), and the pen near a tablet (tablet.rs).
+    pub press: Option<crate::held::Held>,
+    pub pen: Option<crate::tablet::Pen>,
     pub selection_owner: [SelectionOwner; 2],
     pub primary_selection: smithay::wayland::selection::primary_selection::PrimarySelectionState,
     /// Pointer position at the previous step of a pan drag.
@@ -740,6 +743,8 @@ impl Uwc {
             pan_vel: (0.0, 0.0),
             pan_sampled: Instant::now(),
             touch: Default::default(),
+            press: None,
+            pen: None,
             selection_owner: [SelectionOwner::None; 2],
             drag_last: (0.0, 0.0).into(),
             consumed_press: false,
@@ -1600,6 +1605,8 @@ impl Uwc {
         self.drag_from_client = false;
         self.hints_cancel();
         self.touch_cancel();
+        self.press = None;
+        self.pen_away(self.start_time.elapsed().as_millis() as u32);
         self.damage();
     }
 

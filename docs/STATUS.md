@@ -49,7 +49,8 @@ What works (covered by `cargo test`; rendering also checked by eye nested under 
 | uwm config compat: uwm's `grid` option is accepted (in `options` or at the top level) and ignored, so uwm themes load as a whole; the canvas grid is drawn with `background-shader` (see `shaders/`) and snapped to with `snap-grid` | done |
 | keyboard-shortcuts-inhibit (VMs, remote desktop): an inhibitor on the focused surface takes every key; `Mod+Shift+Escape` (`toggle-shortcuts-inhibit`) takes them back and is the one bind that still runs | done |
 | Dialogs: a toplevel with an xdg parent (or X11 transient-for) opens centred over its parent, on its tags and scale, pinned where the parent is pinned, instead of somewhere in the middle of the view | done |
-| Touchscreens: a touch on a window or layer surface goes to its client (and focuses it like a click); on empty canvas one finger drags the view, two pan and pinch-zoom it. Graphics tablets act as an absolute mouse (pen = pointer, tip = left button; no pressure or tilt yet) | done |
+| Touchscreens: a touch on a window or layer surface goes to its client (and focuses it like a click); on empty canvas one finger drags the view, two pan and pinch-zoom it | done, tested with simulated fingers (IPC `touch`) |
+| Drawing tablets (tablet.rs, tablet-v2): a pen over a client that knows pens talks to it directly, with pressure, tilt, distance, rotation, slider, wheel, its own buttons and its own cursor; a stroke that leaves the window goes on in it. Everywhere else a pen is a mouse: over other clients, on empty canvas, for binds, moving windows and focus (tip = left button, pen buttons = right, middle, back). The mouse takes over when it is used while the pen lies on the tablet. The tablet covers all monitors together; it cannot be mapped to one yet. Drag-and-drop with a pen works only where the pen is a mouse | done, tested with a simulated pen (IPC `pen`); **no real tablet has been tried** |
 | Jump to a window: `jump-hints` (Mod+Slash) zooms out, labels every window from the home row (`hint-keys`, `hint-scale`; pixel-font badges, no font stack) and glides to the one you type at the zoom you came from; IPC `jump QUERY` fuzzy-matches app-id and title on any tag (`#ID` for an id), restoring minimized windows; `examples/uwc-jump` feeds it from fuzzel, wofi, rofi or bemenu | done |
 | `uwc doctor`: checks the runtime dir, seat access (logind, elogind or seatd), GPUs and drivers, the NVIDIA modesetting and driver version, input devices, the libraries uwc loads, Xwayland, portals and that the config's spawn binds exist; prints what to fix; exit status 1 on a failure | done |
 | Panic recovery: a panic in the IPC, input, timers or the drawing loop is logged with its backtrace, the half-done state (drags, gestures, hint mode, touches) is dropped and the session carries on; the session file is saved at once, and three panics in ten seconds (or one while drawing) save it and exit. a panic inside a Wayland protocol handler is survived the same way (uwc builds smithay without `use_system_lib`, so wayland-backend's pure Rust server dispatches the handlers and the panic unwinds; the client whose request it was may be left with a half-made object). The session file is still written every 5 s | done |
@@ -71,9 +72,10 @@ What works (covered by `cargo test`; rendering also checked by eye nested under 
 
 **The udev backend has been run on real NVIDIA hardware** (libseat session with VT switching, KMS through smithay's
 `DrmOutputManager`, hardware cursor plane when available, connector hotplug, libinput, linux-dmabuf with feedback).
-Not covered by that run: the dmabuf capture path (`capture-dmabuf`, below), a real Flatpak sandbox, and tablet
-pressure and tilt. Limits: one GPU. Multiple outputs are scanned out per connector, each with its own view of the
-shared canvas.
+Not covered by that run: the dmabuf capture path (`capture-dmabuf`, below), a real Flatpak sandbox, tablets, more than
+one monitor, and the connector handling as rewritten since for monitor positions (an output is only set up again when
+its mode, scale or transform changes). Limits: one GPU. Multiple outputs are scanned out per connector, each with its
+own view of the shared canvas.
 
 ## Roadmap
 
@@ -81,5 +83,6 @@ Not yet (roughly in the order to do them):
 
 1. **Try the dmabuf capture path** (`capture-dmabuf true`) with OBS, wf-recorder and a portal screen share on a real
    GPU, fix what it turns up and make it the default. Window captures are shm only.
-2. **tablet-v2** (pressure and tilt reach clients; pens act as a mouse today). Needs a tablet to test.
+2. **Real hardware for what only simulations have tested**: several monitors (positions, hotplug, one with another
+   scale) and a drawing tablet.
 3. **Multi-GPU.**

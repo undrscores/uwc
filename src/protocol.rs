@@ -20,6 +20,14 @@ pub enum TileCmd {
     Masters(usize),
 }
 
+/// `touch ...`: one finger; screen px.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TouchCmd {
+    Down(f64, f64),
+    Move(f64, f64),
+    Up,
+}
+
 /// A command, as understood by the compositor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
@@ -54,6 +62,9 @@ pub enum Request {
     PinchBegin(u32),
     PinchUpdate(f64, f64, f64),
     PinchEnd(bool),
+    /// Simulate a drawing tablet's pen or a touchscreen's finger (tests, as above).
+    Pen(crate::tablet::PenCmd),
+    Touch(i32, TouchCmd),
     Zoom(f64, Option<(f64, f64)>),
     View(usize),
     ToggleView(usize),
@@ -116,6 +127,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "swipe-begin N | swipe-update DX DY | swipe-end [CANCELLED] | pinch-begin N | pinch-update DX DY SCALE | pinch-end [CANCELLED]",
         "simulate a touchpad gesture (no test backend produces them); what they do is bound in gestures { }",
     ),
+    (
+        crate::tablet::PenCmd::USAGE,
+        "simulate a drawing tablet's pen at a screen point; the axes as tablet-v2 has them, pressure and distance 0 to 1",
+    ),
+    ("touch down|move N X Y | touch up N", "simulate finger N on a touchscreen, at a screen point"),
     ("panto X Y", "put canvas point X,Y at the top-left of the screen"),
     ("zoom Z [X Y]", "set the zoom, keeping screen point X,Y (default: the centre) fixed"),
     ("view TAG | toggleview TAG", "show only TAG / show or hide TAG as well"),
@@ -200,6 +216,16 @@ impl Request {
             "pinch-begin" => Request::PinchBegin(id(0)?),
             "pinch-update" => Request::PinchUpdate(num(0)?, num(1)?, num(2)?),
             "pinch-end" => Request::PinchEnd(flag(0)?),
+            "pen" => Request::Pen(crate::tablet::PenCmd::parse(&args)?),
+            "touch" => {
+                let act = match (args.first().copied(), args.len()) {
+                    (Some("down"), 4) => TouchCmd::Down(num(2)?, num(3)?),
+                    (Some("move"), 4) => TouchCmd::Move(num(2)?, num(3)?),
+                    (Some("up"), 2) => TouchCmd::Up,
+                    _ => return Err("touch down|move N X Y, touch up N (N is the finger, from 0)".into()),
+                };
+                Request::Touch(id(1)?.min(99) as i32, act)
+            }
             "crash" => none(Request::Crash)?,
             "layout" => match args.first().copied() {
                 Some("next") => Request::Layout(None),
@@ -557,6 +583,9 @@ mod tests {
         assert_eq!(Request::parse("pinch-begin 2"), Ok(Request::PinchBegin(2)));
         assert_eq!(Request::parse("pinch-update 0 0 1.5"), Ok(Request::PinchUpdate(0.0, 0.0, 1.5)));
         assert_eq!(Request::parse("pinch-end true"), Ok(Request::PinchEnd(true)));
+        assert_eq!(Request::parse("touch down 1 20 30.5"), Ok(Request::Touch(1, TouchCmd::Down(20.0, 30.5))));
+        assert_eq!(Request::parse("touch up 0"), Ok(Request::Touch(0, TouchCmd::Up)));
+        assert!(matches!(Request::parse("pen down pressure=0.5"), Ok(Request::Pen(_))));
     }
 
     #[test]
@@ -591,6 +620,11 @@ mod tests {
             "pinch-begin -1",
             "pinch-update 0 0",
             "pinch-end 2",
+            "touch",
+            "touch down 0",
+            "touch up",
+            "pen",
+            "pen down hard",
         ] {
             assert!(Request::parse(bad).is_err(), "should reject: {bad:?}");
         }
@@ -616,6 +650,8 @@ mod tests {
             "pinch-begin",
             "pinch-update",
             "pinch-end",
+            "pen",
+            "touch",
             "jump",
             "crash",
             "layout",
