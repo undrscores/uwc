@@ -495,6 +495,7 @@ impl Uwc {
                 self.deco_commit.increment();
                 self.damage();
             }
+            R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
             R::Rules => {
                 return Self::event(P::Event::Rules { file: self.config.rules.len(), ipc: self.ipc_rules.len() })
             }

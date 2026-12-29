@@ -270,8 +270,8 @@ options {
 // the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows, scale-window and
 // tile-ratio repeat by themselves.
 binds {
-    Mod+T { spawn "foot"; }
-    Mod+Return { spawn "foot"; }
+    Mod+T title="Terminal" { spawn "foot"; }
+    Mod+Return title="Terminal" { spawn "foot"; }
     Mod+Q { close-window; }
     Mod+Shift+Q { quit; }
     Ctrl+Alt+BackSpace { quit; }
@@ -295,6 +295,9 @@ binds {
     // Zoom out, label every window, type a label to glide to that window at the zoom you came from
     // (Escape cancels). From a script: `uwc msg jump QUERY` fuzzy-finds a window by app-id and title.
     Mod+Slash { jump-hints; }
+    // All of these on the screen, until the next key or click. `title="..."` on a bind says what it is called there
+    // (Mod+T title="Terminal" { ... }); title="" leaves it out. `uwc msg binds` has them for a launcher.
+    Mod+F1 { show-binds; }
     // A VM or remote desktop can ask for every key (keyboard-shortcuts-inhibit); this takes them back, and
     // is the one bind that still works while they are held.
     Mod+Shift+Escape { toggle-shortcuts-inhibit; }
@@ -391,19 +394,19 @@ binds {
 
     // Media keys: volume (wireplumber), player (playerctl), backlight (brightnessctl). Each does nothing without
     // its program.
-    XF86AudioRaiseVolume allow-when-locked=true repeat=true { spawn "wpctl" "set-volume" "-l" "1.0" "@DEFAULT_AUDIO_SINK@" "5%+"; }
-    XF86AudioLowerVolume allow-when-locked=true repeat=true { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%-"; }
-    XF86AudioMute allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"; }
-    XF86AudioMicMute allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
-    XF86AudioPlay allow-when-locked=true { spawn "playerctl" "play-pause"; }
-    XF86AudioNext allow-when-locked=true { spawn "playerctl" "next"; }
-    XF86AudioPrev allow-when-locked=true { spawn "playerctl" "previous"; }
-    XF86MonBrightnessUp allow-when-locked=true repeat=true { spawn "brightnessctl" "set" "5%+"; }
-    XF86MonBrightnessDown allow-when-locked=true repeat=true { spawn "brightnessctl" "set" "5%-"; }
+    XF86AudioRaiseVolume title="Volume up" allow-when-locked=true repeat=true { spawn "wpctl" "set-volume" "-l" "1.0" "@DEFAULT_AUDIO_SINK@" "5%+"; }
+    XF86AudioLowerVolume title="Volume down" allow-when-locked=true repeat=true { spawn "wpctl" "set-volume" "@DEFAULT_AUDIO_SINK@" "5%-"; }
+    XF86AudioMute title="Sound off / on" allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SINK@" "toggle"; }
+    XF86AudioMicMute title="Microphone off / on" allow-when-locked=true { spawn "wpctl" "set-mute" "@DEFAULT_AUDIO_SOURCE@" "toggle"; }
+    XF86AudioPlay title="Play / pause" allow-when-locked=true { spawn "playerctl" "play-pause"; }
+    XF86AudioNext title="Next track" allow-when-locked=true { spawn "playerctl" "next"; }
+    XF86AudioPrev title="Previous track" allow-when-locked=true { spawn "playerctl" "previous"; }
+    XF86MonBrightnessUp title="Screen brighter" allow-when-locked=true repeat=true { spawn "brightnessctl" "set" "5%+"; }
+    XF86MonBrightnessDown title="Screen darker" allow-when-locked=true repeat=true { spawn "brightnessctl" "set" "5%-"; }
     // Screenshots: the whole screen to a file in your pictures folder (grim), or an area you select to the
     // clipboard (slurp, wl-copy).
-    Print { spawn "grim"; }
-    Shift+Print { spawn-sh "grim -g \"$(slurp)\" - | wl-copy"; }
+    Print title="Screenshot to a file" { spawn "grim"; }
+    Shift+Print title="Screenshot of an area" { spawn-sh "grim -g \"$(slurp)\" - | wl-copy"; }
 
     // mouse
     Mod+MouseLeft { drag-move; }

@@ -4,6 +4,7 @@
 mod activation;
 mod backend;
 mod background_effect;
+mod bindlist;
 mod blur;
 mod canvas;
 mod capture;

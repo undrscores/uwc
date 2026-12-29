@@ -22,6 +22,8 @@ use crate::{
 const MAX_LINES: usize = 12;
 
 const WHITE: [f32; 4] = [1.0; 4];
+/// Font px from one line of the binds to the next.
+const LINE: i32 = 11;
 const GREY: [f32; 4] = [0.7, 0.7, 0.75, 1.0];
 
 #[derive(Default)]
@@ -32,6 +34,9 @@ pub struct Notices {
     at: Option<Rectangle<f64, Logical>>,
     errors: Drawn,
     mode: Drawn,
+    /// The list of binds is up (`show-binds`).
+    pub binds_shown: bool,
+    binds: Drawn,
 }
 
 /// The last text drawn, kept while it stays the same.
@@ -48,6 +53,47 @@ impl Drawn {
         let (_, buf, w, h) = self.0.as_ref().unwrap();
         (buf, *w, *h)
     }
+}
+
+impl Notices {
+    /// Put the list of binds away; whether it was there.
+    pub fn hide_binds(&mut self) -> bool {
+        std::mem::take(&mut self.binds_shown)
+    }
+}
+
+/// The binds in as many columns as fit in `area` (device px) as large as possible, `px` at most: the text and how
+/// large it is.
+fn bind_columns(rows: &[(String, String)], area: (f64, f64), px: i32, ink: [f32; 4]) -> (Vec<Vec<Span>>, i32) {
+    let wide = |it: &mut dyn Iterator<Item = &String>| it.map(|s| s.chars().count()).max().unwrap_or(0);
+    let keys = wide(&mut rows.iter().map(|r| &r.0));
+    let what = wide(&mut rows.iter().map(|r| &r.1));
+    let gap = 4;
+    let fit = |px: i32, what: usize| {
+        // Keys, two spaces, what they do, and room before the next column.
+        let one = keys + 2 + what;
+        let columns = (area.0 / (6 * px) as f64) as usize;
+        let lines = ((area.1 / px as f64) as usize / LINE as usize).max(1);
+        let n = ((columns + gap) / (one + gap)).max(1).min(rows.len().div_ceil(lines).max(1));
+        (n, rows.len().div_ceil(n), rows.len().div_ceil(n) <= lines)
+    };
+    // Rather cut long commands short than write small.
+    let tries = (1..=px).rev().flat_map(|px| [what.min(40), what.min(30), what.min(24)].map(|w| (px, w)));
+    let (px, what) = tries.into_iter().find(|(px, w)| fit(*px, *w).2).unwrap_or((1, what.min(24)));
+    let (_, high, _) = fit(px, what);
+    let lines = (0..high).map(|l| {
+        let mut line: Vec<Span> = Vec::new();
+        for (k, w) in rows.iter().skip(l).step_by(high) {
+            if !line.is_empty() {
+                line.push((" ".repeat(gap), WHITE));
+            }
+            let w = text::shorten(w, what);
+            line.push((format!("{k:<keys$}  "), ink));
+            line.push((format!("{w:<what$}"), WHITE));
+        }
+        line
+    });
+    (lines.collect(), px)
 }
 
 impl Uwc {
@@ -95,6 +141,22 @@ impl Uwc {
             n.at = Some(Rectangle::new(r.loc + self.origin_of(m), r.size));
         }
 
+        if n.binds_shown {
+            let mode = self.keys.mode.as_deref();
+            let rows = crate::bindlist::rows(&self.config.bind_lines, mode);
+            let area = ((aw - 60.0) * scale, (ah - 80.0) * scale);
+            let accent = self.config.deco.focus_color;
+            let key = format!("{px} {area:?} {accent:?} {mode:?} {} {}", self.config_rev, rows.len());
+            let (buf, w, h) = n.binds.get(key, || {
+                let bright: [f32; 4] = std::array::from_fn(|i| accent[i] * 0.45 + 0.55);
+                let (body, px) = bind_columns(&rows, area, px, bright);
+                let style =
+                    Style { px, pad: 8, leading: LINE - 7, frame: 1, bg: [0.07, 0.07, 0.09, 0.94], border: accent };
+                (body, style)
+            });
+            draw(buf, (ax + aw / 2.0) * scale - w as f64 / 2.0, (ay + ah / 2.0) * scale - h as f64 / 2.0);
+        }
+
         if let Some(mode) = self.keys.mode.as_ref().filter(|_| self.config.show_key_mode) {
             let (bg, fg) = self.label_colors();
             let (buf, w, h) = n.mode.get(format!("{px} {bg:?} {mode}"), || {
@@ -107,7 +169,12 @@ impl Uwc {
     }
 
     /// A click on the errors hides them, until there are others.
+    /// So does one anywhere with the list of binds.
     pub fn notice_click(&mut self, p: Point<f64, Logical>) -> bool {
+        if self.notices.hide_binds() {
+            self.damage();
+            return true;
+        }
         let hit = self.notices.at.is_some_and(|r| r.contains(p));
         if hit {
             self.notices.dismissed = self.all_errors();

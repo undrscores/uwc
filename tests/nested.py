@@ -686,6 +686,36 @@ def cover():
     check("and is there when that is gone", lambda: px(200, 500), (0x30, 0xa0, 0x30))
 
 
+def binds():
+    """The list of binds: up with show-binds, away with the next key or click."""
+    start("message-scale 1\n show-key-mode false\n focus-color \"#30c050\" }\nbinds { Alt+F1 { show-binds; }\n Alt+A title=\"Pan\" { pan-view \"left\"; }\n Alt+R { enter-mode \"m\"; } }\n"
+          "mode \"m\" { A { pan-view \"left\"; }")
+    paint("A", 300, 200, "d03030")
+    cmd("panto 9000 9000"); settled()
+    # The frame of the list, in the middle of the screen (the window is 1280x800).
+    def width():
+        row = shot().crop((0, 400, 1280, 401)).convert("RGB").tobytes()
+        row = [tuple(row[i:i + 3]) for i in range(0, len(row), 3)]
+        at = [x for x, p in enumerate(row) if p == (0x30, 0xc0, 0x50)]
+        return at[-1] - at[0] + 1 if at else 0
+    tap = lambda code: (cmd(f"key down {code}"), cmd(f"key up {code}"))
+    check("no list", width(), 0)
+    cmd("key down 56"); tap(59); cmd("key up 56")
+    # "Alt+F1", two spaces, "enter mode m": 20 characters of 6 px, less the last gap, and 9 px around it.
+    check("three binds", width, 137)
+    tap(45)
+    check("a key puts it away", width, 0)
+    cmd("key down 56"); tap(59); tap(59)
+    check("the same key too", width, 0)
+    x = cmd("state")["monitors"][0]["viewport"]["x"]
+    tap(59); tap(30); cmd("key up 56")
+    check("a bind still runs", lambda: (width(), cmd("state")["monitors"][0]["viewport"]["x"] < x), (0, True))
+    cmd("key down 56"); tap(19); tap(59); cmd("key up 56")
+    check("in a mode it lists that mode", width, (1 + 2 + 13) * 6 - 1 + 18)
+    xdo("click", 1)
+    check("a click puts it away", width, 0)
+
+
 def switcher():
     """Alt+Tab: previews of the windows, live and in their colors, where the picked one has a frame."""
     start("switcher-delay-ms 0\n view-ms 0\n open-ms 0\n focus-color \"#30c050\" }\nbinds { Alt+Tab { switch-windows; }")
@@ -807,7 +837,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, switcher, marks, dnd, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, binds, switcher, marks, dnd, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 
