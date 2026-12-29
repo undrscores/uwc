@@ -8,6 +8,7 @@
 //!     focus        "~/.config/uwc/on-focus"
 //!     tag-change   "pkill -RTMIN+8 waybar"
 //!     urgent       "canberra-gtk-play -i bell"
+//!     lid-close    "uwc msg dpms off"
 //! }
 //! ```
 //!
@@ -23,15 +24,6 @@ use std::process::{Command, Stdio};
 
 use crate::state::Uwc;
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Hooks {
-    pub window_open: String,
-    pub window_close: String,
-    pub focus: String,
-    pub tag_change: String,
-    pub urgent: String,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hook {
     WindowOpen,
@@ -39,86 +31,125 @@ pub enum Hook {
     Focus,
     TagChange,
     Urgent,
+    LidClose,
+    LidOpen,
+    TabletModeOn,
+    TabletModeOff,
 }
 
-impl Hook {
-    fn name(self) -> &'static str {
-        match self {
-            Hook::WindowOpen => "window-open",
-            Hook::WindowClose => "window-close",
-            Hook::Focus => "focus",
-            Hook::TagChange => "tag-change",
-            Hook::Urgent => "urgent",
-        }
-    }
+const NAMES: &[(&str, Hook)] = &[
+    ("window-open", Hook::WindowOpen),
+    ("window-close", Hook::WindowClose),
+    ("focus", Hook::Focus),
+    ("tag-change", Hook::TagChange),
+    ("urgent", Hook::Urgent),
+    ("lid-close", Hook::LidClose),
+    ("lid-open", Hook::LidOpen),
+    ("tablet-mode-on", Hook::TabletModeOn),
+    ("tablet-mode-off", Hook::TabletModeOff),
+];
 
-    fn command(self, h: &Hooks) -> &str {
-        match self {
-            Hook::WindowOpen => &h.window_open,
-            Hook::WindowClose => &h.window_close,
-            Hook::Focus => &h.focus,
-            Hook::TagChange => &h.tag_change,
-            Hook::Urgent => &h.urgent,
-        }
-    }
-}
+/// The command for each event that has one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hooks(Vec<(Hook, String)>);
 
 impl Hooks {
     /// The `hooks { ... }` section: one command per event.
     pub fn parse(node: &crate::kdl::Node) -> anyhow::Result<Hooks> {
         let mut h = Hooks::default();
         for k in &node.kids {
-            let cmd = k
-                .args
-                .first()
-                .and_then(|a| a.as_str())
-                .ok_or_else(|| anyhow::anyhow!("hook `{}` needs a command in quotes (line {})", k.name, k.line))?
-                .to_string();
-            match k.name.as_str() {
-                "window-open" => h.window_open = cmd,
-                "window-close" => h.window_close = cmd,
-                "focus" => h.focus = cmd,
-                "tag-change" => h.tag_change = cmd,
-                "urgent" => h.urgent = cmd,
-                other => anyhow::bail!(
-                    "unknown hook `{other}` (line {}); known: window-open, window-close, focus, tag-change, urgent",
-                    k.line
-                ),
-            }
+            let cmd = k.args.first().and_then(|a| a.as_str());
+            let cmd =
+                cmd.ok_or_else(|| anyhow::anyhow!("hook `{}` needs a command in quotes (line {})", k.name, k.line))?;
+            let Some((_, hook)) = NAMES.iter().find(|(n, _)| *n == k.name) else {
+                let known: Vec<&str> = NAMES.iter().map(|(n, _)| *n).collect();
+                anyhow::bail!("unknown hook `{}` (line {}); known: {}", k.name, k.line, known.join(", "));
+            };
+            h.0.retain(|(x, _)| x != hook);
+            h.0.push((*hook, cmd.to_string()));
         }
         Ok(h)
     }
+
+    pub fn command(&self, hook: Hook) -> Option<&str> {
+        self.0.iter().find(|(h, c)| *h == hook && !c.is_empty()).map(|(_, c)| c.as_str())
+    }
+}
+
+/// A switch in the machine itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Switch {
+    /// On is closed.
+    Lid,
+    /// On is folded over, or without its keyboard.
+    TabletMode,
 }
 
 impl Uwc {
     /// Run the command for `hook`, if one is set, with window `client` (an index) described in its
     /// environment.
     pub fn run_hook(&self, hook: Hook, client: Option<usize>) {
-        let cmd = hook.command(&self.config.hooks);
-        if cmd.is_empty() {
-            return;
-        }
-        let mut c = Command::new("sh");
-        c.args(["-c", cmd])
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env("UWC_SOCKET", &self.ipc.path)
-            .env("UWC_EVENT", hook.name())
-            .env("UWC_TAGSET", self.tagset.to_string())
-            .stdin(Stdio::null());
+        let Some(cmd) = self.config.hooks.command(hook) else { return };
+        let name = NAMES.iter().find(|(_, h)| *h == hook).map_or("", |(n, _)| n);
+        let mut c = self.command("sh");
+        c.args(["-c", cmd]).env("UWC_EVENT", name).env("UWC_TAGSET", self.tagset.to_string());
         if let Some(w) = client.and_then(|i| self.clients.get(i)) {
             c.env("UWC_WINDOW_ID", w.id.to_string())
                 .env("UWC_APP_ID", w.app_id())
                 .env("UWC_TITLE", w.title())
                 .env("UWC_TAGS", w.tags.to_string());
         }
-        match c.spawn() {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            Err(e) => tracing::warn!("hook {}: {e}", hook.name()),
+        run_apart(c, name);
+    }
+
+    /// The lid was closed or opened, or the machine folded into a tablet or back.
+    pub fn switched(&mut self, which: Switch, on: bool) {
+        tracing::info!("{which:?}: {}", if on { "on" } else { "off" });
+        self.run_hook(
+            match (which, on) {
+                (Switch::Lid, true) => Hook::LidClose,
+                (Switch::Lid, false) => Hook::LidOpen,
+                (Switch::TabletMode, true) => Hook::TabletModeOn,
+                (Switch::TabletMode, false) => Hook::TabletModeOff,
+            },
+            None,
+        );
+    }
+
+    /// `program`, to be run in the session: it finds uwc, and has the variables of `environment { }`.
+    pub fn command(&self, program: &str) -> Command {
+        let mut c = Command::new(program);
+        c.env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("UWC_SOCKET", &self.ipc.path)
+            .env("XDG_CURRENT_DESKTOP", "uwc")
+            .stdin(Stdio::null());
+        for (name, value) in &self.config.environment {
+            match value {
+                Some(v) => c.env(name, v),
+                None => c.env_remove(name),
+            };
         }
+        c
+    }
+
+    /// The `startup { }` section, once: everything is up.
+    pub fn run_startup(&mut self) {
+        for action in self.config.startup.clone() {
+            self.run_action(&action);
+        }
+    }
+}
+
+/// Start `c` and leave it to itself; `what` is for the log if it cannot be started.
+pub fn run_apart(mut c: Command, what: &str) {
+    match c.spawn() {
+        // Reap it so it doesn't linger as a zombie.
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => tracing::warn!("{what}: {e}"),
     }
 }
 
@@ -130,7 +161,10 @@ mod tests {
     fn parses_known_hooks_and_rejects_the_rest() {
         let nodes = crate::kdl::parse("hooks {\n window-open \"a\"\n tag-change \"b\"\n}").unwrap();
         let h = Hooks::parse(&nodes[0]).unwrap();
-        assert_eq!((h.window_open.as_str(), h.tag_change.as_str(), h.focus.as_str()), ("a", "b", ""));
+        assert_eq!(
+            [Hook::WindowOpen, Hook::TagChange, Hook::Focus].map(|x| h.command(x)),
+            [Some("a"), Some("b"), None]
+        );
         let bad = crate::kdl::parse("hooks { sunrise \"x\" }").unwrap();
         assert!(Hooks::parse(&bad[0]).unwrap_err().to_string().contains("unknown hook `sunrise`"));
         let none = crate::kdl::parse("hooks { focus }").unwrap();

@@ -742,7 +742,7 @@ def switcher():
     check("the frame is around the second", (green(642, 380), green(378, 380)), (True, False))
     down(15); up(15)
     check("and then the first", lambda: (green(642, 380), green(378, 380)), (False, True))
-    B2 = paint("B", 300, 200, "d03030")
+    paint("C", 300, 200, "d03030")  # not named as another: `paint` waits for the window by its title
     check("a new window does not disturb it", len(cmd("state")["switcher"]["windows"]), 2)
     move(772, 380); xdo("click", 1)
     now = lambda: (cmd("state")["switcher"], cmd("state")["keyboard_focus"])

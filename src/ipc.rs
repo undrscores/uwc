@@ -539,7 +539,7 @@ impl Uwc {
             R::PinchUpdate(dx, dy, scale) => self.gesture_pinch_update(dx, dy, scale, 0.0, 0),
             R::PinchEnd(cancelled) => self.gesture_pinch_end(cancelled, 0),
             // These can click and type into any program, which the control socket is otherwise not able to.
-            R::Pen(_) | R::Touch(..) | R::Key(..) if std::env::var_os("UWC_DEBUG_INPUT").is_none() => {
+            R::Pen(_) | R::Touch(..) | R::Key(..) | R::Switch(..) if std::env::var_os("UWC_DEBUG_INPUT").is_none() => {
                 return Err("only available with UWC_DEBUG_INPUT=1 in uwc's environment".into());
             }
             R::Key(code, down) => {
@@ -551,6 +551,7 @@ impl Uwc {
                 // xkb codes are evdev's plus 8.
                 self.key((code + 8).into(), state, self.start_time.elapsed().as_millis() as u32);
             }
+            R::Switch(which, on) => self.switched(which, on),
             R::Pen(cmd) => cmd.run(self),
             R::Touch(finger, act) => {
                 use crate::protocol::TouchCmd;

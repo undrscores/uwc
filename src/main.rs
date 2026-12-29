@@ -268,6 +268,7 @@ fn run() -> Result<()> {
         state.ipc.path.display()
     );
 
+    state.run_startup();
     if let Some(cmd) = &args.startup {
         state.spawn("sh", &["-c".to_string(), cmd.clone()]);
     }

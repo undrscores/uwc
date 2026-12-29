@@ -477,6 +477,10 @@ pub struct Config {
     /// `gestures { }` entries; starts as the defaults and file entries replace per key.
     pub gestures: Vec<GestureEntry>,
     pub hooks: crate::hooks::Hooks,
+    /// What to do once uwc is up.
+    pub startup: Vec<Action>,
+    /// Variables for the programs uwc starts; `None` takes one away.
+    pub environment: Vec<(String, Option<String>)>,
     /// `hot-zones { top-left { action; } ... }`.
     pub hot_zones: Vec<(crate::hotzones::Zone, Action)>,
     pub hot_zone_size: f64,
@@ -655,6 +659,8 @@ impl Config {
             bind_lines: Vec::new(),
             gestures: default_gestures(),
             hooks: Default::default(),
+            startup: Vec::new(),
+            environment: Vec::new(),
             hot_zones: Vec::new(),
             hot_zone_size: 2.0,
             per_window_layout: false,
@@ -691,6 +697,18 @@ impl Config {
                 "hooks" => {
                     let hooks = crate::hooks::Hooks::parse(n).with_context(|| format!("hooks (line {})", n.line));
                     cfg.hooks = wrong.unless(hooks).unwrap_or_default();
+                }
+                "startup" => {
+                    for a in &n.kids {
+                        let what = || format!("startup, `{}` (line {})", a.name, a.line);
+                        cfg.startup.extend(wrong.unless(parse_action(a).with_context(what)));
+                    }
+                }
+                "environment" => {
+                    for v in &n.kids {
+                        let what = || format!("environment, `{}` (line {})", v.name, v.line);
+                        cfg.environment.extend(wrong.unless(parse_variable(v).with_context(what)));
+                    }
                 }
                 "gestures" => {
                     for g in &n.kids {
@@ -1262,6 +1280,20 @@ enum Bind {
     Key(KeyBind),
     Mouse(MouseBind),
     Wheel(crate::wheel::WheelBind),
+}
+
+/// One line of `environment { }`: `NAME "value"`, or `NAME null` to take a variable away.
+fn parse_variable(n: &Node) -> Result<(String, Option<String>)> {
+    if n.name.is_empty() || n.name.contains(['=', '\0']) {
+        bail!("not a name for a variable");
+    }
+    let value = match n.args.as_slice() {
+        [Val::Null] => None,
+        [Val::Str(s)] if !s.contains('\0') => Some(s.clone()),
+        [Val::Num(x)] => Some(x.to_string()),
+        _ => bail!("needs one value in quotes, or null to take it away"),
+    };
+    Ok((n.name.clone(), value))
 }
 
 /// One line of `binds { }`: `Mod+T { spawn "foot"; }`, `XF86AudioMute allow-when-locked=true { ... }`.

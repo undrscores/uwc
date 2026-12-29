@@ -5,8 +5,8 @@ use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
         GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
-        PointerButtonEvent, PointerMotionEvent, ProximityState, TabletToolButtonEvent, TabletToolProximityEvent,
-        TabletToolTipEvent, TabletToolTipState,
+        PointerButtonEvent, PointerMotionEvent, ProximityState, SwitchState, SwitchToggleEvent, TabletToolButtonEvent,
+        TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
     },
     input::{
         keyboard::ModifiersState,
@@ -20,6 +20,7 @@ use smithay::{
 
 use crate::{
     config::{Action, ModKey, BTN_LEFT},
+    hooks::Switch,
     keys::mods_of,
     layer::Under,
     state::{Drag, Gesture, Uwc},
@@ -32,6 +33,8 @@ impl Uwc {
         let nothing = match &event {
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } => true,
             InputEvent::Keyboard { event } => event.state() == smithay::backend::input::KeyState::Released,
+            // Nor is closing the lid; opening it is.
+            InputEvent::SwitchToggle { event } => event.state() == SwitchState::On,
             _ => false,
         };
         if !nothing {
@@ -84,6 +87,14 @@ impl Uwc {
                 ptr.frame(self);
             }
             // Drawing tablets (tablet.rs).
+            InputEvent::SwitchToggle { event } => {
+                let which = match event.switch() {
+                    Some(smithay::backend::input::Switch::Lid) => Switch::Lid,
+                    Some(smithay::backend::input::Switch::TabletMode) => Switch::TabletMode,
+                    _ => return,
+                };
+                self.switched(which, event.state() == SwitchState::On);
+            }
             InputEvent::DeviceAdded { device } => self.tablet_added(&device),
             InputEvent::DeviceRemoved { device } => self.tablet_removed(&device),
             InputEvent::TabletToolProximity { event } => {
