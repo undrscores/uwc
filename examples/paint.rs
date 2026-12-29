@@ -25,7 +25,8 @@
 //!                                                     # prints "direct: true" when it hears that a monitor can show
 //!                                                     # that without uwc drawing it, and "direct: false" when not
 //!     cargo run --example paint -- --colors pq "title" 300 200 949494   # a window whose color is in HDR10's numbers
-//!                                                     # (or `p3`, Display P3's, or `linear`, amounts of light)
+//!                                                     # (or `p3`, Display P3's, or `linear`, amounts of light, or
+//!                                                     # those of an ICC profile, `file.icc`)
 
 use std::{io::Write, os::fd::AsFd};
 
@@ -146,10 +147,17 @@ fn main() {
             "p3" => (TransferFunction::Gamma22, Primaries::DisplayP3),
             _ => (TransferFunction::ExtLinear, Primaries::Srgb),
         };
-        let creator = manager.create_parametric_creator(&qh, ());
-        creator.set_tf_named(curve);
-        creator.set_primaries_named(primaries);
-        let description = creator.create(&qh, ());
+        let description = if colors.ends_with(".icc") {
+            let file = std::fs::File::open(colors).unwrap();
+            let creator = manager.create_icc_creator(&qh, ());
+            creator.set_icc_file(file.as_fd(), 0, file.metadata().unwrap().len() as u32);
+            creator.create(&qh, ())
+        } else {
+            let creator = manager.create_parametric_creator(&qh, ());
+            creator.set_tf_named(curve);
+            creator.set_primaries_named(primaries);
+            creator.create(&qh, ())
+        };
         queue.roundtrip(&mut app).unwrap();
         manager.get_surface(&surface, &qh, ()).set_image_description(&description, RenderIntent::Perceptual);
     }
@@ -727,6 +735,7 @@ noop!(wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::
 noop!(wayland_protocols::wp::color_management::v1::client::wp_color_management_surface_v1::WpColorManagementSurfaceV1);
 noop!(wayland_protocols::wp::color_management::v1::client::wp_image_description_v1::WpImageDescriptionV1);
 noop!(wayland_protocols::wp::color_management::v1::client::wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1);
+noop!(wayland_protocols::wp::color_management::v1::client::wp_image_description_creator_icc_v1::WpImageDescriptionCreatorIccV1);
 noop!(
     wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
     wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2,

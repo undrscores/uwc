@@ -46,6 +46,7 @@ pub struct Monitor {
     /// Its frames do not wait for its refresh (tearing.rs).
     pub tearing: bool,
     pub direct: crate::direct::Direct,
+    pub icc: crate::icc::Mode,
     pub hdr: crate::hdr::Mode,
     /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
     pub powered: bool,
@@ -338,6 +339,7 @@ impl Uwc {
                     vrr_wanted: false,
                     tearing: false,
                     direct: Default::default(),
+                    icc: Default::default(),
                     hdr: Default::default(),
                 },
             };

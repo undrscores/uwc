@@ -30,6 +30,8 @@ wayland-backend = "0.3"
 bitflags = "2"
 png = "0.18.1"
 zune-jpeg = "0.5.19"
+# ICC profiles. Without its code for every kind of processor: uwc only makes small tables with it.
+moxcms = { version = "0.8", default-features = false, features = ["any_to_any"] }
 
 [dev-dependencies]
 wayland-client = "0.31"

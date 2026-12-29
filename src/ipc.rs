@@ -379,6 +379,7 @@ impl Uwc {
                     vrr: self.vrr_of(&m.output.name()).word(),
                     vrr_active: m.vrr,
                     hdr: m.hdr.on.map(|l| P::Hdr { white: l.white, peak: l.peak }),
+                    icc: m.icc.file().filter(|_| m.hdr.on.is_none()).map(str::to_string),
                     tearing: m.tearing,
                     direct: m.direct.now,
                     mirrors: {

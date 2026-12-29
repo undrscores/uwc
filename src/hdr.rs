@@ -17,6 +17,7 @@ use crate::{
     backend::across::{Picture, Shown},
     color::{Curve, Description, Primaries},
     deco::Shaders,
+    icc::Table,
     mirror::Mirror,
     state::Uwc,
 };
@@ -114,42 +115,61 @@ impl Can {
     }
 }
 
+/// What the numbers of a monitor are, when they are not those uwc draws with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Numbers {
+    /// HDR10's, with what a night light leaves of red, green and blue.
+    Light(Light, [f64; 3]),
+    /// Those of its ICC profile (icc.rs).
+    Profile(Table),
+}
+
 /// Turns the picture of a monitor into what it understands.
 pub struct Encoder {
     picture: Mirror,
-    /// White, and what a night light leaves of it, for the picture it made last.
-    look: [f32; 3],
+    /// What it made last.
+    made: Option<Numbers>,
 }
 
 impl Encoder {
     pub fn new(renderer: &mut GlesRenderer, picture: Picture) -> Result<Encoder, String> {
         // (Half floats: more than 1, less than 0, and fine enough for the dark parts.)
-        Ok(Encoder { picture: Mirror::new(renderer, picture, Fourcc::Abgr16161616f)?, look: [0.0; 3] })
+        Ok(Encoder { picture: Mirror::new(renderer, picture, Fourcc::Abgr16161616f)?, made: None })
     }
 
     pub fn fits(&self, picture: Picture) -> bool {
         self.picture.fits(picture)
     }
 
-    /// Draw what changed in `elements`; `left` is what a night light leaves of red, green and blue.
+    /// Draw what changed in `elements`.
     pub fn draw<E: RenderElement<GlesRenderer>>(
         &mut self,
         renderer: &mut GlesRenderer,
         elements: &[E],
         picture: Picture,
-        light: Light,
-        left: [f64; 3],
+        numbers: &Numbers,
     ) -> Result<Shown, String> {
-        let program = Shaders::get(renderer).and_then(|s| s.encode).ok_or("no shader for HDR")?;
-        let look = left.map(|l| (light.white / 10000.0 * l.powf(2.2)) as f32);
-        if std::mem::replace(&mut self.look, look) != look {
+        let shaders = Shaders::get(renderer).ok_or("no shaders")?;
+        let matrix = UniformValue::Matrix3x3 { matrices: vec![crate::color::to_bt2020()], transpose: false };
+        let mut uniforms = vec![Uniform::new("u_matrix", matrix)];
+        let (program, table) = match numbers {
+            Numbers::Light(light, left) => {
+                let [r, g, b] = left.map(|l| (light.white / 10000.0 * l.powf(2.2)) as f32);
+                uniforms.push(Uniform::new("u_white", UniformValue::_3f(r, g, b)));
+                (shaders.encode.ok_or("no shader for HDR")?, None)
+            }
+            Numbers::Profile(table) => {
+                uniforms.push(crate::color::table_place());
+                let table = table.texture(renderer).map_err(|e| format!("its table: {e}"))?;
+                (shaders.profile.ok_or("no shader for ICC profiles")?, Some(table))
+            }
+        };
+        if self.made.as_ref() != Some(numbers) {
+            self.made = Some(numbers.clone());
             self.picture.renew();
         }
         let shown = self.picture.draw(renderer, elements, picture, picture.size)?;
-        let matrix = UniformValue::Matrix3x3 { matrices: vec![crate::color::to_bt2020()], transpose: false };
-        let [r, g, b] = look;
-        let uniforms = vec![Uniform::new("u_matrix", matrix), Uniform::new("u_white", UniformValue::_3f(r, g, b))];
-        Ok(shown.through(program, uniforms))
+        Ok(shown.through(program, uniforms, table))
     }
 }
 
@@ -175,6 +195,15 @@ impl Mode {
 }
 
 impl Uwc {
+    /// What monitor `m` is to get, if that is not what uwc draws. (A profile is about the monitor as it is without HDR.)
+    pub fn numbers_of(&self, m: usize) -> Option<Numbers> {
+        let m = self.monitors.get(m)?;
+        match m.hdr.on {
+            Some(light) => Some(Numbers::Light(light, self.white_point(&m.output.name()).unwrap_or([1.0; 3]))),
+            None => m.icc.on.as_ref().map(|s| Numbers::Profile(s.table.clone())),
+        }
+    }
+
     /// The mode the settings ask for on output `name`, if it can have that.
     fn hdr_asked(&self, name: &str) -> Result<Option<Light>, String> {
         let Some(c) = self.config.monitors.iter().find(|c| c.name == name && c.hdr) else { return Ok(None) };

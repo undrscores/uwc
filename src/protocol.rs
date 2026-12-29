@@ -576,6 +576,8 @@ pub struct Monitor {
     pub vrr_active: bool,
     /// The light it gives in HDR mode, in cd/m²: that of white and the most there is. Null when it is not in it.
     pub hdr: Option<Hdr>,
+    /// The file of the ICC profile it is shown with.
+    pub icc: Option<String>,
     /// Its frames do not wait for its refresh now: a fullscreen window is on it that `tearing` lets do so.
     pub tearing: bool,
     /// What it shows now is the picture of a fullscreen program itself, without any drawing (real session only).

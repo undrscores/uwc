@@ -246,6 +246,10 @@ options {
 //                                // not tried on a real monitor yet
 //     hdr-white 203              // how bright white is in it, in cd/m² (40-10000): the brightness of your desktop
 //     hdr-peak 1000              // the brightest it can, if the monitor does not say or is wrong about it
+//     icc "~/monitor.icc"        // the ICC profile of this monitor, e.g. from measuring it with DisplayCAL or from its
+//                                // maker: colors are what they are meant to be, and a monitor with a wide gamut
+//                                // does not make them too bright. The calibration in the file ("vcgt") is done too, no
+//                                // other program is needed for it. Not used in HDR mode
 //     mirror "HDMI-A-1"          // show what that monitor shows, as large as it fits, instead of a part of the canvas
 //                                // of its own. Without that one it is a monitor like any other
 //                                // (`uwc msg mirror OUTPUT OTHER`, or `OUTPUT off`)

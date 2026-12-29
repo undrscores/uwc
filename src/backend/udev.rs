@@ -65,7 +65,7 @@ use super::signal::Signal;
 use super::Backend;
 use crate::{
     config::{AccelProfile, ClickMethod, Config, MonitorConfig, Pointers, ScrollMethod, SendEvents},
-    hdr::{Can, Encoder, Light},
+    hdr::{Can, Encoder, Light, Numbers},
     mirror::Mirror,
     render::UwcElement,
     state::Uwc,
@@ -141,6 +141,8 @@ struct Out {
     /// How to tell the monitor about HDR, or why that cannot be; and what makes its pictures then.
     signal: Result<Signal, String>,
     encoder: Option<Encoder>,
+    /// Its pictures have 10 bits a color, for HDR mode.
+    fine: bool,
     /// The buffers it takes from a program (direct.rs).
     takes: Option<DmabufFeedback>,
 }
@@ -309,12 +311,14 @@ impl Out {
         light: Option<&Light>,
     ) -> Result<(), String> {
         // (Another amount of light only: the same pictures.)
-        if light.is_some() != self.encoder.is_some() {
-            self.set_depth(gbm, renderer, light.is_some());
+        let was = std::mem::replace(&mut self.fine, light.is_some());
+        if self.fine != was {
+            self.set_depth(gbm, renderer);
         }
         if let Ok(signal) = &self.signal {
             if let Err(e) = signal.set(light) {
-                self.set_depth(gbm, renderer, self.encoder.is_some());
+                self.fine = was;
+                self.set_depth(gbm, renderer);
                 return Err(format!("the driver refuses: {e}"));
             }
         }
@@ -322,8 +326,8 @@ impl Out {
         Ok(())
     }
 
-    /// Have its pictures in 10 bits, or in 8 again.
-    fn set_depth(&self, gbm: &GbmDevice<DrmDeviceFd>, renderer: &GlesRenderer, fine: bool) {
+    /// Have its pictures in 10 bits, or in 8 again, as `fine` says.
+    fn set_depth(&self, gbm: &GbmDevice<DrmDeviceFd>, renderer: &GlesRenderer) {
         let modifiers = |code| {
             let all = renderer.egl_context().dmabuf_render_formats();
             all.iter().filter(|f| f.code == code).map(|f| f.modifier).collect::<Vec<_>>()
@@ -332,7 +336,7 @@ impl Out {
             let allocator = GbmAllocator::new(gbm.clone(), SCREEN);
             self.drm_output.with_compositor(|c| c.set_format(allocator, *code, modifiers(*code))).is_ok()
         };
-        let formats: &[Fourcc] = if fine { &FINE } else { &FORMATS };
+        let formats: &[Fourcc] = if self.fine { &FINE } else { &FORMATS };
         match formats.iter().find(|code| set(code)) {
             Some(code) => tracing::info!("output {}: pictures in {code}", self.output.name()),
             None => tracing::warn!("output {}: no picture in {formats:?}, it stays as it is", self.output.name()),
@@ -950,6 +954,7 @@ impl Uwc {
                 mirror,
                 signal,
                 encoder,
+                fine: false,
                 takes,
             });
         }
@@ -1100,24 +1105,19 @@ impl Uwc {
         out.drm_output.with_compositor(|c| c.surface().use_tearing(tearing));
         let started = Instant::now();
         direct &= mirrored.is_none() && across.is_none() && !self.is_locked() && self.covered(m);
-        if let Some(light) = self.monitors.get(m).and_then(|m| m.hdr.on).filter(|_| mirrored.is_none()) {
-            let left = self.white_point(&out.output.name()).unwrap_or([1.0; 3]);
-            direct &= left == [1.0; 3];
-            let as_they_are = match picture_of(&out.output, clear) {
-                Ok(p) if direct => crate::direct::as_they_are(elements, light.white, p.size, p.scale),
+        if let Some(numbers) = self.numbers_of(m).filter(|_| mirrored.is_none()) {
+            let as_they_are = match (&numbers, picture_of(&out.output, clear)) {
+                (Numbers::Light(light, [1.0, 1.0, 1.0]), Ok(p)) if direct => {
+                    crate::direct::as_they_are(elements, light.white, p.size, p.scale)
+                }
                 _ => Err(elements),
             };
             direct = as_they_are.is_ok();
             elements = as_they_are.unwrap_or_else(|elements| {
-                match hdr_picture(&mut out.encoder, renderer, &out.output, &elements, clear, light, left) {
-                    Ok(picture) => vec![UwcElement::Monitor(picture)],
-                    Err(e) => {
-                        tracing::warn!("the HDR picture of {}: {e}", out.output.name());
-                        Vec::new()
-                    }
-                }
+                encoded(&mut out.encoder, renderer, &out.output, elements, &mut clear, &numbers)
             });
-            clear = [0.0, 0.0, 0.0, 1.0];
+        } else {
+            out.encoder = None;
         }
         if mirrored.is_none() {
             self.direct_hint(m, direct, out.takes.as_ref());
@@ -1256,21 +1256,33 @@ fn mirror_picture(
     out.mirror.as_mut().unwrap().draw(renderer, elements, picture, screen)
 }
 
-/// The picture of a monitor in HDR mode, for a backend that puts it there.
-pub fn hdr_picture(
+/// The picture of a monitor in its own numbers, for a backend that puts it there.
+pub fn encoded(
     encoder: &mut Option<Encoder>,
     renderer: &mut GlesRenderer,
     output: &Output,
-    elements: &[UwcElement],
-    clear: [f32; 4],
-    light: Light,
-    left: [f64; 3],
-) -> Result<Shown, String> {
-    let picture = picture_of(output, clear)?;
-    if !encoder.as_ref().is_some_and(|e| e.fits(picture)) {
-        *encoder = Some(Encoder::new(renderer, picture)?);
+    elements: Vec<UwcElement>,
+    clear: &mut [f32; 4],
+    numbers: &Numbers,
+) -> Vec<UwcElement> {
+    let mut draw = || {
+        let picture = picture_of(output, *clear)?;
+        if !encoder.as_ref().is_some_and(|e| e.fits(picture)) {
+            *encoder = Some(Encoder::new(renderer, picture)?);
+        }
+        encoder.as_mut().unwrap().draw(renderer, &elements, picture, numbers)
+    };
+    match draw() {
+        Ok(picture) => {
+            *clear = [0.0, 0.0, 0.0, 1.0];
+            vec![UwcElement::Monitor(picture)]
+        }
+        // The wrong colors are better than no picture.
+        Err(e) => {
+            tracing::warn!("the picture of {} in its own numbers: {e}", output.name());
+            elements
+        }
     }
-    encoder.as_mut().unwrap().draw(renderer, elements, picture, light, left)
 }
 
 /// Draw what changed with `renderer`, and have `shows`, the GPU the monitor is on, put it there; whether it did.
@@ -1282,7 +1294,7 @@ fn draw_across(
     elements: &[UwcElement],
     clear: [f32; 4],
 ) -> Result<bool, String> {
-    let (picture, fine) = (picture_of(&out.output, clear)?, out.encoder.is_some());
+    let (picture, fine) = (picture_of(&out.output, clear)?, out.fine);
     if !out.across.as_ref().is_some_and(|a| a.fits(picture, fine)) {
         tracing::info!("output {} is on another GPU than the one that draws", out.output.name());
         out.across = Some(Across::new(renderer, gbm, shows, picture, fine)?);

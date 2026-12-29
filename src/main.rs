@@ -39,6 +39,7 @@ mod hints;
 mod history;
 mod hooks;
 mod hotzones;
+mod icc;
 mod icon;
 mod idle;
 mod ime;
@@ -358,6 +359,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.vrr_update();
                 state.tearing_update();
                 state.hdr_update();
+                state.icc_update();
                 state.udev_render();
                 state.winit_wake();
                 let started = std::time::Instant::now();

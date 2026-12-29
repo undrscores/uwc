@@ -86,7 +86,7 @@ impl Uwc {
             let corner = deco.menu_corner_radius * k;
             // One that draws its own shadow has its own corners too, and all of that is to be seen.
             let clip = if whole == Some(geo.size) { corner } else { 0.0 };
-            let colors = self.colors_on(o.mon, popup.wl_surface());
+            let colors = self.colors_on(renderer, o.mon, popup.wl_surface());
             out.extend(els.into_iter().map(|e| {
                 let e = RescaleRenderElement::from_element(e, o.at, o.zoom);
                 RoundedElement::wrap(e, shaders, &colors, content, clip, Scale::from(o.scale))

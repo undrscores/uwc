@@ -1272,7 +1272,95 @@ def colors():
     is_about("and an ordinary monitor again", 200, 150, sdr(*[fit(page, 1)] * 3))
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, titles, colors]}
+def profile(primaries, gamma, calibration=None):
+    """An ICC profile (version 2) of a monitor: where its red, green and blue are, and its gamma."""
+    fixed = lambda *v: struct.pack(f">{len(v)}i", *[round(x * 65536) for x in v])
+    # Its colors as amounts of light (XYZ) that make up white, D65, and then as seen with D50 for white (Bradford).
+    from functools import reduce
+    def product(*all):
+        return reduce(lambda a, b: [[sum(x * y for x, y in zip(r, c)) for c in zip(*b)] for r in a], all)
+    def inverse(m):
+        (a, b, c), (d, e, f), (g, h, i) = m
+        det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+        return [[v / det for v in r] for r in [(e * i - f * h, c * h - b * i, b * f - c * e),
+                (f * g - d * i, a * i - c * g, c * d - a * f), (d * h - e * g, b * g - a * h, a * e - b * d)]]
+    scale = lambda v: [[v[r][0] if r == c else 0 for c in range(3)] for r in range(3)]
+    points = list(zip(*[(x / y, 1, (1 - x - y) / y) for x, y in primaries]))
+    d65, d50 = [[0.3127 / 0.329], [1], [0.3583 / 0.329]], [[0.9642], [1], [0.8249]]
+    cones = [(0.8951, 0.2664, -0.1614), (-0.7502, 1.7135, 0.0367), (0.0389, -0.0685, 1.0296)]
+    seen = [[b[0] / a[0]] for a, b in zip(product(cones, d65), product(cones, d50))]
+    colors = list(zip(*product(inverse(cones), scale(seen), cones, points, scale(product(inverse(points), d65)))))
+    curve = b"curv" + struct.pack(">IIHxx", 0, 1, round(gamma * 256))
+    tags = {b"desc": b"desc" + struct.pack(">II5s78x", 0, 5, b"test"), b"cprt": b"text\0\0\0\0none\0\0\0\0"}
+    tags |= {t: b"XYZ \0\0\0\0" + fixed(*v) for t, v in zip([b"wtpt", b"rXYZ", b"gXYZ", b"bXYZ"], [[0.9642, 1, 0.8249], *colors])}
+    tags |= {t: curve for t in [b"rTRC", b"gTRC", b"bTRC"]}
+    if calibration:   # a gamma, the least and the most for each color, for the video card
+        tags[b"vcgt"] = b"vcgt" + struct.pack(">II", 0, 1) + fixed(*calibration)
+    table, data, at = b"", b"", 132 + 12 * len(tags)
+    for name, tag in tags.items():
+        table += name + struct.pack(">II", at + len(data), len(tag))
+        data += tag + b"\0" * (-len(tag) % 4)
+    head = struct.pack(">I4xI4s4s4s12x4s28x12s48x", at + len(data), 0x02400000, b"mntr", b"RGB ", b"XYZ ", b"acsp",
+                       fixed(0.9642, 1, 0.8249))
+    return head + struct.pack(">I", len(tags)) + table + data
+
+
+def icc():
+    """A monitor with an ICC profile and a window with one, against what LittleCMS makes of the same profiles."""
+    from PIL import ImageCms
+    srgb, p3 = [(0.64, 0.33), (0.3, 0.6), (0.15, 0.06)], [(0.68, 0.32), (0.265, 0.69), (0.15, 0.06)]
+    start()
+    files = {}
+    for name, data in [("ours", profile(srgb, 2.2)), ("p3", profile(p3, 1.8)), ("wide", profile(p3, 2.4)),
+                       ("other", profile(srgb, 1.8, [1, 0, 1, 1, 0, 0.5, 1, 0, 0]))]:
+        files[name] = f"{SP}/{name}.icc"
+        open(files[name], "wb").write(data)
+
+    def lcms(color, *through):
+        """A color of the first profile in the numbers of the last."""
+        for a, b in zip(through, through[1:]):
+            t = ImageCms.buildTransform(files[a], files[b], "RGB", "RGB", renderingIntent=1, flags=0x0100)
+            color = ImageCms.applyTransform(Image.new("RGB", (1, 1), color), t).getpixel((0, 0))
+        return color
+
+    def is_like(name, x, y, want, by=3):
+        got = lambda: all(abs(a - b) <= by for a, b in zip(px(x, y), want)) or px(x, y)
+        check(f"{name} is like {want}", got, True)
+
+    plain, photo = (0xc8, 0x50, 0x28), (0xb4, 0x8c, 0x50)
+    spawn([PAINT, "plain", "300", "200", "%02x%02x%02x" % plain])
+    cmd(f"move {win('plain')['id']} 50 50")
+    spawn([PAINT, "--colors", files["p3"], "photo", "300", "200", "%02x%02x%02x" % photo])
+    cmd(f"move {win('photo')['id']} 450 50")
+    is_like("a photo with a profile", 600, 150, lcms(photo, "p3", "ours"))
+    is_like("a window without one", 200, 150, plain, 0)
+
+    config = open(SP + "/scen.kdl").read()
+    def monitor(file):
+        """(In place of the old one at once: uwc may not read half a config.)"""
+        open(SP + "/new.kdl", "w").write(config + f'\nmonitor "winit" {{ icc "{file}" }}\n')
+        os.rename(SP + "/new.kdl", SP + "/scen.kdl")
+        check(f"the monitor has {file}", lambda: cmd("state")["monitors"][0]["icc"], file)
+    monitor("wide.icc")   # (next to the config)
+    is_like("on a monitor with one, a plain window", 200, 150, lcms(plain, "ours", "wide"))
+    is_like("the background", 1200, 650, lcms(ROOT, "ours", "wide"))
+    is_like("the photo, with colors sRGB does not have", 600, 150, lcms(photo, "p3", "wide"))
+    cmd(f"move {win('plain')['id']} 50 350")
+    is_like("a window moves", 200, 450, lcms(plain, "ours", "wide"))
+    is_like("and leaves nothing", 200, 150, lcms(ROOT, "ours", "wide"))
+    out = SP + "/cap.ppm"
+    subprocess.run([CAPTURE, "--output", out], env=wenv, timeout=30, stdout=subprocess.DEVNULL)
+    got = Image.open(out).convert("RGB").getpixel((200, 450))
+    check(f"a picture of it is an ordinary one, {plain}", got, plain)
+
+    monitor(files["other"])
+    r, g, _ = lcms(plain, "ours", "other")
+    is_like("another profile, with half the green and no blue", 200, 450, (r, g / 2, 0))
+    write("scen.kdl", config)
+    is_like("without a profile", 200, 450, plain, 0)
+
+
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, titles, colors, icc]}
 
 # ---- running them --------------------------------------------------------------------------------
 

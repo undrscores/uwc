@@ -136,6 +136,8 @@ pub struct MonitorConfig {
     pub hdr: bool,
     pub hdr_white: Option<f64>,
     pub hdr_peak: Option<f64>,
+    /// The file of its ICC profile (icc.rs).
+    pub icc: Option<String>,
 }
 
 impl MonitorConfig {
@@ -152,6 +154,7 @@ impl MonitorConfig {
             hdr: false,
             hdr_white: None,
             hdr_peak: None,
+            icc: None,
         }
     }
 }
@@ -353,6 +356,10 @@ pub(super) fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
                 let (Some(x), Some(y)) = (num(0), num(1)) else { bail!("position needs an x and a y") };
                 let far = crate::monitors::FAR as f64;
                 m.position = Some((range(x, -far, far)? as i32, range(y, -far, far)? as i32));
+            }
+            "icc" => {
+                let file = f.arg_str(0).ok_or_else(|| anyhow!("icc needs a file, e.g. icc \"~/monitor.icc\""))?;
+                m.icc = Some(file.into()).filter(|f: &String| !f.is_empty());
             }
             "vrr" => {
                 let word = f.arg_str(0).unwrap_or("");

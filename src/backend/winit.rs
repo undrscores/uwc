@@ -120,23 +120,11 @@ impl Uwc {
             let damage = match w.backend.bind() {
                 Ok((renderer, mut fb)) => {
                     let mut elements = self.frame_elements(renderer, 0);
-                    let clear = self.tag_look().0;
+                    let mut clear = self.tag_look().0;
                     let started = Instant::now();
-                    if let Some(light) = self.monitors[0].hdr.on {
+                    if let Some(n) = self.numbers_of(0) {
                         // (Drawing into a texture leaves the renderer there, but the frame binds its target itself.)
-                        let left = self.white_point(&w.output.name()).unwrap_or([1.0; 3]);
-                        match super::udev::hdr_picture(
-                            &mut w.encoder,
-                            renderer,
-                            &w.output,
-                            &elements,
-                            clear,
-                            light,
-                            left,
-                        ) {
-                            Ok(picture) => elements = vec![crate::render::UwcElement::Monitor(picture)],
-                            Err(e) => tracing::error!("the HDR picture: {e}"),
-                        }
+                        elements = super::udev::encoded(&mut w.encoder, renderer, &w.output, elements, &mut clear, &n);
                     }
                     let drawn = w.tracker.render_output(renderer, &mut fb, age, &elements, clear);
                     self.timing.draw.since(started);

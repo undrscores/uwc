@@ -390,7 +390,7 @@ impl Uwc {
         origin: Point<i32, Physical>,
         scale: f64,
     ) -> Vec<UwcElement> {
-        let colors = c.surface().map(|s| self.colors(&s, 1.0)).unwrap_or_default();
+        let colors = c.surface().map(|s| self.colors(renderer, &s, 1.0)).unwrap_or_default();
         let parts = c.render_content(renderer, origin, scale, 1.0);
         in_colors(parts, Shaders::get(renderer).as_ref(), &colors, scale)
     }
@@ -624,7 +624,7 @@ impl Uwc {
                 out.push(black_box(shaders, backdrop_id, commit, content, inner_radius));
             } else {
                 let els = c.render_window(renderer, origin, scale, look.alpha);
-                let colors = c.surface().map(|s| self.colors_on(m, &s)).unwrap_or_default();
+                let colors = c.surface().map(|s| self.colors_on(renderer, m, &s)).unwrap_or_default();
                 for e in els {
                     let e = RescaleRenderElement::from_element(e, origin, z);
                     out.push(RoundedElement::wrap(e, shaders, &colors, content, inner_radius, Scale::from(scale)));

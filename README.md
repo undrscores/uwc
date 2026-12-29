@@ -39,8 +39,8 @@ IPC, improved where uwm was awkward.
   touchscreens, drawing tablets (pressure and tilt), XKB layouts and libinput settings per device; pointer constraints
   for games; input methods (fcitx5 and friends); global shortcuts (push-to-talk in a call while you play).
 - **Multiple monitors** on one shared canvas, with a view per monitor, output management (wdisplays, kanshi), mirroring
-  (a projector that shows the laptop's screen), variable refresh rate, tearing for games that ask for it, HDR and
-  colour management for programs, and night lights (gammastep, wlsunset).
+  (a projector that shows the laptop's screen), variable refresh rate, tearing for games that ask for it, HDR,
+  colour management (ICC profiles too), and night lights (gammastep, wlsunset).
 - **Plays well with the rest of the desktop.** layer-shell bars and launchers, foreign-toplevel and ext-workspace for
   taskbars, Quickshell window previews, screen capture and portal screen sharing (a rule keeps a window out of it),
   session lock, idle notify and inhibit, clipboard managers, virtual keyboard and pointer, torn-off browser tabs, X11

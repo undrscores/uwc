@@ -772,6 +772,12 @@ def hdr():
     draws("which is drawn", 0, HDR_GREEN, (800, 600), by=2)
     n.cmd("hdr Virtual-1 off")
     draws("off", 0, GREEN, (800, 600))
+    # A profile: sRGB's green on a monitor with the colors of Display P3 (0.1775, 0.9668 and 0.0724 of the light).
+    with open(f"{SHARE}/p3.icc", "wb") as f:
+        f.write(n.profile([(0.68, 0.32), (0.265, 0.69), (0.15, 0.06)], 2.2))
+    configure(TWO % "" + f'monitor "Virtual-1" {{ icc "{SHARE}/p3.icc" }}\n')
+    n.check("an ICC profile", lambda: state()["monitors"][0]["icc"], f"{SHARE}/p3.icc")
+    draws("in the numbers of that", 0, [round(255 * v ** (1 / 2.2)) for v in (0.1775, 0.9668, 0.0724)], by=2)
 
 
 def straight():

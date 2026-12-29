@@ -320,7 +320,7 @@ impl Uwc {
                     let content = geo.to_f64().to_physical(scale);
                     let f = Framed::new(&deco, &look, &drawn.ids, content, scale).faded(fade);
                     let els = own_elements(renderer, l, loc, scale, look.alpha);
-                    let colors = self.colors_on(m, l.wl_surface());
+                    let colors = self.colors_on(renderer, m, l.wl_surface());
                     out.extend(els.into_iter().map(|e| {
                         let e = RescaleRenderElement::from_element(e, loc, 1.0);
                         RoundedElement::wrap(e, Some(s), &colors, content, f.inner_radius, Scale::from(scale))
@@ -335,7 +335,7 @@ impl Uwc {
                     out.extend(self.behind(s, &Default::default(), &f, all, false));
                     continue;
                 }
-                let colors = self.colors_on(m, l.wl_surface());
+                let colors = self.colors_on(renderer, m, l.wl_surface());
                 let els = own_elements(renderer, l, loc, scale, fade as f32);
                 out.extend(crate::render::in_colors(els, shaders.as_ref(), &colors, scale));
                 // Elements are topmost first, so the blur goes after (under) the surface and its popups.

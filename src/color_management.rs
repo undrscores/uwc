@@ -1,7 +1,6 @@
 //! wp-color-management-v1: programs say what the numbers in their pictures mean (HDR10 for films and games, the wide
-//! gamut of a photo program), and hear what the monitor their window is on can show. color.rs does the sums.
-//!
-//! No ICC profiles: a picture or a monitor is described by primaries, a curve and an amount of light.
+//! gamut of a photo program), and hear what the monitor their window is on can show. color.rs does the sums, icc.rs those
+//! of ICC profiles. (Programs hear about a monitor with a profile in primaries and a curve too: all of them know those.)
 
 use smithay::{
     output::Output,
@@ -28,9 +27,13 @@ use smithay::{
         get_parent, with_states, with_surface_tree_downward, Cacheable, SurfaceData, TraversalAction,
     },
 };
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex,
+use std::{
+    fs::File,
+    os::{fd::OwnedFd, unix::fs::FileExt},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
 };
 
 use crate::{
@@ -64,12 +67,12 @@ const CURVES: [(TransferFunction, Curve, u32, u32); 9] = [
 ];
 
 /// What a surface says about its picture, from its next commit on.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Says(Option<Description>);
 
 impl Cacheable for Says {
     fn commit(&mut self, _: &DisplayHandle) -> Self {
-        *self
+        self.clone()
     }
     fn merge_into(self, into: &mut Self, _: &DisplayHandle) {
         *into = self;
@@ -86,7 +89,7 @@ pub fn described(surface: &WlSurface, mut each: impl FnMut(&WlSurface, &SurfaceD
         (),
         |_, _, _| TraversalAction::DoChildren(()),
         |s, states, _| {
-            let says = states.cached_state.get::<Says>().current().0;
+            let says = states.cached_state.get::<Says>().current().0.clone();
             if let Some(description) = says {
                 each(s, states, description);
             }
@@ -146,12 +149,12 @@ impl ColorManagement {
         self.managed > 0
     }
 
-    fn number(&mut self, what: Description) -> u64 {
-        if let Some((_, number)) = self.known.iter().find(|(d, _)| *d == what) {
+    fn number(&mut self, what: &Description) -> u64 {
+        if let Some((_, number)) = self.known.iter().find(|(d, _)| d == what) {
             return *number;
         }
         self.last += 1;
-        self.known.push((what, self.last));
+        self.known.push((what.clone(), self.last));
         self.last
     }
 }
@@ -163,7 +166,9 @@ impl Uwc {
 
     /// What a monitor shows best.
     fn description_of(&self, m: usize) -> Description {
-        self.monitors.get(m).and_then(|m| m.hdr.on).map_or(Description::ORDINARY, |light| light.description())
+        let Some(m) = self.monitors.get(m) else { return Description::ORDINARY };
+        let profile = || m.icc.on.as_ref().map(crate::icc::Screen::description);
+        m.hdr.on.map(|light| light.description()).or_else(profile).unwrap_or(Description::ORDINARY)
     }
 
     /// The same for the monitor `surface` is on.
@@ -184,12 +189,16 @@ impl Uwc {
 
     /// Windows went to another monitor, or a monitor went into HDR mode: tell who wants to know.
     pub fn color_refresh(&mut self) {
-        let changed = |told: &mut Description, now| std::mem::replace(told, now) != now;
+        let changed = |told: &mut Description, now: Description| {
+            let new = *told != now;
+            *told = now;
+            new
+        };
         let mut feedback = std::mem::take(&mut self.color.feedback);
         for f in &mut feedback {
             let Ok(surface) = f.surface.upgrade() else { continue };
             if changed(&mut f.told, self.preferred(&surface)) {
-                let number = self.color.number(f.told);
+                let number = self.color.number(&f.told);
                 match f.resource.version() {
                     1 => f.resource.preferred_changed(number as u32),
                     _ => f.resource.preferred_changed2((number >> 32) as u32, number as u32),
@@ -212,13 +221,13 @@ impl Uwc {
 
     /// Give the client `what`. One of uwc's own has the number of the others that are the same.
     fn image(&mut self, init: &mut DataInit<'_, Uwc>, id: New<WpImageDescriptionV1>, what: Description, open: bool) {
-        let resource = init.init(id, Image { what: Some(what), open });
         let number = if open {
-            self.color.number(what)
+            self.color.number(&what)
         } else {
             self.color.last += 1;
             self.color.last
         };
+        let resource = init.init(id, Image { what: Some(what), open });
         match resource.version() {
             1 => resource.ready(number as u32),
             _ => resource.ready2((number >> 32) as u32, number as u32),
@@ -278,6 +287,7 @@ impl GlobalDispatch<WpColorManagerV1, ()> for Uwc {
         let m = init.init(resource, ());
         m.supported_intent(RenderIntent::Perceptual);
         let mut features = vec![
+            Feature::IccV2V4,
             Feature::Parametric,
             Feature::SetPrimaries,
             Feature::SetTfPower,
@@ -335,8 +345,7 @@ impl Dispatch<WpColorManagerV1, ()> for Uwc {
                 state.color.feedback.push(Feedback { resource, surface: surface.downgrade(), told });
             }
             Request::CreateIccCreator { obj } => {
-                init.init(obj, ());
-                resource.post_error(manager::Error::UnsupportedFeature, "no ICC profiles");
+                init.init(obj, Mutex::default());
             }
             Request::CreateParametricCreator { obj } => {
                 init.init(obj, Mutex::default());
@@ -375,18 +384,64 @@ impl Dispatch<WpImageDescriptionReferenceV1, ()> for Uwc {
     }
 }
 
-impl Dispatch<WpImageDescriptionCreatorIccV1, ()> for Uwc {
+/// The profile a client has handed over for a description, or why it could not be read.
+type Profile = Mutex<Option<Result<Vec<u8>, String>>>;
+
+/// The ICC profile in a file of a client; the outer error is one against the protocol.
+fn profile_in(file: OwnedFd, offset: u32, length: u32) -> Result<Result<Vec<u8>, String>, (icc::Error, &'static str)> {
+    let (file, length) = (File::from(file), length as usize);
+    if length == 0 || length > crate::icc::MOST {
+        return Err((icc::Error::BadSize, "a profile is 1 byte to 32 MB"));
+    }
+    // (Nothing that could have uwc wait for the client, as a pipe would.)
+    let size = file.metadata().ok().filter(std::fs::Metadata::is_file).map(|m| m.len());
+    let size = size.ok_or((icc::Error::BadFd, "the profile has to be in a file"))?;
+    if u64::from(offset) + length as u64 > size {
+        return Err((icc::Error::OutOfFile, "the profile goes on after the end of the file"));
+    }
+    let mut data = vec![0; length];
+    match file.read_exact_at(&mut data, offset.into()) {
+        Ok(()) => Ok(Ok(data)),
+        // (What the kernel says of one that was opened for writing only.)
+        Err(e) if e.raw_os_error() == Some(9) => Err((icc::Error::BadFd, "the file cannot be read")),
+        Err(e) => Ok(Err(e.to_string())),
+    }
+}
+
+impl Dispatch<WpImageDescriptionCreatorIccV1, Profile> for Uwc {
     fn request(
-        _: &mut Uwc,
+        state: &mut Uwc,
         _: &Client,
-        _: &WpImageDescriptionCreatorIccV1,
+        resource: &WpImageDescriptionCreatorIccV1,
         request: icc::Request,
-        _: &(),
+        profile: &Profile,
         _: &DisplayHandle,
         init: &mut DataInit<'_, Uwc>,
     ) {
-        if let icc::Request::Create { image_description } = request {
-            no_image(init, image_description, Cause::Unsupported, "no ICC profiles");
+        let mut profile = profile.lock().unwrap();
+        match request {
+            icc::Request::SetIccFile { icc_profile, offset, length } => {
+                if profile.is_some() {
+                    resource.post_error(icc::Error::AlreadySet, "the profile was given already");
+                    return;
+                }
+                match profile_in(icc_profile, offset, length) {
+                    Ok(data) => *profile = Some(data),
+                    Err((error, why)) => resource.post_error(error, why),
+                }
+            }
+            icc::Request::Create { image_description } => match profile.take() {
+                None => {
+                    no_image(init, image_description, Cause::Unsupported, "no profile");
+                    resource.post_error(icc::Error::IncompleteSet, "it takes an ICC profile");
+                }
+                Some(Err(e)) => no_image(init, image_description, Cause::OperatingSystem, &e),
+                Some(Ok(data)) => match crate::icc::of_picture(&data) {
+                    Ok(what) => state.image(init, image_description, what, false),
+                    Err(e) => no_image(init, image_description, Cause::Unsupported, &e),
+                },
+            },
+            _ => {}
         }
     }
 }
@@ -434,7 +489,7 @@ impl Dispatch<WpColorManagementSurfaceV1, Weak<WlSurface>> for Uwc {
         let says = |what| with_states(&surface, |s| s.cached_state.get::<Says>().pending().0 = what);
         match request {
             Request::SetImageDescription { image_description, render_intent } => {
-                let Some(what) = image_description.data::<Image>().and_then(|i| i.what) else {
+                let Some(what) = image_description.data::<Image>().and_then(|i| i.what.clone()) else {
                     resource.post_error(Error::ImageDescription, "the image description is not ready");
                     return;
                 };
