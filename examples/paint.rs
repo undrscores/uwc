@@ -9,6 +9,8 @@
 //!                                                     # fractional scale it is told (a HiDPI client)
 //!     cargo run --example paint -- --popup                 # a window with a grabbed popup (a menu);
 //!                                                     # prints "popup done" and exits when it is dismissed
+//!     cargo run --example paint -- --typing "title" 300 200 ff3366   # a window with a text field; its cursor is
+//!                                                     # 2x20 px at 50,30
 //!     cargo run --example paint -- --ime                   # an input method that shows a green 200x100 list of
 //!                                                     # candidates under the focused window
 //!     cargo run --example paint -- --wallpaper 202040      # a full-screen background layer
@@ -24,6 +26,10 @@ use wayland_client::{
     globals::{registry_queue_init, GlobalListContents},
     protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
     Connection, Dispatch, QueueHandle,
+};
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{self, ZwpTextInputV3},
 };
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
@@ -64,8 +70,12 @@ fn main() {
     }
     let mover = a.get(1).map(String::as_str) == Some("--mover");
     let dragger = a.get(1).map(String::as_str) == Some("--dragger");
-    let a: Vec<String> =
-        if mover || dragger { std::iter::once(a[0].clone()).chain(a.into_iter().skip(2)).collect() } else { a };
+    let typing = a.get(1).map(String::as_str) == Some("--typing");
+    let a: Vec<String> = if mover || dragger || typing {
+        std::iter::once(a[0].clone()).chain(a.into_iter().skip(2)).collect()
+    } else {
+        a
+    };
     let title = a.get(1).cloned().unwrap_or_else(|| "paint".into());
     let w: i32 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(400);
     let h: i32 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(300);
@@ -90,6 +100,12 @@ fn main() {
         let _pointer = seat.get_pointer(&qh, ());
         *MOVER.lock().unwrap() = Some((toplevel.clone(), seat));
         std::mem::forget(_pointer);
+    }
+    if typing {
+        use wayland_client::protocol::wl_seat;
+        let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
+        let manager: ZwpTextInputManagerV3 = globals.bind(&qh, 1..=1, ()).unwrap();
+        std::mem::forget(manager.get_text_input(&seat, &qh, ()));
     }
     if dragger {
         use wayland_client::protocol::{wl_data_device_manager, wl_seat};
@@ -573,6 +589,23 @@ impl Dispatch<wayland_client::protocol::wl_data_device::WlDataDevice, ()> for Ap
             (wayland_client::protocol::wl_data_offer::WlDataOffer, ()),
     ]);
 }
+impl Dispatch<ZwpTextInputV3, ()> for App {
+    fn event(
+        _: &mut Self,
+        input: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_text_input_v3::Event::Enter { .. } = event {
+            input.enable();
+            input.set_cursor_rectangle(50, 30, 2, 20);
+            input.commit();
+        }
+    }
+}
+
 macro_rules! noop {
     ($($t:ty),*) => {$(
         impl Dispatch<$t, ()> for App {
@@ -593,6 +626,7 @@ noop!(wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner);
 noop!(wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 noop!(wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);
 noop!(wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport);
+noop!(ZwpTextInputManagerV3);
 noop!(
     wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
     wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2,
