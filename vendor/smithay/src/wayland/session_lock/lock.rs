@@ -188,6 +188,8 @@ where
                 // Ensure session is locked.
                 if !data.lock_status.load(Ordering::Relaxed) {
                     lock.post_error(Error::InvalidUnlock, "Session is not locked.");
+                    // uwc: whoever has not locked it does not unlock it either.
+                    return;
                 }
 
                 state.lock_state().locked_outputs.clear();

@@ -9,9 +9,10 @@
 use smithay::{
     backend::renderer::{element::Kind, gles::GlesRenderer},
     output::Output,
+    reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
     reexports::wayland_server::{
         protocol::{wl_output::WlOutput, wl_surface::WlSurface},
-        DisplayHandle,
+        DisplayHandle, Resource,
     },
     wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
 };
@@ -26,6 +27,8 @@ pub struct SessionLock {
 }
 
 pub struct Locked {
+    /// Of the lock screen. While it lives nobody else can lock (and so unlock) the session or draw on it.
+    holder: ExtSessionLockV1,
     /// The lock surface of each monitor, by monitor index.
     pub surfaces: Vec<(usize, LockSurface)>,
     pub confirmation: Option<SessionLocker>,
@@ -76,7 +79,12 @@ impl SessionLockHandler for Uwc {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        self.session_lock.locked = Some(Locked { surfaces: Vec::new(), confirmation: Some(confirmation) });
+        // One at a time; only after a crash may another one take over. (Dropping the confirmation refuses it.)
+        if self.session_lock.locked.as_ref().is_some_and(|l| l.holder.is_alive()) {
+            return;
+        }
+        let holder = confirmation.ext_session_lock().clone();
+        self.session_lock.locked = Some(Locked { holder, surfaces: Vec::new(), confirmation: Some(confirmation) });
         self.switch_key(crate::switcher::SwitchKey::Cancel);
         self.pick_cancel("the screen was locked");
         self.hints_cancel();
@@ -98,7 +106,8 @@ impl SessionLockHandler for Uwc {
         let size = self.monitors.get(m).map(|x| x.size).unwrap_or((1280, 720).into());
         surface.with_pending_state(|s| s.size = Some((size.w as u32, size.h as u32).into()));
         surface.send_configure();
-        if let Some(l) = &mut self.session_lock.locked {
+        let from = surface.wl_surface().client();
+        if let Some(l) = self.session_lock.locked.as_mut().filter(|l| l.holder.client() == from) {
             l.surfaces.retain(|(mi, s)| *mi != m && s.alive());
             l.surfaces.push((m, surface));
             // Confirm once every output is covered: the frame is clear from the lock request on.

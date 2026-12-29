@@ -104,6 +104,42 @@ fn a_lock_screen_may_clear_its_surface_when_it_is_done() {
 }
 
 #[test]
+fn only_the_lock_screen_unlocks() {
+    let mut uwc = Uwc::start("lock-thief", None);
+    let (mut c, mut thief) = (uwc.connect(), uwc.connect());
+    let _w = c.window("A", 300, 200);
+    let output = c.bind_output();
+    let lock = c.lock(&output);
+    c.wait_lock("locked");
+    let locked = |uwc: &mut Uwc| uwc.cmd("action focus-next-window")["error"] == "the screen is locked";
+
+    // Another program is told no, and what it puts on the screen does not take the place of the lock screen.
+    let output = thief.bind_output();
+    let second = thief.lock(&output);
+    thief.wait_lock("finished");
+    assert!(!thief.app.lock_events.iter().any(|e| e == "locked") && locked(&mut uwc));
+    // It unlocks all the same: that costs it its connection, and nothing else happens.
+    second.unlock_and_destroy();
+    let _ = thief.conn.flush();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(locked(&mut uwc));
+    c.sync();
+
+    // The lock screen crashes: it stays locked, and another one may take over then.
+    drop(lock);
+    drop(c);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(locked(&mut uwc));
+    let mut next = uwc.connect();
+    let output = next.bind_output();
+    let lock = next.lock(&output);
+    next.wait_lock("locked");
+    lock.unlock_and_destroy();
+    next.sync();
+    assert!(!locked(&mut uwc));
+}
+
+#[test]
 fn nothing_gets_past_the_lock_screen() {
     use wl_pointer::ButtonState::{Pressed, Released};
     let mut uwc = Uwc::start("lock-input", Some("options { open-ms 0; move-ms 0; view-ms 0; snap-distance 0 }"));
