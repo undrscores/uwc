@@ -168,6 +168,7 @@ impl Uwc {
     /// client under the pointer. On a locked screen nothing happens; during a drag or grab the
     /// client gets it.
     pub(crate) fn gesture_swipe_begin(&mut self, fingers: u32, time: u32) {
+        self.not_a_tap();
         if self.is_locked() {
             return;
         }
@@ -225,6 +226,7 @@ impl Uwc {
     }
 
     pub(crate) fn gesture_pinch_begin(&mut self, fingers: u32, time: u32) {
+        self.not_a_tap();
         if self.is_locked() {
             return;
         }
@@ -551,6 +553,7 @@ impl Uwc {
 
     /// A button was pressed or released: a mouse's, or the `pen` part that acts as `button`.
     pub fn press_from(&mut self, pen: Option<Part>, button: u32, state: ButtonState, time: u32) {
+        self.not_a_tap();
         self.buttons_down.retain(|b| *b != button);
         if state == ButtonState::Pressed {
             self.buttons_down.push(button);

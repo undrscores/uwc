@@ -13,6 +13,8 @@ pub struct BindLine {
     pub mode: Option<String>,
     /// The keys, with the modifier `Mod` stands for.
     pub keys: String,
+    /// When the key is let go, rather than pressed.
+    pub on_release: bool,
     /// The action with its arguments, as in the config.
     pub action: String,
     /// What the config calls it (`title="..."`); "" keeps it off the screen.
@@ -31,12 +33,7 @@ fn arg(v: &Val) -> String {
 impl BindLine {
     pub fn new(n: &Node, mode: Option<&str>, mod_key: ModKey) -> Option<BindLine> {
         let act = n.kids.first()?;
-        let name = match mod_key {
-            ModKey::Super => "Super",
-            ModKey::Alt => "Alt",
-            ModKey::Ctrl => "Ctrl",
-            ModKey::Shift => "Shift",
-        };
+        let name = mod_key.name();
         let mut keys: Vec<&str> = n.name.split('+').map(|p| if p == "Mod" { name } else { p }).collect();
         // Mod may be one that is there already.
         let mut seen: Vec<&str> = Vec::new();
@@ -46,10 +43,15 @@ impl BindLine {
                 true
             }
         });
+        let on_release = match n.props.iter().find(|(k, _)| k == "on-release") {
+            Some((_, v)) => v.as_bool() == Some(true),
+            None => is_modifier(keys.last()?),
+        };
         let action: Vec<String> = std::iter::once(act.name.clone()).chain(act.args.iter().map(arg)).collect();
         Some(BindLine {
             mode: mode.map(str::to_string),
             keys: keys.join("+"),
+            on_release,
             action: action.join(" "),
             title: n.props.iter().find(|(k, _)| k == "title").map(|(_, v)| arg(v)),
         })
@@ -69,6 +71,11 @@ impl BindLine {
             _ => format!("{} {args}", name.replace('-', " ")).trim_end().to_string(),
         }
     }
+}
+
+/// `Mod { ... }`: the modifier by itself.
+fn is_modifier(k: &str) -> bool {
+    matches!(k, "Super" | "Logo" | "Win" | "Alt" | "Ctrl" | "Control" | "Shift")
 }
 
 /// How a key is called on the keyboard.
@@ -93,6 +100,10 @@ fn key_name(k: &str) -> String {
         "mouseright" => "right button",
         "mouseback" => "back button",
         "mouseforward" => "forward button",
+        "wheelup" => "scroll up",
+        "wheeldown" => "scroll down",
+        "wheelleft" => "scroll left",
+        "wheelright" => "scroll right",
         _ => {
             let k = k.strip_prefix("XF86").unwrap_or(k);
             return if let Some(n) = k.strip_prefix("Switch_VT_") { format!("F{n}") } else { k.to_string() };
@@ -121,14 +132,14 @@ fn series(b: &BindLine) -> Option<Series> {
 
 /// The lines for one mode (None: the binds that always work): keys and what they do.
 pub fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
-    let mut seen: Vec<&str> = Vec::new();
+    let mut seen: Vec<(&str, bool)> = Vec::new();
     // Of binds with the same keys the first one works.
     let mine: Vec<&BindLine> = binds
         .iter()
         .filter(|b| b.mode.as_deref() == mode)
         .filter(|b| {
-            !seen.contains(&b.keys.as_str()) && {
-                seen.push(&b.keys);
+            !seen.contains(&(b.keys.as_str(), b.on_release)) && {
+                seen.push((&b.keys, b.on_release));
                 true
             }
         })
@@ -137,7 +148,11 @@ pub fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
     let name = |b: &BindLine| b.action.split(' ').next().unwrap_or("").to_string();
     let same = |a: &BindLine, b: &BindLine| {
         let kind = |b: &BindLine| if b.title.is_some() { None } else { series(b).map(|s| s == Series::Direction) };
-        kind(a).is_some() && kind(a) == kind(b) && name(a) == name(b) && a.split().0 == b.split().0
+        kind(a).is_some()
+            && kind(a) == kind(b)
+            && name(a) == name(b)
+            && a.split().0 == b.split().0
+            && a.on_release == b.on_release
     };
     let mut out = Vec::new();
     for (i, b) in mine.iter().enumerate() {
@@ -146,7 +161,7 @@ pub fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
         }
         let group: Vec<&BindLine> = mine[i..].iter().copied().filter(|o| std::ptr::eq(*o, *b) || same(o, b)).collect();
         let mods = b.split().0;
-        let keys: Vec<String> = group.iter().map(|o| key_name(o.split().1)).collect();
+        let keys: Vec<String> = group.iter().map(|o| keys_of(o)).collect();
         let what = b.title.clone().unwrap_or_else(|| b.words());
         out.push(match series(b) {
             Some(Series::Number(first)) if group.len() > 2 && b.title.is_none() => {
@@ -180,7 +195,13 @@ pub fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
 }
 
 fn keys_of(b: &BindLine) -> String {
-    key_name(b.split().1)
+    let key = b.split().1;
+    let how = match b.on_release {
+        true if is_modifier(key) || key.ends_with("_L") || key.ends_with("_R") => " (tap)",
+        true => " (let go)",
+        false => "",
+    };
+    key_name(key.trim_end_matches("_L")) + how
 }
 
 #[cfg(test)]
@@ -218,6 +239,10 @@ mod tests {
             Ctrl+Alt+XF86Switch_VT_12 { switch-vt 12; }
             Mod+equal { zoom 1.25; }
             Mod+MouseLeft { drag-move; }
+            Mod+WheelUp { zoom 1.1; }
+            Mod title="Menu" { spawn "fuzzel"; }
+            F13 title="Talk" { spawn "unmute"; }
+            F13 on-release=true { spawn "mute"; }
             "#,
             None,
         );
@@ -237,6 +262,10 @@ mod tests {
                 ("Ctrl+Alt+F1-12", "switch vt 1-12"),
                 ("Super+=", "zoom 1.25"),
                 ("Super+left button", "drag move"),
+                ("Super+scroll up", "zoom 1.1"),
+                ("Super (tap)", "Menu"),
+                ("F13", "Talk"),
+                ("F13 (let go)", "mute"),
             ]
         );
         assert!(rows(&binds, Some("resize")).is_empty());

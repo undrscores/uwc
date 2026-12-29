@@ -58,6 +58,7 @@ impl Scrolled {
 impl Uwc {
     /// Scrolling by `px` (horizontal, vertical; down and right are positive). True if it was for uwc.
     pub fn wheel(&mut self, px: [f64; 2], source: Option<AxisSource>, time: u32) -> bool {
+        self.not_a_tap();
         if self.is_locked() {
             return false;
         }

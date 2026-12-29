@@ -2515,6 +2515,58 @@ fn tags_are_separate_workspaces() {
 }
 
 #[test]
+fn a_tap_of_a_modifier_and_keys_that_act_when_let_go() {
+    let cfg = r#"binds {
+        Mod { view-tag 3; }
+        Mod+W { view-tag 4; }
+        A { view-tag 5; }
+        A on-release=true { view-tag 6; }
+        Mod+L on-release=true { view-tag 7; }
+    }"#;
+    let mut uwc = Uwc::start("tap", Some(cfg));
+    let tag = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let tags = s["monitors"][0]["tags"].as_array().unwrap();
+        tags.iter().position(|t| t["active"] == true).unwrap() + 1
+    };
+    let mut p = Pointer::new(&uwc);
+    assert_eq!(tag(&mut uwc), 1);
+    uwc.ok(&format!("key down {K_SUPER}"));
+    assert_eq!(tag(&mut uwc), 1, "not yet");
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(tag(&mut uwc), 3, "Super alone, let go");
+
+    // Held for something else.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_W);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(tag(&mut uwc), 4, "another key");
+    uwc.ok(&format!("key down {K_SUPER}"));
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Pressed);
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Released);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(tag(&mut uwc), 4, "a click");
+    uwc.ok(&format!("key down {K_SHIFT}"));
+    uwc.tap(K_SUPER);
+    uwc.ok(&format!("key up {K_SHIFT}"));
+    assert_eq!(tag(&mut uwc), 4, "with Shift it is another bind");
+
+    // An ordinary key acts whatever happened meanwhile, also when its modifier went up first.
+    uwc.ok("view 1");
+    uwc.ok(&format!("key down {K_A}"));
+    assert_eq!(tag(&mut uwc), 5);
+    uwc.tap(K_H);
+    uwc.ok(&format!("key up {K_A}"));
+    assert_eq!(tag(&mut uwc), 6);
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_L}"));
+    assert_eq!(tag(&mut uwc), 6);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    uwc.ok(&format!("key up {K_L}"));
+    assert_eq!(tag(&mut uwc), 7);
+}
+
+#[test]
 fn a_moving_pointer_does_not_flood_subscribers() {
     let mut uwc = Uwc::start("news", None);
     let mut sub = UnixStream::connect(uwc.dir.join(format!("uwc-{}.sock", uwc.display))).unwrap();
@@ -5824,7 +5876,7 @@ binds {
 mode "resize" { H { resize-window "left"; } }"#;
     let mut uwc = Uwc::start("binds", Some(config));
     let got = uwc.cmd("binds")["binds"].clone();
-    let line = |mode: Value, keys: &str, action: &str, title: Value| serde_json::json!({"mode": mode, "keys": keys, "action": action, "title": title});
+    let line = |mode: Value, keys: &str, action: &str, title: Value| serde_json::json!({"mode": mode, "keys": keys, "on_release": false, "action": action, "title": title});
     assert_eq!(
         got,
         serde_json::json!([
