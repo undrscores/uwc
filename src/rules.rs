@@ -49,6 +49,8 @@ pub struct Deco {
     pub inactive_dim: f64,
     /// Physical-ish px of canvas the background blur reaches; 0 = no blur (blur.rs).
     pub blur_radius: f64,
+    /// The same for the parts of a window, menu or bar that ask for blur (background_effect.rs).
+    pub requested_blur_radius: f64,
     /// What the blur does to the light behind: brightness and saturation multipliers, and how
     /// much noise to add (0-1). Defaults leave the backdrop as it is.
     pub blur_brightness: f64,
@@ -82,6 +84,7 @@ impl Default for Deco {
             inactive_opacity: 1.0,
             inactive_dim: 0.0,
             blur_radius: 0.0,
+            requested_blur_radius: 12.0,
             blur_brightness: 1.0,
             blur_saturation: 1.0,
             blur_noise: 0.0,

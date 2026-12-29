@@ -4067,7 +4067,15 @@ fn sandboxed_clients_do_not_see_the_privileged_globals() {
         assert!(!inside.iter().any(|i| i == g), "a sandboxed client must not see {g}");
     }
     // What an app needs is still there.
-    for g in ["wl_compositor", "wl_shm", "xdg_wm_base", "wl_seat", "wl_data_device_manager", "wl_output"] {
+    for g in [
+        "wl_compositor",
+        "wl_shm",
+        "xdg_wm_base",
+        "wl_seat",
+        "wl_data_device_manager",
+        "wl_output",
+        "ext_background_effect_manager_v1",
+    ] {
         assert!(inside.iter().any(|i| i == g), "a sandboxed client sees {g}: {inside:?}");
     }
 }

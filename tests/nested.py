@@ -488,7 +488,7 @@ def glass():
     """A bar that asks for blur behind parts of itself (ext-background-effect). It lies over the right edge of a
     red window: along that edge the picture is sharp where there is no blur and smooth where there is."""
     start("open-ms 0\n move-ms 0\n view-ms 0\n blur-radius 20")
-    W = paint("W", 400, 300, "d03030")
+    W = paint("W", 400, 600, "d03030")
     vp = view()
     cmd(f"move {W} {vp['x'] + 200} {vp['y'] - 60}")
     settled()
@@ -504,9 +504,9 @@ def glass():
     def smooth(*ys):
         """Whether the edge at x 600 is smooth, at each of these heights."""
         im = shot()
-        steps = [im.getpixel((592, y))[0] - im.getpixel((608, y))[0] for y in ys]
-        return "".join("s" if s < 60 else "|" for s in steps)
-    # Under the bar a sharp step is 111 (223 beside it), a blurred one about 31.
+        step = lambda y, d: im.getpixel((599 - d, y))[0] - im.getpixel((600 + d, y))[0]
+        # Sharp: all of the step from red to root is between two pixels.
+        return "".join("s" if step(y, 1) < 0.6 * step(y, 14) else "|" for y in ys)
     ys = (20, 45, 55, 65, 80, 130)
     check("a bar that asks for nothing gets no blur", lambda: smooth(*ys), "||||||")
     tell("region +0,0,700,100 +500,0,780,100 -0,40,1280,30")
@@ -520,6 +520,28 @@ def glass():
     check("all of the bar, and not beyond it", lambda: smooth(*ys), "sssss|")
     tell("region", "commit")
     check("and none again", lambda: smooth(*ys), "||||||")
+    p.kill()
+
+    # A window that asks, with no blur-radius of its own: the same, in its own region, at any zoom.
+    cmd("set blur-radius 0")
+    p = spawn([PAINT, "--glass", "300", "window"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    G = need("the window", lambda: next((w["id"] for w in cmd("state")["windows"] if w["title"] == "glass"), None))
+    cmd('rule { match title="glass"; corner-radius 0; shadow-size 0; border-width 0 }')
+    cmd(f"move {G} {vp['x'] + 550} {vp['y'] + 100}"); settled()
+    ys = (90, 120, 240, 260, 380, 410)
+    check("a window that asks for nothing gets no blur", lambda: smooth(*ys), "||||||")
+    tell("region +0,0,300,300 -0,150,300,20", "commit")
+    check("a window's own region", lambda: smooth(*ys), "|ss|s|")
+    tell("region +0,150,300,150", "commit")
+    check("another one", lambda: smooth(*ys), "|||ss|")
+    cmd("set requested-blur-radius 0")
+    check("not when that is switched off", lambda: smooth(*ys), "||||||")
+    cmd("set requested-blur-radius 12")
+    # Its menu, over the window at its top left, asks for itself.
+    tell("menu")
+    check("a menu's own blur", lambda: smooth(*ys), "|s|ss|")
+    cmd(f"zoom 0.5 {600} {250}"); settled()
+    check("at zoom 0.5", lambda: smooth(170, 180, 220, 230, 245, 255, 320, 330), "|ss||ss|")
 
 
 def dnd():
