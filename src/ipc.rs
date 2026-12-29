@@ -189,6 +189,10 @@ impl Uwc {
     }
 
     fn ipc_drop(&mut self, id: u32) {
+        if self.picking == Some(id) {
+            self.picking = None;
+            self.damage();
+        }
         self.ipc.conns.retain(|c| c.id != id);
     }
 
@@ -200,6 +204,15 @@ impl Uwc {
         if c.out.write_all(line.as_bytes()).is_err() {
             self.ipc_drop(id);
         }
+    }
+
+    pub fn ipc_error(&mut self, id: u32, why: &str) {
+        self.ipc_send(id, &serde_json::to_value(P::Error { error: why.into() }).unwrap());
+    }
+
+    /// The answer to something a client had to wait for.
+    pub fn ipc_event(&mut self, id: u32, e: P::Event) {
+        self.ipc_send(id, &serde_json::to_value(e).expect("events serialize"));
     }
 
     /// Send the snapshot to subscribers if anything changed since the last turn.
@@ -237,6 +250,43 @@ impl Uwc {
 
     pub fn ipc_state(&self) -> Value {
         serde_json::to_value(self.snapshot()).expect("the snapshot serializes")
+    }
+
+    /// A window as clients of the socket get to see it.
+    pub fn window_info(&self, c: &crate::state::Client) -> P::Window {
+        let mut r = c.rect();
+        // A pinned window's canvas position is wherever its screen spot is over the canvas now.
+        if let Some(p) = c.pin {
+            r.loc = self.target_viewport_of(c.pin_mon).screen_to_canvas((p.x, p.y)).into();
+        }
+        let name = self.monitors.get(self.mon_of(c)).map(|m| m.output.name()).unwrap_or_default();
+        P::Window {
+            id: c.id,
+            title: c.title(),
+            app_id: c.app_id(),
+            monitor: name.clone(),
+            tags: c.tags,
+            focused: self.focus == Some(c.id),
+            floating: self.client_index(c.id).is_none_or(|i| self.tile_region(i).is_none()),
+            fullscreen: c.fullscreen,
+            windowed_fullscreen: c.windowed,
+            maximized: c.maximized.is_some(),
+            above: c.above,
+            urgent: c.urgent,
+            // The client's own size (what `resize` sets); the footprint is that times `scale`.
+            rect: P::Rect {
+                x: r.loc.x.round() as i64,
+                y: r.loc.y.round() as i64,
+                width: c.size().w as i64,
+                height: c.size().h as i64,
+            },
+            pinned: c.pin.is_some(),
+            minimized: c.minimized != 0,
+            swallowed_by: c.swallowed_by,
+            scale: c.scale,
+            icon: c.icon_path.as_ref().map(|p| p.display().to_string()),
+            icon_name: c.icon_name.clone(),
+        }
     }
 
     /// `minimap`: what an overview strip needs, in canvas px — per tag the bounds of its windows
@@ -375,46 +425,7 @@ impl Uwc {
                 }
             })
             .collect();
-        let windows = self
-            .clients
-            .iter()
-            .filter(|c| c.mapped)
-            .map(|c| {
-                let mut r = c.rect();
-                // A pinned window's canvas position is wherever its screen spot is over the canvas now.
-                if let Some(p) = c.pin {
-                    r.loc = self.target_viewport_of(c.pin_mon).screen_to_canvas((p.x, p.y)).into();
-                }
-                let name = self.monitors.get(self.mon_of(c)).map(|m| m.output.name()).unwrap_or_default();
-                P::Window {
-                    id: c.id,
-                    title: c.title(),
-                    app_id: c.app_id(),
-                    monitor: name.clone(),
-                    tags: c.tags,
-                    focused: self.focus == Some(c.id),
-                    floating: self.client_index(c.id).is_none_or(|i| self.tile_region(i).is_none()),
-                    fullscreen: c.fullscreen,
-                    windowed_fullscreen: c.windowed,
-                    maximized: c.maximized.is_some(),
-                    above: c.above,
-                    urgent: c.urgent,
-                    // The client's own size (what `resize` sets); the footprint is that times `scale`.
-                    rect: P::Rect {
-                        x: r.loc.x.round() as i64,
-                        y: r.loc.y.round() as i64,
-                        width: c.size().w as i64,
-                        height: c.size().h as i64,
-                    },
-                    pinned: c.pin.is_some(),
-                    minimized: c.minimized != 0,
-                    swallowed_by: c.swallowed_by,
-                    scale: c.scale,
-                    icon: c.icon_path.as_ref().map(|p| p.display().to_string()),
-                    icon_name: c.icon_name.clone(),
-                }
-            })
-            .collect();
+        let windows = self.clients.iter().filter(|c| c.mapped).map(|c| self.window_info(c)).collect();
         // The monitor the pointer is on, the way bars pick theirs.
         let selmon = self.monitors.get(self.cur).map(|m| m.output.name()).unwrap_or_default();
         P::Event::State {
@@ -470,7 +481,15 @@ impl Uwc {
 
     fn ipc_line(&mut self, id: u32, line: &str) {
         self.touched = true;
-        let reply = match P::Request::parse(line).and_then(|r| self.ipc_exec(id, r)) {
+        let request = P::Request::parse(line);
+        if request == Ok(P::Request::PickWindow) {
+            // The answer comes with the click.
+            if let Err(e) = self.pick_begin(id) {
+                self.ipc_error(id, &e);
+            }
+            return;
+        }
+        let reply = match request.and_then(|r| self.ipc_exec(id, r)) {
             Ok(Some(v)) => v,
             Ok(None) => serde_json::to_value(P::Ok { ok: true }).unwrap(),
             Err(error) => serde_json::to_value(P::Error { error }).unwrap(),
@@ -543,6 +562,7 @@ impl Uwc {
                 self.deco_commit.increment();
                 self.damage();
             }
+            R::PickWindow => unreachable!("answered in ipc_line"),
             R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
             R::Rules => {
                 return Self::event(P::Event::Rules { file: self.config.rules.len(), ipc: self.ipc_rules.len() })

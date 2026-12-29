@@ -236,7 +236,7 @@ impl Uwc {
             CursorImageStatus::Named(icon) => Some(*icon),
             _ => None,
         };
-        self.drag_cursor().or(own).map(|i| i.name())
+        self.pick_cursor().or(self.drag_cursor()).or(own).map(|i| i.name())
     }
 
     /// The pointer as render elements at output scale `scale` (empty when hidden, and while
@@ -252,7 +252,7 @@ impl Uwc {
         }
         let pos: Point<f64, Physical> = (pos.x * scale, pos.y * scale).into();
         // uwc's own drags show what they do, whatever the window under the pointer wants.
-        let status = match self.drag_cursor() {
+        let status = match self.pick_cursor().or(self.drag_cursor()) {
             Some(icon) => CursorImageStatus::Named(icon),
             None => self.cursor_status.clone(),
         };

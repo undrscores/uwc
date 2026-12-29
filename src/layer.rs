@@ -413,20 +413,29 @@ impl Uwc {
             let map = layer_map_for_output(&m.output);
             for l in map.layers() {
                 let Some(g) = map.layer_geometry(l) else { continue };
-                out.push(crate::protocol::Layer {
-                    namespace: l.namespace().to_string(),
-                    layer: layer_name(l.layer()),
-                    rect: crate::protocol::Rect {
-                        x: g.loc.x as i64,
-                        y: g.loc.y as i64,
-                        width: g.size.w as i64,
-                        height: g.size.h as i64,
-                    },
-                    keyboard: self.layer_focus.as_ref() == Some(l.wl_surface()),
-                });
+                out.push(self.layer_details(l, g));
             }
         }
         out
+    }
+
+    /// Layer surface `l`, which is at `g`.
+    pub fn layer_details(
+        &self,
+        l: &smithay::desktop::LayerSurface,
+        g: smithay::utils::Rectangle<i32, Logical>,
+    ) -> crate::protocol::Layer {
+        crate::protocol::Layer {
+            namespace: l.namespace().to_string(),
+            layer: layer_name(l.layer()),
+            rect: crate::protocol::Rect {
+                x: g.loc.x as i64,
+                y: g.loc.y as i64,
+                width: g.size.w as i64,
+                height: g.size.h as i64,
+            },
+            keyboard: self.layer_focus.as_ref() == Some(l.wl_surface()),
+        }
     }
 }
 

@@ -3447,6 +3447,68 @@ fn a_row_of_windows_goes_on_and_the_view_goes_along() {
 }
 
 #[test]
+fn a_window_or_a_bar_can_be_picked_with_a_click() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut uwc = Uwc::start("pick", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }"));
+    let mut c = uwc.connect();
+    let _a = c.window("say \"hi\"", 300, 200);
+    let mut b = uwc.connect();
+    let _bar = top_bar(&mut b, 40);
+    let id = win(&uwc.state(), "say \"hi\"")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok("home");
+    let mut p = Pointer::new(&uwc);
+    // Someone else asks; the answer comes with the click, and the click is nobody else's.
+    let path = uwc.dir.join(format!("uwc-{}.sock", uwc.display));
+    let mut ask = UnixStream::connect(path).unwrap();
+    ask.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answers = BufReader::new(ask.try_clone().unwrap());
+    let mut pick = |uwc: &mut Uwc| {
+        ask.write_all(b"pick-window\n").unwrap();
+        uwc.wait("a cross", |s| s["cursor"]["shape"] == "crosshair");
+    };
+    let mut answer = |uwc: &mut Uwc| -> Value {
+        uwc.wait("the usual pointer", |s| s["cursor"]["shape"] != "crosshair");
+        let mut l = String::new();
+        answers.read_line(&mut l).unwrap();
+        serde_json::from_str(&l).unwrap()
+    };
+    let mut click = |uwc: &mut Uwc, x: f64, y: f64, button: u32| {
+        p.to(uwc, x, y);
+        p.press(uwc, button, Pressed);
+        p.press(uwc, button, Released);
+    };
+    pick(&mut uwc);
+    click(&mut uwc, 200.0, 150.0, 0x110);
+    let got = answer(&mut uwc);
+    assert_eq!((got["window"]["id"].clone(), got["layer"].clone()), (id, Value::Null));
+    let matches = got["match"].as_str().unwrap().to_string();
+    uwc.ok(&format!("rule {{ match {matches}; opacity 0.25 }}"));
+    let id = got["window"]["id"].clone();
+    assert_eq!(uwc.cmd(&format!("get-window {id}"))["options"]["opacity"], 0.25, "{matches} matches it");
+    pick(&mut uwc);
+    click(&mut uwc, 500.0, 20.0, 0x110);
+    let got = answer(&mut uwc);
+    assert_eq!((got["window"].clone(), got["layer"]["namespace"].clone()), (Value::Null, "bar".into()));
+    assert_eq!(got["match"], "namespace=\"bar\" layer=\"top\"");
+    pick(&mut uwc);
+    click(&mut uwc, 800.0, 500.0, 0x110);
+    let got = answer(&mut uwc);
+    assert_eq!((got["event"].clone(), got["match"].clone()), ("picked".into(), Value::Null), "nothing there");
+    // Another button, or Escape: never mind.
+    pick(&mut uwc);
+    click(&mut uwc, 200.0, 150.0, 0x111);
+    assert_eq!(answer(&mut uwc)["error"], "nothing was picked");
+    pick(&mut uwc);
+    uwc.tap(K_ESC);
+    assert_eq!(answer(&mut uwc)["error"], "nothing was picked");
+    // Whoever asked is gone: so is the cross.
+    pick(&mut uwc);
+    ask.shutdown(std::net::Shutdown::Both).unwrap();
+    uwc.wait("the usual pointer", |s| s["cursor"]["shape"] != "crosshair");
+}
+
+#[test]
 fn a_window_kept_above_stays_there_with_its_dialogs() {
     let config = "options { open-ms 0; move-ms 0; view-ms 0 }\nbinds { W { toggle-above; } }\n\
                   rule { match title=\"Note\"; open { above; position 100 100 } }\n\

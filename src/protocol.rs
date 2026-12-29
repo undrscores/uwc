@@ -40,6 +40,7 @@ pub enum Request {
     Rule(String),
     Rules,
     GetWindow(u32),
+    PickWindow,
     Pan(f64, f64),
     PanTo(f64, f64),
     Tile(TileCmd),
@@ -130,6 +131,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rule { ... } | rule clear", "add a window rule until the next reload / remove those"),
     ("rules", "how many rules are in effect"),
     ("get-window ID", "a window's decoration with its rules applied"),
+    ("pick-window", "click a window or a bar: answers with its details and what to match it with in a rule"),
     ("pan DX DY", "move the view by canvas px"),
     (
         "tile LAYOUT|off|cycle|once LAYOUT|ratio R|masters N",
@@ -238,6 +240,7 @@ impl Request {
             "rule" => Request::Rule(line.to_string()),
             "rules" => none(Request::Rules)?,
             "get-window" => Request::GetWindow(id(0)?),
+            "pick-window" => Request::PickWindow,
             "pan" => Request::Pan(num(0)?, num(1)?),
             "panto" => Request::PanTo(num(0)?, num(1)?),
             "fling" => Request::Fling(num(0)?, num(1)?),
@@ -628,6 +631,14 @@ pub enum Event {
     WindowOptions {
         id: u32,
         options: Map<String, Value>,
+    },
+    /// What was clicked after `pick-window`: a window, a layer surface, or neither.
+    Picked {
+        window: Option<Window>,
+        layer: Option<Layer>,
+        /// The properties for `match` in a rule for just this one.
+        #[serde(rename = "match")]
+        matches: Option<String>,
     },
     Binds {
         binds: Vec<crate::bindlist::BindLine>,
