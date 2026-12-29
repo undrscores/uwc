@@ -420,8 +420,7 @@ impl XwmHandler for Uwc {
 
     fn fullscreen_request(&mut self, _: XwmId, s: X11Surface) {
         if let Some(i) = self.x11_client(&s) {
-            let id = self.clients[i].id;
-            self.set_fullscreen(id, true);
+            self.fullscreen_asked(i);
         }
     }
 

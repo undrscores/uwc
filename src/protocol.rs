@@ -83,6 +83,7 @@ pub enum Request {
     Pin(u32, bool),
     Minimize(u32, bool),
     Fullscreen(u32, bool),
+    WindowedFullscreen(u32),
     Maximize(u32, bool),
     Urgent(u32, bool),
     WindowScale(u32, f64),
@@ -162,6 +163,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pin ID | unpin ID", "keep a window on screen while the view moves"),
     ("minimize ID | restore ID", "hide a window / bring it back where you are"),
     ("fullscreen ID | unfullscreen ID", ""),
+    ("windowed-fullscreen ID", "the program thinks it is fullscreen, its window stays as it is (unfullscreen ends it)"),
     ("urgent ID | not-urgent ID", "a window wants attention (a script's own way to say so) / no longer"),
     ("maximize ID | unmaximize ID", "fill what the screen shows now, minus bars / back to where it was"),
     ("window-scale ID S", "a window's own scale on the canvas (0.1-4), around its centre"),
@@ -334,6 +336,7 @@ impl Request {
             "urgent" | "not-urgent" => Request::Urgent(id(0)?, cmd == "urgent"),
             "maximize" | "unmaximize" => Request::Maximize(id(0)?, cmd == "maximize"),
             "fullscreen" | "unfullscreen" => Request::Fullscreen(id(0)?, cmd == "fullscreen"),
+            "windowed-fullscreen" => Request::WindowedFullscreen(id(0)?),
             "window-scale" => {
                 let s = num(1)?;
                 if !(0.1..=4.0).contains(&s) {
@@ -533,6 +536,8 @@ pub struct Window {
     pub focused: bool,
     pub floating: bool,
     pub fullscreen: bool,
+    /// It thinks it is, but its window is as it was.
+    pub windowed_fullscreen: bool,
     pub maximized: bool,
     pub urgent: bool,
     /// Canvas px (where a pinned window's screen spot is over the canvas now).

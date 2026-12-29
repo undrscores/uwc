@@ -171,6 +171,8 @@ pub struct Client {
     pub pin: Option<Point<f64, Logical>>,
     pub pin_mon: usize,
     pub fullscreen: bool,
+    /// It thinks it is fullscreen, in its window (windowed.rs).
+    pub windowed: bool,
     /// Which monitor a fullscreen window covers (its own screen).
     pub fs_mon: usize,
     /// The size to go back to when leaving fullscreen.
@@ -273,6 +275,7 @@ impl Client {
             pin: None,
             pin_mon: 0,
             fullscreen: false,
+            windowed: false,
             fs_mon: 0,
             prev_size: None,
             minimized: 0,
@@ -1952,6 +1955,18 @@ impl Uwc {
     /// Make a window cover the monitor (unscaled, undecorated, above bars), or put it back at its
     /// earlier size. The canvas position is kept throughout.
     pub fn set_fullscreen(&mut self, id: u32, on: bool) {
+        let Some(i) = self.client_index(id) else { return };
+        if self.clients[i].windowed {
+            if !on {
+                return self.set_windowed_fullscreen(id, false);
+            }
+            self.clients[i].windowed = false;
+        }
+        self.cover_monitor(id, on, on);
+    }
+
+    /// Over the whole monitor or not; the program is told that it is fullscreen if `told`.
+    pub fn cover_monitor(&mut self, id: u32, on: bool, told: bool) {
         use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
         let Some(i) = self.client_index(id) else { return };
         let fs_mon = self.mon_of(&self.clients[i]);
@@ -1969,7 +1984,7 @@ impl Uwc {
             let prev = c.prev_size;
             let at = self.x11_screen_pos(&self.clients[i]);
             // An X11 window is told its state, and its X geometry: the monitor, or its old size.
-            let _ = s.set_fullscreen(on);
+            let _ = s.set_fullscreen(told);
             let size = if on { screen } else { prev.unwrap_or(screen) };
             let _ = s.configure(Rectangle::new(at, size));
             if on && self.visible(&self.clients[i]) {
@@ -2001,15 +2016,13 @@ impl Uwc {
             m.output.client_outputs(&client).next()
         });
         t.with_pending_state(|s| {
-            if on {
+            if told {
                 s.states.set(State::Fullscreen);
-                s.size = Some(screen);
-                s.fullscreen_output = output;
             } else {
                 s.states.unset(State::Fullscreen);
-                s.size = prev;
-                s.fullscreen_output = None;
             }
+            s.size = if on { Some(screen) } else { prev };
+            s.fullscreen_output = output.filter(|_| on);
         });
         // Before the first configure the state simply goes out with it.
         if t.is_initial_configure_sent() {
@@ -2159,6 +2172,12 @@ impl Uwc {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let (id, on) = (self.clients[i].id, !self.clients[i].fullscreen);
                     self.set_fullscreen(id, on);
+                }
+            }
+            Action::ToggleWindowedFullscreen => {
+                if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
+                    let (id, on) = (self.clients[i].id, !self.clients[i].windowed);
+                    self.set_windowed_fullscreen(id, on);
                 }
             }
             Action::ToggleMaximize => {

@@ -264,6 +264,10 @@ struct App {
     closed: Vec<String>,
     /// The size the compositor last asked a toplevel for.
     asked: Option<(i32, i32)>,
+    /// What the last configure of a toplevel said.
+    fullscreen: bool,
+    /// How often it went from fullscreen to not.
+    fullscreen_ends: u32,
     /// The size the last layer-surface configure gave.
     layer_size: Option<(u32, u32)>,
     /// The activation token string the last token request produced.
@@ -370,6 +374,8 @@ impl Client {
             buffer_scale: None,
             closed: vec![],
             asked: None,
+            fullscreen: false,
+            fullscreen_ends: 0,
             layer_size: None,
             token: None,
             idle_fired: vec![],
@@ -739,8 +745,14 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for App {
     ) {
         match e {
             xdg_toplevel::Event::Close => app.closed.push("close".into()),
-            xdg_toplevel::Event::Configure { width, height, .. } if width > 0 && height > 0 => {
-                app.asked = Some((width, height))
+            xdg_toplevel::Event::Configure { width, height, states } => {
+                let states = states.as_chunks::<4>().0.iter().map(|s| u32::from_ne_bytes(*s));
+                let was = app.fullscreen;
+                app.fullscreen = states.into_iter().any(|s| s == xdg_toplevel::State::Fullscreen as u32);
+                app.fullscreen_ends += (was && !app.fullscreen) as u32;
+                if width > 0 && height > 0 {
+                    app.asked = Some((width, height));
+                }
             }
             _ => {}
         }
@@ -2955,6 +2967,57 @@ fn fullscreen_covers_the_output_and_gives_the_size_back() {
     std::thread::sleep(Duration::from_millis(50));
     c.follow_configure("A", &mut a);
     uwc.wait("client left fullscreen", |s| win(s, "A")["fullscreen"] == false && win(s, "A")["width"] == 300);
+}
+
+#[test]
+fn windowed_fullscreen_is_between_uwc_and_the_program() {
+    let cfg = "rule { match title=\"Video\"; windowed-fullscreen true }";
+    let mut uwc = Uwc::start("windowed", Some(cfg));
+    let mut c = uwc.connect();
+    let mut a = c.window("Video", 300, 200);
+    let s = uwc.wait("Video", |s| !s["windows"].as_array().unwrap().is_empty());
+    let id = win(&s, "Video")["id"].as_u64().unwrap();
+    let place = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let w = win(&s, "Video").clone();
+        let size = (w["width"].as_i64().unwrap(), w["height"].as_i64().unwrap());
+        (w["x"].clone(), w["y"].clone(), size, w["fullscreen"] == true, w["windowed_fullscreen"] == true)
+    };
+    let (x, y, size, ..) = place(&mut uwc);
+    let top = a.toplevel.clone();
+    let mut told = |c: &mut Client, uwc: &mut Uwc| {
+        c.sync();
+        uwc.state();
+        c.sync();
+        if c.app.asked.is_some() {
+            c.follow_configure("Video", &mut a);
+        }
+        c.app.fullscreen
+    };
+
+    // Its own button: a rule keeps it in its window.
+    top.set_fullscreen(None);
+    assert!(told(&mut c, &mut uwc));
+    assert_eq!(place(&mut uwc), (x.clone(), y.clone(), size, false, true));
+    top.unset_fullscreen();
+    assert!(!told(&mut c, &mut uwc));
+    assert_eq!(place(&mut uwc), (x.clone(), y.clone(), size, false, false));
+
+    // By hand, then really fullscreen, then back in one step.
+    uwc.ok(&format!("windowed-fullscreen {id}"));
+    assert!(told(&mut c, &mut uwc));
+    uwc.ok(&format!("fullscreen {id}"));
+    assert!(told(&mut c, &mut uwc));
+    assert_eq!(place(&mut uwc).2, (1000, 600));
+    // From fullscreen into the window: the size it had, and the program never hears that it is over.
+    let ends = c.app.fullscreen_ends;
+    uwc.ok(&format!("windowed-fullscreen {id}"));
+    assert!(told(&mut c, &mut uwc));
+    assert_eq!(c.app.fullscreen_ends, ends);
+    assert_eq!(place(&mut uwc), (x.clone(), y.clone(), size, false, true));
+    uwc.ok(&format!("unfullscreen {id}"));
+    assert!(!told(&mut c, &mut uwc));
+    assert_eq!(place(&mut uwc), (x, y, size, false, false));
 }
 
 const RULES: &str = r#"
