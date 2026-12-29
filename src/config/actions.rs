@@ -57,6 +57,7 @@ pub enum Action {
     },
     /// All other monitors show the current one, or are their own again.
     MirrorMonitors,
+    ToggleHdr,
     ViewHistory {
         back: bool,
     },
@@ -166,6 +167,7 @@ pub const ACTIONS: &[&str] = &[
     "global-shortcut",
     "send-key",
     "mirror-monitors",
+    "toggle-hdr",
     "view-back",
     "view-forward",
     "focus-next-window",
@@ -283,6 +285,7 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
             Err(_) => bail!("send-key needs a key and an app-id, for example send-key \"Ctrl+F9\" \"discord\""),
         },
         "mirror-monitors" => Action::MirrorMonitors,
+        "toggle-hdr" => Action::ToggleHdr,
         "view-back" => Action::ViewHistory { back: true },
         "view-forward" => Action::ViewHistory { back: false },
         "focus-next-window" => Action::FocusNext,

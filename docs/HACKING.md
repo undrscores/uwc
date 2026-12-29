@@ -114,6 +114,8 @@ Drawing
 ```
 src/render.rs             the canvas as a list of render elements (zoom = RescaleRenderElement)
 src/deco.rs               decoration shaders: rounded box/ring with gradients, shadow, rounded window content
+src/color.rs              what the numbers of a picture mean, and turning them into those of a monitor (unit-tested)
+src/color_management.rs   wp-color-management-v1: programs that say what theirs mean
 src/blur.rs               background blur: a pre-pass draws what is behind a window, dual Kawase filter, element under the window
 src/background_effect.rs  ext-background-effect: the parts that ask for blur
 src/picture.rs            `background-image`: a picture on the canvas
@@ -136,6 +138,8 @@ Monitors, bars and captures
 src/monitors.rs           where the monitors sit, adding and removing them, keeping the pointer on them (maths unit-tested)
 src/output_management.rs  zwlr-output-management-v1: heads and apply
 src/output_power.rs       zwlr-output-power-management-v1: turning monitors off and on
+src/hdr.rs                monitors in HDR mode: what they can, what they are told, and the picture in their numbers
+src/backend/signal.rs     telling a monitor so (connector properties)
 src/gamma.rs              zwlr-gamma-control-v1: the color ramps night lights set
 src/vrr.rs                when a monitor has a variable refresh rate
 src/mirror.rs             a monitor that shows what another one shows (projectors)

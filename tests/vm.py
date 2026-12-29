@@ -428,6 +428,7 @@ def outputs():
     n.check("a scale of 2", lambda: monitors()["Virtual-1"], (512, 384))
     draws("is drawn", 0)
     n.check("a mode it does not have", "error" in n.cmd("mode Virtual-1 1234 567"))
+    n.check("no HDR mode either", "error" in n.cmd("hdr Virtual-1 on"))
     configure(TWO % '; transform "90"')
     n.check("one is turned", lambda: monitors()["Virtual-2"], (600, 800))
     draws("its picture is not", 1)
@@ -733,6 +734,39 @@ def tearing():
     n.check("uwc gives up after a while", lambda: open(SHARE + "/uwc.log").read().count("No tearing, the driver keeps refusing it"), 1)
 
 
+def hdr():
+    """A monitor in HDR mode: what it gets, for there is none here that takes it."""
+    os.environ["UWC_DEBUG_HDR"] = "1"
+    start(TWO % "")
+    paint("A")
+    draws("a window", 0)
+    # That red and green in the numbers of HDR10 (tests/nested.py works them out).
+    red, green = (136, 83, 56), (119, 146, 89)
+
+    def much(head, colour):
+        from PIL import Image
+        outside("screendump", filename=f"hdr{head}.ppm", device="gpu", head=head)
+        with Image.open(f"{SHARE}/hdr{head}.ppm") as im:
+            small = im.convert("RGB").resize((im.width // 8, im.height // 8), Image.NEAREST)
+            return sum(k for k, p in small.getcolors(1 << 20) if all(abs(a - b) <= 2 for a, b in zip(p, colour))) > 50
+    n.check("on", n.cmd("hdr Virtual-1 on").get("error"), None)
+    mode = lambda i: state()["monitors"][i]["hdr"]
+    n.check("the mode", lambda: mode(0) is not None and mode(1) is None)
+    n.check("its red is another number", lambda: much(0, red))
+    n.check("the other monitor is as it was", lambda: much(1, RED))
+    paint("B", "00ff00")
+    n.check("what is new is drawn too", lambda: much(0, green))
+    terminal(3)
+    n.need("the other terminal", lambda: in_front() == "tty3")
+    terminal(1)
+    n.check("the mode is there after another terminal", lambda: mode(0) is not None)
+    n.cmd("mode Virtual-1 800 600")
+    n.check("and in another mode", lambda: monitors()["Virtual-1"], (800, 600))
+    n.check("which is drawn", lambda: much(0, green))
+    n.cmd("hdr Virtual-1 off")
+    draws("off", 0, GREEN, (800, 600))
+
+
 def input():
     """Mouse, keyboard, trackpad, touchscreen, pen, lights and the lid, through libinput."""
     start('monitor "Virtual-1" { mode 1024 768 }\nmonitor "Virtual-2" { off }\n'
@@ -795,7 +829,7 @@ def input():
     n.check("and opens", said, "open")
 
 
-SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, input]}
+SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, hdr, input]}
 
 
 def inside(section):

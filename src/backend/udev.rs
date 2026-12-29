@@ -60,9 +60,11 @@ use smithay::{
 };
 
 use super::across::{Across, Picture, Shown};
+use super::signal::Signal;
 use super::Backend;
 use crate::{
     config::{AccelProfile, ClickMethod, Config, MonitorConfig, Pointers, ScrollMethod, SendEvents},
+    hdr::{Can, Encoder, Light},
     mirror::Mirror,
     render::UwcElement,
     state::Uwc,
@@ -77,6 +79,10 @@ type GbmDrmOutput = DrmOutput<Allocator, Exporter, Queued, DrmDeviceFd>;
 
 /// Scan-out formats to try, in order.
 const FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Xrgb8888];
+/// The same for HDR, whose numbers are too far apart in 8 bits.
+const FINE: [Fourcc; 4] = [Fourcc::Argb2101010, Fourcc::Xrgb2101010, Fourcc::Abgr2101010, Fourcc::Xbgr2101010];
+/// What its buffers are for.
+const SCREEN: GbmBufferFlags = GbmBufferFlags::RENDERING.union(GbmBufferFlags::SCANOUT);
 
 pub struct UdevData {
     session: LibSeatSession,
@@ -132,6 +138,9 @@ struct Out {
     /// The monitor whose picture it shows instead of its own (mirror.rs), and that picture.
     mirrors: Option<String>,
     mirror: Option<Mirror>,
+    /// How to tell the monitor about HDR, or why that cannot be; and what makes its pictures then.
+    signal: Result<Signal, String>,
+    encoder: Option<Encoder>,
 }
 
 impl UdevData {
@@ -203,6 +212,29 @@ impl UdevData {
         }))
     }
 
+    /// What a monitor can do in HDR mode, or why it has none.
+    pub fn hdr(&self, output: &str) -> Result<Can, String> {
+        let (gpu, out) = self.out(output).ok_or("it is not on")?;
+        if gpu.node != self.primary || gpu.second.is_some() {
+            return Err("it is on another GPU than the one that draws".into());
+        }
+        // `UWC_DEBUG_HDR=1`: draw as if the monitor had been told.
+        match &out.signal {
+            Err(_) if std::env::var_os("UWC_DEBUG_HDR").is_some() => Ok(Can { pq: true, ..Can::default() }),
+            signal => signal.as_ref().map(|s| s.can).map_err(Clone::clone),
+        }
+    }
+
+    pub fn set_hdr(&mut self, output: &str, light: Option<Light>) -> Option<Result<(), String>> {
+        let active = self.session.is_active();
+        let gpu = self.gpu.as_mut()?;
+        let out = gpu.outs.iter_mut().find(|o| o.output.name() == output)?;
+        if out.pending || out.dark || !active {
+            return None;
+        }
+        Some(out.set_hdr(&gpu.gbm, &mut gpu.renderer, light.as_ref()))
+    }
+
     /// Whether the driver lets frames go to an output without waiting for its refresh.
     pub fn can_tear(&self, output: &str) -> bool {
         let outs = self.gpu.iter().chain(&self.others).flat_map(|g| &g.outs);
@@ -247,6 +279,50 @@ impl UdevData {
             }
         };
         self.devices.iter().map(input).collect()
+    }
+}
+
+impl Out {
+    fn set_hdr(
+        &mut self,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        renderer: &mut GlesRenderer,
+        light: Option<&Light>,
+    ) -> Result<(), String> {
+        // Find out now whether it can be drawn at all.
+        let encoder = match light {
+            Some(_) => Some(Encoder::new(renderer, picture_of(&self.output, [0.0; 4])?)?),
+            None => None,
+        };
+        // (Another amount of light only: the same pictures.)
+        if light.is_some() != self.encoder.is_some() {
+            self.set_depth(gbm, renderer, light.is_some());
+        }
+        if let Ok(signal) = &self.signal {
+            if let Err(e) = signal.set(light) {
+                self.set_depth(gbm, renderer, self.encoder.is_some());
+                return Err(format!("the driver refuses: {e}"));
+            }
+        }
+        self.encoder = encoder;
+        Ok(())
+    }
+
+    /// Have its pictures in 10 bits, or in 8 again.
+    fn set_depth(&self, gbm: &GbmDevice<DrmDeviceFd>, renderer: &GlesRenderer, fine: bool) {
+        let modifiers = |code| {
+            let all = renderer.egl_context().dmabuf_render_formats();
+            all.iter().filter(|f| f.code == code).map(|f| f.modifier).collect::<Vec<_>>()
+        };
+        let set = |code: &Fourcc| {
+            let allocator = GbmAllocator::new(gbm.clone(), SCREEN);
+            self.drm_output.with_compositor(|c| c.set_format(allocator, *code, modifiers(*code))).is_ok()
+        };
+        let formats: &[Fourcc] = if fine { &FINE } else { &FORMATS };
+        match formats.iter().find(|code| set(code)) {
+            Some(code) => tracing::info!("output {}: pictures in {code}", self.output.name()),
+            None => tracing::warn!("output {}: no picture in {formats:?}, it stays as it is", self.output.name()),
+        }
     }
 }
 
@@ -562,7 +638,7 @@ impl Uwc {
         };
 
         let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
-        let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+        let allocator = GbmAllocator::new(gbm.clone(), SCREEN);
         let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(node));
         // Without a GBM device for it, the manager does not use the cursor plane. (On another card than the one that
         // draws, the pointer is part of the picture.)
@@ -835,7 +911,15 @@ impl Uwc {
             // `UWC_DEBUG_TEARING=1`: try it with a driver that says it cannot, and see how uwc takes the refusal.
             let can_tear = drm_output.with_compositor(|c| c.surface().tearing_supported())
                 || std::env::var_os("UWC_DEBUG_TEARING").is_some();
-            let (connector, global, mirrors, mirror) = (info.handle(), None, None, None);
+            let device = gpu.manager.device();
+            let signal = match device.is_atomic() {
+                true => Signal::new(device.device_fd().clone(), info.handle()),
+                false => Err("the driver has no atomic modesetting".into()),
+            };
+            if let Ok(signal) = &signal {
+                signal.reset();
+            }
+            let (connector, global, mirrors, mirror, encoder) = (info.handle(), None, None, None, None);
             gpu.outs.push(Out {
                 crtc,
                 connector,
@@ -848,6 +932,8 @@ impl Uwc {
                 across,
                 mirrors,
                 mirror,
+                signal,
+                encoder,
             });
         }
         Ok(())
@@ -864,6 +950,9 @@ impl Uwc {
                 tracing::info!("output {name} shows what {of} shows");
                 if let Err(e) = out.drm_output.with_compositor(|c| c.use_vrr(false)) {
                     tracing::debug!("output {name}: variable refresh rate off: {e}");
+                }
+                if let Ok(signal) = &out.signal {
+                    signal.reset();
                 }
             }
             self.away.mirrors.push((out.output.clone(), of.clone()));
@@ -995,6 +1084,17 @@ impl Uwc {
         let tearing = self.monitors.get(m).is_some_and(|m| m.tearing) && !self.animating && mirrored.is_none();
         out.drm_output.with_compositor(|c| c.surface().use_tearing(tearing));
         let started = Instant::now();
+        if let Some(light) = self.monitors.get(m).and_then(|m| m.hdr.on).filter(|_| mirrored.is_none()) {
+            let left = self.white_point(&out.output.name()).unwrap_or([1.0; 3]);
+            elements = match hdr_picture(&mut out.encoder, renderer, &out.output, &elements, clear, light, left) {
+                Ok(picture) => vec![UwcElement::Monitor(picture)],
+                Err(e) => {
+                    tracing::warn!("the HDR picture of {}: {e}", out.output.name());
+                    Vec::new()
+                }
+            };
+            clear = [0.0, 0.0, 0.0, 1.0];
+        }
         if mirrored.is_some() {
             elements = match mirror_picture(out, renderer, &self.monitors[m].output, &elements, clear) {
                 Ok(picture) => vec![UwcElement::Monitor(picture)],
@@ -1052,6 +1152,8 @@ impl Uwc {
         tracing::info!("session paused");
         u.libinput.suspend();
         for gpu in u.cards_mut() {
+            // Who comes next may not know about HDR. (With logind the card is gone already, and this is too late.)
+            gpu.outs.iter().filter_map(|o| o.signal.as_ref().ok()).for_each(Signal::reset);
             gpu.manager.pause();
             for out in gpu.outs.iter_mut() {
                 out.pending = false;
@@ -1072,8 +1174,12 @@ impl Uwc {
             }
             for out in gpu.outs.iter_mut() {
                 out.pending = false;
+                if let Ok(signal) = &out.signal {
+                    signal.reset();
+                }
             }
         }
+        self.monitors.iter_mut().for_each(|m| m.hdr = Default::default());
         // The GPU may have come back while we were away, and could not be opened then.
         let Some(u) = self.udev() else { return };
         if let (None, Some(path)) = (&u.gpu, u.primary.dev_path()) {
@@ -1103,10 +1209,27 @@ fn mirror_picture(
 ) -> Result<Shown, String> {
     let picture = picture_of(of, clear)?;
     if !out.mirror.as_ref().is_some_and(|m| m.fits(picture)) {
-        out.mirror = Some(Mirror::new(renderer, picture)?);
+        out.mirror = Some(Mirror::new(renderer, picture, Fourcc::Abgr8888)?);
     }
     let screen = picture_of(&out.output, clear)?.size;
     out.mirror.as_mut().unwrap().draw(renderer, elements, picture, screen)
+}
+
+/// The picture of a monitor in HDR mode, for a backend that puts it there.
+pub fn hdr_picture(
+    encoder: &mut Option<Encoder>,
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    elements: &[UwcElement],
+    clear: [f32; 4],
+    light: Light,
+    left: [f64; 3],
+) -> Result<Shown, String> {
+    let picture = picture_of(output, clear)?;
+    if !encoder.as_ref().is_some_and(|e| e.fits(picture)) {
+        *encoder = Some(Encoder::new(renderer, picture)?);
+    }
+    encoder.as_mut().unwrap().draw(renderer, elements, picture, light, left)
 }
 
 /// Draw what changed with `renderer`, and have `shows`, the GPU the monitor is on, put it there; whether it did.

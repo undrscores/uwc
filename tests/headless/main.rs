@@ -3,6 +3,7 @@
 
 mod capture;
 mod client;
+mod color;
 mod config;
 mod drag;
 mod events;

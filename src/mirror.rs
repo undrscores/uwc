@@ -62,16 +62,21 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    pub fn new(renderer: &mut GlesRenderer, picture: Picture) -> Result<Mirror, String> {
+    pub fn new(renderer: &mut GlesRenderer, picture: Picture, format: Fourcc) -> Result<Mirror, String> {
         let Picture { size, scale, .. } = picture;
         let whole = to_buffer(Rectangle::from_size(size)).size;
-        let texture = renderer.create_buffer(Fourcc::Abgr8888, whole).map_err(|e| format!("a texture: {e}"))?;
+        let texture = renderer.create_buffer(format, whole).map_err(|e| format!("a texture: {e}"))?;
         let tracker = OutputDamageTracker::new(size, scale, Transform::Normal);
         Ok(Mirror { size, scale, texture, tracker, fresh: true, id: Id::new(), damage: DamageBag::default() })
     }
 
     pub fn fits(&self, picture: Picture) -> bool {
         self.size == picture.size && self.scale == picture.scale
+    }
+
+    /// It is to be shown in another way than before: all of it is new.
+    pub fn renew(&mut self) {
+        self.id = Id::new();
     }
 
     /// Draw what changed in `elements`, and return the picture for a monitor of `screen` pixels.

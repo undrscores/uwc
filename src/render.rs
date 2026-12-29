@@ -14,7 +14,7 @@ use smithay::{
             solid::SolidColorRenderElement,
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
             utils::RescaleRenderElement,
-            AsRenderElements, Id, Kind,
+            AsRenderElements, Element, Id, Kind,
         },
         gles::{GlesPixelProgram, GlesRenderer},
         utils::CommitCounter,
@@ -24,6 +24,7 @@ use smithay::{
 
 use crate::{
     client::Client,
+    color::Colors,
     config::Color,
     deco::{compile_user, spin_degrees, uses_time, Paint, RoundedElement, ShaderElement, Shaders, UserShader, GL_LOG},
     rules::Deco,
@@ -83,6 +84,23 @@ impl Client {
         let Some(surface) = self.surface() else { return Vec::new() };
         render_elements_from_surface_tree(renderer, &surface, origin, Scale::from(scale), alpha, Kind::Unspecified)
     }
+}
+
+/// The parts of a surface as they are, but for their colors.
+pub fn in_colors(
+    parts: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    shaders: Option<&Shaders>,
+    colors: &Colors,
+    scale: f64,
+) -> Vec<UwcElement> {
+    let part = |e: WaylandSurfaceRenderElement<GlesRenderer>| {
+        if colors.of(e.id()).is_none() {
+            return UwcElement::Layer(e);
+        }
+        let e = RescaleRenderElement::from_element(e, (0, 0).into(), 1.0);
+        RoundedElement::wrap(e, shaders, colors, Rectangle::default(), 0.0, Scale::from(scale))
+    };
+    parts.into_iter().map(part).collect()
 }
 
 /// `from` moved `t` of the way to `to` (the focus crossfade, `focus-ms`).
@@ -364,6 +382,19 @@ impl Uwc {
         out
     }
 
+    /// What is in a window, with its menus, for a picture of it in ordinary colors.
+    pub fn content_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        c: &Client,
+        origin: Point<i32, Physical>,
+        scale: f64,
+    ) -> Vec<UwcElement> {
+        let colors = c.surface().map(|s| self.colors(&s, 1.0)).unwrap_or_default();
+        let parts = c.render_content(renderer, origin, scale, 1.0);
+        in_colors(parts, Shaders::get(renderer).as_ref(), &colors, scale)
+    }
+
     /// A user shader file, compiled once per config (`None` if it is unset or does not compile;
     /// then the reason is in `shader_errors`). The bool: it uses its time parameter.
     fn user_shader(&mut self, r: &mut GlesRenderer, kind: UserShader, file: &str) -> Option<(GlesPixelProgram, bool)> {
@@ -567,8 +598,15 @@ impl Uwc {
             let secret = self.captures.drawing && o.hide_from_capture;
             // Popups sit above their toplevel.
             if let Some(surface) = c.surface().filter(|_| !secret) {
-                let o =
-                    crate::menus::Owner { at: origin, scale, zoom: z, inset: g, alpha: look.alpha, fade: c.fx.alpha };
+                let o = crate::menus::Owner {
+                    mon: m,
+                    at: origin,
+                    scale,
+                    zoom: z,
+                    inset: g,
+                    alpha: look.alpha,
+                    fade: c.fx.alpha,
+                };
                 out.extend(self.menu_elements(renderer, shaders, &surface, o, &deco));
                 if pl.on_canvas {
                     out.extend(self.title_element(renderer, c, m, content, scale));
@@ -586,9 +624,10 @@ impl Uwc {
                 out.push(black_box(shaders, backdrop_id, commit, content, inner_radius));
             } else {
                 let els = c.render_window(renderer, origin, scale, look.alpha);
+                let colors = c.surface().map(|s| self.colors_on(m, &s)).unwrap_or_default();
                 for e in els {
                     let e = RescaleRenderElement::from_element(e, origin, z);
-                    out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
+                    out.push(RoundedElement::wrap(e, shaders, &colors, content, inner_radius, Scale::from(scale)));
                 }
             }
 
@@ -664,7 +703,8 @@ impl Uwc {
             match e {
                 Ok(e) => {
                     let e = RescaleRenderElement::from_element(e, origin, pl.zoom * scale / g.k);
-                    out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
+                    let colors = Colors::default();
+                    out.push(RoundedElement::wrap(e, shaders, &colors, content, inner_radius, Scale::from(scale)));
                 }
                 Err(e) => tracing::warn!("ghost: {e}"),
             }

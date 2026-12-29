@@ -5,7 +5,8 @@
 //! - `BOX`: a rounded rectangle, filled or as a ring, in one color or a gradient of up to 6.
 //! - `SHADOW`: an analytic rounded-box shadow (Evan Wallace's erf approximation), with the window's
 //!   own area cut out so translucent windows don't show it.
-//! - `ROUND`: a texture shader that clips a window's surfaces to the rounded content box.
+//! - `ROUND`: a texture shader that clips a window's surfaces to the rounded content box, and with `CONVERTED` turns
+//!   other colors into those uwc draws with (color.rs).
 //!
 //! The shaders are GLSL ES 1.00 and written for NVIDIA's strict compiler too: float literals
 //! everywhere, no implicit int/float conversion, no redefined builtins, `highp` when available.
@@ -27,6 +28,7 @@ use smithay::{
 };
 
 use crate::{
+    color::{Colors, Converted, CONVERSION, CURVES, ENCODE},
     config::{Color, Gradient},
     render::UwcElement,
 };
@@ -232,7 +234,8 @@ void main() {
 }
 ";
 
-const ROUND: &str = r"
+/// What every shader that draws a texture starts with.
+const TEXTURE: &str = r"
 //_DEFINES
 
 #if defined(EXTERNAL)
@@ -257,6 +260,15 @@ varying vec2 v_coords;
 uniform float tint;
 #endif
 
+vec4 tinted(vec4 color) {
+#if defined(DEBUG_FLAGS)
+    if (tint == 1.0) return vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
+#endif
+    return color;
+}
+";
+
+const ROUND: &str = r"
 uniform vec4 u_dst;      // this surface on the output: x, y, w, h (physical px)
 uniform vec4 u_rect;     // the window's content box on the output
 uniform float u_radius;
@@ -274,40 +286,34 @@ void main() {
     vec2 p = u_dst.xy + v_coords * u_dst.zw;
     vec2 halfsize = u_rect.zw * 0.5;
     float d = rrect(p - (u_rect.xy + halfsize), halfsize, u_radius);
-    color = color * clamp(0.5 - d, 0.0, 1.0) * alpha;
-#if defined(DEBUG_FLAGS)
-    if (tint == 1.0) color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
-#endif
-    gl_FragColor = color;
+    color = seen(color) * clamp(0.5 - d, 0.0, 1.0) * alpha;
+    gl_FragColor = tinted(color);
+}
+";
+
+/// For `ROUND`: a picture whose numbers mean what uwc draws with.
+const AS_IT_IS: &str = r"
+vec4 seen(vec4 color) {
+    return color;
+}
+";
+
+/// For `ROUND`: one with other numbers (color.rs).
+const CONVERTED: &str = r"
+vec4 seen(vec4 color) {
+    return color.a > 0.0 ? vec4(convert(color.rgb / color.a) * color.a, color.a) : color;
+}
+";
+
+/// The whole picture of a monitor in HDR mode (hdr.rs).
+const ENCODED: &str = r"
+void main() {
+    gl_FragColor = tinted(vec4(encode(texture2D(tex, v_coords).rgb), 1.0) * alpha);
 }
 ";
 
 /// The picture behind the canvas (picture.rs): the texture is the picture with a frame of one pixel.
 const PICTURE: &str = r"
-//_DEFINES
-
-#if defined(EXTERNAL)
-#extension GL_OES_EGL_image_external : require
-#endif
-
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-
-#if defined(EXTERNAL)
-uniform samplerExternalOES tex;
-#else
-uniform sampler2D tex;
-#endif
-
-uniform float alpha;
-varying vec2 v_coords;
-#if defined(DEBUG_FLAGS)
-uniform float tint;
-#endif
-
 uniform vec2 u_from;     // where in the picture the monitor's top-left corner is (1 = its far edge)
 uniform vec2 u_span;     // how much of it the monitor shows
 uniform vec2 u_size;     // its size on the monitor, px
@@ -325,39 +331,12 @@ void main() {
         at = clamp(at, 0.0, 1.0);
     }
     vec4 color = texture2D(tex, (at * u_texels + 1.0) / (u_texels + 2.0)) * inside * alpha;
-#if defined(DEBUG_FLAGS)
-    if (tint == 1.0) color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
-#endif
-    gl_FragColor = color;
+    gl_FragColor = tinted(color);
 }
 ";
 
 /// The two passes of the dual Kawase blur (blur.rs): taps around each pixel, at `u_halfpixel * u_offset`.
 const BLUR_HEAD: &str = r"
-//_DEFINES
-
-#if defined(EXTERNAL)
-#extension GL_OES_EGL_image_external : require
-#endif
-
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-
-#if defined(EXTERNAL)
-uniform samplerExternalOES tex;
-#else
-uniform sampler2D tex;
-#endif
-
-uniform float alpha;
-varying vec2 v_coords;
-#if defined(DEBUG_FLAGS)
-uniform float tint;
-#endif
-
 uniform vec2 u_halfpixel;
 uniform float u_offset;
 ";
@@ -392,25 +371,6 @@ void main() {
 /// One pass over a blurred backdrop applying uwc's tweaks (blur.rs): brightness and saturation
 /// multipliers, and speckle noise seeded per window so it does not shimmer between frames.
 const TWEAK: &str = r"
-#if defined(EXTERNAL)
-#extension GL_OES_EGL_image_external : require
-#endif
-
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-
-#if defined(EXTERNAL)
-uniform samplerExternalOES tex;
-#else
-uniform sampler2D tex;
-#endif
-
-uniform float alpha;
-varying vec2 v_coords;
-
 uniform float u_brightness;
 uniform float u_saturation;
 uniform float u_noise;
@@ -431,6 +391,9 @@ pub struct Shaders {
     pub boxes: GlesPixelProgram,
     pub shadow: GlesPixelProgram,
     pub round: GlesTexProgram,
+    /// The same for pictures with other colors; `None` if it did not compile (their colors are off then).
+    pub convert: Option<GlesTexProgram>,
+    pub encode: Option<GlesTexProgram>,
     /// (down, up) passes of the blur; `None` if they did not compile (windows then show no blur).
     pub blur: Option<(GlesTexProgram, GlesTexProgram)>,
     /// The brightness/saturation/noise pass over a blurred backdrop; `None` if it did not compile.
@@ -541,39 +504,36 @@ impl Shaders {
             format!("{PRECISION}{SDF}{SHADOW}"),
             &[f4("u_box"), f1("u_radius"), f1("u_sigma"), f4("u_color"), f4("u_clip"), f1("u_clip_radius")],
         )?;
-        let round = r.compile_custom_texture_shader(ROUND, &[f4("u_dst"), f4("u_rect"), f1("u_radius")])?;
+        let corners = [f4("u_dst"), f4("u_rect"), f1("u_radius")];
+        let round = r.compile_custom_texture_shader(format!("{TEXTURE}{AS_IT_IS}{ROUND}"), &corners)?;
+        let mut or_else = |what: &str, src: String, uniforms: &[UniformName<'_>]| {
+            let compiled = r.compile_custom_texture_shader(src, uniforms);
+            compiled.inspect_err(|e| tracing::error!("a shader failed to compile, {what}: {e}")).ok()
+        };
         let f2 = |n| UniformName::new(n, UniformType::_2f);
+        let convert = or_else(
+            "HDR pictures have the wrong colors",
+            format!("{TEXTURE}{CURVES}{CONVERSION}{CONVERTED}{ROUND}"),
+            &[&corners[..], &crate::color::uniform_names()].concat(),
+        );
+        let encode = or_else(
+            "there is no HDR mode",
+            format!("{TEXTURE}{CURVES}{ENCODE}{ENCODED}"),
+            &[UniformName::new("u_matrix", UniformType::Matrix3x3), UniformName::new("u_white", UniformType::_3f)],
+        );
         let uniforms = [f2("u_halfpixel"), f1("u_offset")];
-        let blur = match (
-            r.compile_custom_texture_shader(format!("{BLUR_HEAD}{BLUR_DOWN}"), &uniforms),
-            r.compile_custom_texture_shader(format!("{BLUR_HEAD}{BLUR_UP}"), &uniforms),
-        ) {
-            (Ok(d), Ok(u)) => Some((d, u)),
-            (a, b) => {
-                let e = a.err().or(b.err()).map(|e| e.to_string()).unwrap_or_default();
-                tracing::error!("blur shaders failed to compile, windows show no blur: {e}");
-                None
-            }
-        };
-        let tweak = match r.compile_custom_texture_shader(
-            TWEAK,
+        let no_blur = "windows show no blur";
+        let down = or_else(no_blur, format!("{TEXTURE}{BLUR_HEAD}{BLUR_DOWN}"), &uniforms);
+        let up = or_else(no_blur, format!("{TEXTURE}{BLUR_HEAD}{BLUR_UP}"), &uniforms);
+        let blur = down.zip(up);
+        let tweak = or_else(
+            "blurs stay untweaked",
+            format!("{TEXTURE}{TWEAK}"),
             &[f1("u_brightness"), f1("u_saturation"), f1("u_noise"), f1("u_seed")],
-        ) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                tracing::error!("the blur tweak shader failed to compile, blurs stay untweaked: {e}");
-                None
-            }
-        };
+        );
         let uniforms = [f2("u_from"), f2("u_span"), f2("u_size"), f2("u_texels"), f1("u_tile")];
-        let picture = match r.compile_custom_texture_shader(PICTURE, &uniforms) {
-            Ok(p) => Some(p),
-            Err(e) => {
-                tracing::error!("the picture shader failed to compile, background-image shows nothing: {e}");
-                None
-            }
-        };
-        Ok(Shaders { boxes, shadow, round, blur, tweak, picture })
+        let picture = or_else("background-image shows nothing", format!("{TEXTURE}{PICTURE}"), &uniforms);
+        Ok(Shaders { boxes, shadow, round, convert, encode, blur, tweak, picture })
     }
 }
 
@@ -791,9 +751,10 @@ type Surface = RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>;
 pub struct RoundedElement<E: Element = Surface> {
     inner: E,
     program: GlesTexProgram,
-    /// The content box on the output, physical px.
-    rect: Rectangle<f64, Physical>,
-    radius: f64,
+    /// The content box on the output, physical px, and its corners; None when it covers no part of this surface.
+    clip: Option<(Rectangle<f64, Physical>, f64)>,
+    /// When its numbers mean something else than those uwc draws with.
+    color: Option<Converted>,
 }
 
 impl<E> RoundedElement<E>
@@ -803,15 +764,26 @@ where
     UwcElement: From<RoundedElement<E>>,
 {
     /// `inner` as an element, clipped by the shader if it reaches into a rounded corner of `rect` (or
-    /// past its edges); a surface well inside the content box is drawn as it is.
+    /// past its edges); a surface well inside the content box is drawn as it is, unless its colors are others.
     pub fn wrap(
         inner: E,
         shaders: Option<&Shaders>,
+        colors: &Colors,
         rect: Rectangle<f64, Physical>,
         radius: f64,
         scale: Scale<f64>,
     ) -> UwcElement {
-        let Some(s) = shaders.filter(|_| radius > 0.0) else { return UwcElement::from(inner) };
+        let Some(s) = shaders else { return UwcElement::from(inner) };
+        let clip = (radius > 0.0 && Self::is_cut(&inner, rect, radius, scale)).then_some((rect, radius));
+        let color = colors.of(inner.id());
+        match (color.zip(s.convert.clone()), clip) {
+            (Some((color, program)), _) => RoundedElement { inner, program, clip, color: Some(color) }.into(),
+            (None, Some(_)) => RoundedElement { inner, program: s.round.clone(), clip, color: None }.into(),
+            (None, None) => inner.into(),
+        }
+    }
+
+    fn is_cut(inner: &E, rect: Rectangle<f64, Physical>, radius: f64, scale: Scale<f64>) -> bool {
         let g = inner.geometry(scale).to_f64();
         let r = radius;
         let corners = [
@@ -820,17 +792,13 @@ where
             Rectangle::new((rect.loc.x, rect.loc.y + rect.size.h - r).into(), (r, r).into()),
             Rectangle::new((rect.loc.x + rect.size.w - r, rect.loc.y + rect.size.h - r).into(), (r, r).into()),
         ];
-        if !rect.contains_rect(g) || corners.iter().any(|c| c.overlaps(g)) {
-            UwcElement::from(RoundedElement { inner, program: s.round.clone(), rect, radius })
-        } else {
-            UwcElement::from(inner)
-        }
+        !rect.contains_rect(g) || corners.iter().any(|c| c.overlaps(g))
     }
 }
 
 impl<E: Element> Element for RoundedElement<E> {
     fn id(&self) -> &Id {
-        self.inner.id()
+        self.color.as_ref().map_or(self.inner.id(), |c| &c.id)
     }
 
     fn current_commit(&self) -> CommitCounter {
@@ -854,8 +822,11 @@ impl<E: Element> Element for RoundedElement<E> {
     }
 
     // The corners are transparent now, so nothing here may hide what is behind it.
-    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        OpaqueRegions::default()
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        if self.clip.is_some() {
+            return OpaqueRegions::default();
+        }
+        self.inner.opaque_regions(scale)
     }
 
     fn alpha(&self) -> f32 {
@@ -876,23 +847,26 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for RoundedElem
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
-        let r = self.rect;
-        let radius = self.radius.min(r.size.w / 2.0).min(r.size.h / 2.0);
-        frame.override_default_tex_program(
-            self.program.clone(),
-            vec![
-                u4("u_dst", [dst.loc.x as f32, dst.loc.y as f32, dst.size.w as f32, dst.size.h as f32]),
-                u4("u_rect", [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]),
-                u1("u_radius", radius as f32),
-            ],
-        );
+        let d = dst.to_f64();
+        // (Not cut: nowhere near an edge.)
+        let far =
+            || (Rectangle::new((d.loc.x - 9.0, d.loc.y - 9.0).into(), (d.size.w + 18.0, d.size.h + 18.0).into()), 0.0);
+        let (r, radius) = self.clip.unwrap_or_else(far);
+        let radius = radius.min(r.size.w / 2.0).min(r.size.h / 2.0);
+        let mut uniforms = vec![
+            u4("u_dst", [d.loc.x as f32, d.loc.y as f32, d.size.w as f32, d.size.h as f32]),
+            u4("u_rect", [r.loc.x as f32, r.loc.y as f32, r.size.w as f32, r.size.h as f32]),
+            u1("u_radius", radius as f32),
+        ];
+        uniforms.extend(self.color.iter().flat_map(|c| c.how.uniforms()));
+        frame.override_default_tex_program(self.program.clone(), uniforms);
         let res = self.inner.draw(frame, src, dst, damage, opaque_regions);
         frame.clear_tex_program_override();
         res
     }
 
     fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
-        // Not usable for direct scan-out: the corners would be lost.
+        // Not usable for direct scan-out: the corners would be lost, and the colors.
         None
     }
 }

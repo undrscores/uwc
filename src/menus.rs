@@ -33,6 +33,8 @@ struct MenuKey(u32);
 /// output's is, and how much larger than that the view shows it.
 #[derive(Clone, Copy)]
 pub struct Owner {
+    /// The monitor it is drawn on.
+    pub mon: usize,
     pub at: Point<i32, Physical>,
     pub scale: f64,
     pub zoom: f64,
@@ -84,9 +86,10 @@ impl Uwc {
             let corner = deco.menu_corner_radius * k;
             // One that draws its own shadow has its own corners too, and all of that is to be seen.
             let clip = if whole == Some(geo.size) { corner } else { 0.0 };
+            let colors = self.colors_on(o.mon, popup.wl_surface());
             out.extend(els.into_iter().map(|e| {
                 let e = RescaleRenderElement::from_element(e, o.at, o.zoom);
-                RoundedElement::wrap(e, shaders, content, clip, Scale::from(o.scale))
+                RoundedElement::wrap(e, shaders, &colors, content, clip, Scale::from(o.scale))
             }));
             let key = with_states(popup.wl_surface(), |s| s.data_map.get::<MenuKey>().map(|k| k.0));
             let all = shaders.filter(|s| deco.menu_blur_radius > 0.0 && o.fade > 0.0 && s.blur.is_some()).zip(key);

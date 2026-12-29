@@ -21,6 +21,8 @@
 //!     cargo run --example paint -- --dragger "title" 300 200 ff3366   # a window that starts a drag-and-drop when
 //!                                                     # a button is pressed on it, with a green 60x40 icon 10 px
 //!                                                     # right of and below the pointer
+//!     cargo run --example paint -- --colors pq "title" 300 200 949494   # a window whose color is in HDR10's numbers
+//!                                                     # (or `p3`, Display P3's, or `linear`, amounts of light)
 
 use std::{io::Write, os::fd::AsFd};
 
@@ -87,6 +89,8 @@ fn main() {
     } else {
         a
     };
+    let colors = a.get(1).is_some_and(|f| f == "--colors").then(|| a[2].clone());
+    let a: Vec<String> = a.into_iter().skip(if colors.is_some() { 2 } else { 0 }).collect();
     let title = a.get(1).cloned().unwrap_or_else(|| "paint".into());
     let w: i32 = a.get(2).and_then(|s| s.parse().ok()).unwrap_or(400);
     let h: i32 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(300);
@@ -123,6 +127,23 @@ fn main() {
         let buf = buffer(&shm, &qh, 60, 40, &[0x20, 0xd0, 0x20, 255].repeat(60 * 40));
         *DRAGGER.lock().unwrap() =
             Some(Dragger { manager: manager.clone(), device: manager.get_data_device(&seat, &qh, ()), icon, buf });
+    }
+    if let Some(colors) = colors {
+        use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
+            Primaries, RenderIntent, TransferFunction, WpColorManagerV1,
+        };
+        let manager: WpColorManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
+        let (curve, primaries) = match colors.as_str() {
+            "pq" => (TransferFunction::St2084Pq, Primaries::Bt2020),
+            "p3" => (TransferFunction::Gamma22, Primaries::DisplayP3),
+            _ => (TransferFunction::ExtLinear, Primaries::Srgb),
+        };
+        let creator = manager.create_parametric_creator(&qh, ());
+        creator.set_tf_named(curve);
+        creator.set_primaries_named(primaries);
+        let description = creator.create(&qh, ());
+        queue.roundtrip(&mut app).unwrap();
+        manager.get_surface(&surface, &qh, ()).set_image_description(&description, RenderIntent::Perceptual);
     }
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
@@ -624,6 +645,10 @@ noop!(wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_m
 noop!(wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);
 noop!(wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport);
 noop!(ZwpTextInputManagerV3);
+noop!(wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::WpColorManagerV1);
+noop!(wayland_protocols::wp::color_management::v1::client::wp_color_management_surface_v1::WpColorManagementSurfaceV1);
+noop!(wayland_protocols::wp::color_management::v1::client::wp_image_description_v1::WpImageDescriptionV1);
+noop!(wayland_protocols::wp::color_management::v1::client::wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1);
 noop!(
     wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
     wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::ZwpInputMethodV2,

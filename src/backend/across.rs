@@ -13,7 +13,7 @@ use smithay::{
         renderer::{
             damage::OutputDamageTracker,
             element::{Element, Id, Kind, RenderElement},
-            gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture},
+            gles::{GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform},
             utils::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, OpaqueRegions},
             Bind, ExportMem, ImportDma, ImportMem, Offscreen, Renderer,
         },
@@ -191,6 +191,8 @@ pub struct Shown {
     /// Where on the monitor.
     at: Rectangle<i32, Physical>,
     damage: DamageSnapshot<i32, Buffer>,
+    /// The shader that draws it, if not the ordinary one.
+    through: Option<(GlesTexProgram, Vec<Uniform<'static>>)>,
 }
 
 impl Shown {
@@ -201,7 +203,11 @@ impl Shown {
         at: Rectangle<i32, Physical>,
         damage: DamageSnapshot<i32, Buffer>,
     ) -> Shown {
-        Shown { id, texture, size, at, damage }
+        Shown { id, texture, size, at, damage, through: None }
+    }
+
+    pub fn through(self, program: GlesTexProgram, uniforms: Vec<Uniform<'static>>) -> Shown {
+        Shown { through: Some((program, uniforms)), ..self }
     }
 
     /// Where on the monitor a piece of the picture is, relative to all of it. (Larger or smaller, a pixel is mixed
@@ -265,7 +271,12 @@ impl RenderElement<GlesRenderer> for Shown {
         damage: &[Rectangle<i32, Physical>],
         opaque: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
-        frame.render_texture_from_to(&self.texture, src, dst, damage, opaque, Transform::Normal, 1.0, None, &[])
+        let (program, uniforms) = match &self.through {
+            Some((program, uniforms)) => (Some(program), uniforms.as_slice()),
+            None => (None, &[][..]),
+        };
+        let turn = Transform::Normal;
+        frame.render_texture_from_to(&self.texture, src, dst, damage, opaque, turn, 1.0, program, uniforms)
     }
 }
 

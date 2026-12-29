@@ -52,6 +52,8 @@ pub struct App {
     pub tl_info: std::collections::HashMap<wayland_client::backend::ObjectId, TlInfo>,
     pub buffer_scale: Option<i32>,
     pub closed: Vec<String>,
+    /// What was said about colors (color.rs).
+    pub colors: Vec<String>,
     /// The size the compositor last asked a toplevel for.
     pub asked: Option<(i32, i32)>,
     /// What the last configure of a toplevel said.
@@ -178,6 +180,7 @@ impl Client {
             export_ready: false,
             tl_info: Default::default(),
             buffer_scale: None,
+            colors: Vec::new(),
             closed: vec![],
             asked: None,
             fullscreen: false,
