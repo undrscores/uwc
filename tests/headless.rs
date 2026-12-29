@@ -4052,6 +4052,7 @@ fn sandboxed_clients_do_not_see_the_privileged_globals() {
         "ext_session_lock_manager_v1",
         "zwlr_output_manager_v1",
         "zwlr_output_power_manager_v1",
+        "zwlr_gamma_control_manager_v1",
         "ext_image_copy_capture_manager_v1",
         "ext_output_image_capture_source_manager_v1",
         "ext_foreign_toplevel_image_capture_source_manager_v1",
@@ -5635,4 +5636,221 @@ fn the_view_goes_back_and_forward() {
     assert_eq!(at(&mut uwc), (1, 3000.0, 1.0));
     uwc.ok("back");
     assert_eq!(at(&mut uwc), (1, 0.0, 1.0));
+}
+
+// ---- night lights and turning monitors off ---------------------------------------------------
+
+/// A client that sets color ramps (gammastep) and turns outputs off and on (swayidle's wlopm).
+mod lights {
+    use super::*;
+    use wayland_client::protocol::wl_output;
+    use wayland_protocols_wlr::{
+        gamma_control::v1::client::{zwlr_gamma_control_manager_v1 as gammas, zwlr_gamma_control_v1 as gamma},
+        output_power_management::v1::client::{zwlr_output_power_manager_v1 as powers, zwlr_output_power_v1 as power},
+    };
+
+    #[derive(Default)]
+    pub struct State {
+        pub size: Option<u32>,
+        pub failed: usize,
+        pub power: Vec<bool>,
+        pub power_failed: usize,
+    }
+
+    pub struct Lights {
+        pub queue: EventQueue<State>,
+        pub state: State,
+        pub outputs: Vec<wl_output::WlOutput>,
+        gammas: gammas::ZwlrGammaControlManagerV1,
+        powers: powers::ZwlrOutputPowerManagerV1,
+    }
+
+    impl Lights {
+        pub fn new(uwc: &Uwc) -> Lights {
+            let conn = Connection::from_socket(UnixStream::connect(uwc.dir.join(&uwc.display)).unwrap()).unwrap();
+            let (globals, queue) = registry_queue_init::<State>(&conn).unwrap();
+            let qh = queue.handle();
+            let outputs = globals.contents().clone_list().into_iter().filter(|g| g.interface == "wl_output");
+            let outputs = outputs.map(|g| globals.registry().bind(g.name, 4, &qh, ())).collect();
+            let (gammas, powers) = (globals.bind(&qh, 1..=1, ()).unwrap(), globals.bind(&qh, 1..=1, ()).unwrap());
+            Lights { queue, state: State::default(), outputs, gammas, powers }
+        }
+
+        pub fn sync(&mut self) {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
+
+        pub fn gamma(&mut self, output: usize) -> gamma::ZwlrGammaControlV1 {
+            let g = self.gammas.get_gamma_control(&self.outputs[output], &self.queue.handle(), ());
+            self.sync();
+            g
+        }
+
+        pub fn power(&mut self, output: usize) -> power::ZwlrOutputPowerV1 {
+            let p = self.powers.get_output_power(&self.outputs[output], &self.queue.handle(), ());
+            self.sync();
+            p
+        }
+    }
+
+    /// Ramps of 256 entries that end at these parts of full red, green and blue.
+    pub fn ramps(white: [f64; 3]) -> Vec<u8> {
+        let one = |w: f64| (0..256).map(move |i| (i as f64 / 255.0 * w * 65535.0) as u16);
+        white.into_iter().flat_map(one).flat_map(u16::to_ne_bytes).collect()
+    }
+
+    pub fn file(uwc: &Uwc, bytes: &[u8]) -> std::fs::File {
+        let path = uwc.dir.join("ramps");
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::File::open(path).unwrap()
+    }
+
+    pub use power::Mode;
+
+    macro_rules! on {
+        ($t:ty, |$s:ident, $e:ident| $body:expr) => {
+            impl Dispatch<$t, ()> for State {
+                fn event(
+                    $s: &mut Self,
+                    _: &$t,
+                    $e: <$t as Proxy>::Event,
+                    _: &(),
+                    _: &Connection,
+                    _: &QueueHandle<Self>,
+                ) {
+                    $body
+                }
+            }
+        };
+    }
+    on!(wl_output::WlOutput, |_s, _e| {});
+    on!(gammas::ZwlrGammaControlManagerV1, |_s, _e| {});
+    on!(powers::ZwlrOutputPowerManagerV1, |_s, _e| {});
+    on!(gamma::ZwlrGammaControlV1, |s, e| match e {
+        gamma::Event::GammaSize { size } => s.size = Some(size),
+        gamma::Event::Failed => s.failed += 1,
+        _ => {}
+    });
+    on!(power::ZwlrOutputPowerV1, |s, e| match e {
+        power::Event::Mode { mode } => s.power.push(mode == wayland_client::WEnum::Value(Mode::On)),
+        power::Event::Failed => s.power_failed += 1,
+        _ => {}
+    });
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+}
+use lights::Lights;
+
+#[test]
+fn a_night_light_sets_the_color_ramps_of_a_monitor() {
+    let mut uwc = Uwc::start_screens("gamma", "1000x600,800x600");
+    let white = |uwc: &mut Uwc| -> Vec<Option<Vec<i64>>> {
+        let s = uwc.state();
+        let percent = |v: &Value| v.as_array().unwrap().iter().map(|x| (num(x) * 100.0).round() as i64).collect();
+        let of = |m: &Value| m["white_point"].is_array().then(|| percent(&m["white_point"]));
+        s["monitors"].as_array().unwrap().iter().map(of).collect()
+    };
+    let mut l = Lights::new(&uwc);
+    let one = l.gamma(0);
+    assert_eq!((l.state.size, l.state.failed), (Some(256), 0));
+    assert_eq!(white(&mut uwc), [None, None], "nothing set yet");
+    one.set_gamma(lights::file(&uwc, &lights::ramps([1.0, 0.8, 0.6])).as_fd());
+    l.sync();
+    assert_eq!(white(&mut uwc), [Some(vec![100, 80, 60]), None]);
+    // One at a time.
+    let mut other = Lights::new(&uwc);
+    let second = other.gamma(0);
+    assert_eq!((other.state.size, other.state.failed), (None, 1));
+    second.set_gamma(lights::file(&uwc, &lights::ramps([0.1, 0.1, 0.1])).as_fd());
+    other.sync();
+    assert_eq!(white(&mut uwc), [Some(vec![100, 80, 60]), None], "the one that failed changes nothing");
+    // It stays when the monitor is set up differently, and is over when the client goes.
+    uwc.ok("scale HEADLESS-1 2");
+    assert_eq!(white(&mut uwc)[0], Some(vec![100, 80, 60]));
+    one.destroy();
+    l.sync();
+    assert_eq!(white(&mut uwc), [None, None]);
+    let again = other.gamma(1);
+    again.set_gamma(lights::file(&uwc, &lights::ramps([1.0, 0.5, 0.2])).as_fd());
+    other.sync();
+    assert_eq!(white(&mut uwc), [None, Some(vec![100, 50, 20])]);
+    drop(other);
+    uwc.wait("normal colors when the client died", |s| s["monitors"][1]["white_point"].is_null());
+    // What is not three ramps is an error, a pipe too (reading one could take forever).
+    let bad = l.gamma(0);
+    bad.set_gamma(lights::file(&uwc, &[0; 100]).as_fd());
+    assert!(l.queue.roundtrip(&mut l.state).is_err());
+    let mut l = Lights::new(&uwc);
+    let (pipe, _keep) = std::io::pipe().unwrap();
+    l.gamma(0).set_gamma(pipe.as_fd());
+    assert!(l.queue.roundtrip(&mut l.state).is_err());
+    uwc.state();
+}
+
+#[test]
+fn clients_can_turn_a_monitor_off_and_on() {
+    let mut uwc = Uwc::start_screens("power", "1000x600,800x600");
+    let powered = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        (s["monitors"][0]["powered"].as_bool().unwrap(), s["monitors"][1]["powered"].as_bool().unwrap())
+    };
+    let mut l = Lights::new(&uwc);
+    let second = l.power(1);
+    assert_eq!(l.state.power, [true], "it is told how things are");
+    second.set_mode(lights::Mode::Off);
+    l.sync();
+    assert_eq!((powered(&mut uwc), l.state.power.clone()), ((true, false), vec![true, false]));
+    // Another client, and IPC, change it: everyone who asked hears of it, once.
+    let mut other = Lights::new(&uwc);
+    let same = other.power(1);
+    assert_eq!(other.state.power, [false]);
+    same.set_mode(lights::Mode::On);
+    other.sync();
+    uwc.ok("dpms off");
+    uwc.ok("dpms off");
+    l.sync();
+    other.sync();
+    assert_eq!(l.state.power, [true, false, true, false]);
+    assert_eq!(other.state.power, [false, true, false]);
+    assert_eq!(powered(&mut uwc), (false, false));
+    // Input wakes them, but not letting go of a key.
+    uwc.ok("key up 30");
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (true, true));
+    // One that is off next to one that is on is meant to be.
+    uwc.ok("dpms off HEADLESS-2");
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (true, false));
+    // By a key, on the lock screen too; the key's own release does not wake them.
+    uwc.ok("key down 125");
+    uwc.ok("key down 42");
+    uwc.tap(25);
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("key up 42");
+    uwc.ok("key up 125");
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("set wake-on-input false");
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("dpms on");
+    // The output goes away.
+    let mut a = Arranger::new(&uwc);
+    assert!(a.configure(
+        false,
+        &[Want { name: "HEADLESS-1", ..Want::default() }, Want { name: "HEADLESS-2", off: true, ..Want::default() }]
+    ));
+    l.sync();
+    assert_eq!(l.state.power_failed, 1);
+    let _third = l.power(1);
+    assert_eq!(l.state.power_failed, 2, "an output that is not there any more");
 }

@@ -221,6 +221,7 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "mod-key" => mod_key,
     "sloppy-focus" => sloppy_focus,
     "focus-on-activation" => focus_on_activation,
+    "wake-on-input" => wake_on_input,
     "warp-cursor" => warp_cursor,
     "root-color" => root_color,
     "fullscreen-bg" => fullscreen_bg,

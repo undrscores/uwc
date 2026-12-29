@@ -54,6 +54,26 @@ impl Backend {
         }
     }
 
+    /// How many entries the color ramps of an output have; None when it has none, or is not on.
+    pub fn gamma_size(&self, output: &str) -> Option<usize> {
+        match self {
+            // For the tests.
+            Backend::Headless(outs) => outs.iter().any(|o| o.is_on(output)).then_some(256),
+            Backend::Udev(u) => u.gamma_size(output),
+            _ => None,
+        }
+    }
+
+    /// Set the color ramps of an output (red, green, blue, one after the other), or the plain ones; false when
+    /// that failed.
+    pub fn set_gamma(&mut self, output: &str, ramps: Option<&[u16]>) -> bool {
+        match self {
+            Backend::Headless(_) => true,
+            Backend::Udev(u) => u.set_gamma(output, ramps),
+            _ => false,
+        }
+    }
+
     pub fn config_changed(&mut self, config: &Config) {
         if let Backend::Udev(u) = self {
             u.config_changed(config);

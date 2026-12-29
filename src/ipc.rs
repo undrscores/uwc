@@ -278,6 +278,7 @@ impl Uwc {
                     },
                     scale: m.output.current_scale().fractional_scale(),
                     powered: m.powered,
+                    white_point: self.white_point(&m.output.name()),
                     modes: {
                         let (cur, pref) = (m.output.current_mode(), m.output.preferred_mode());
                         m.output
@@ -442,10 +443,11 @@ impl Uwc {
                         return Err(format!("no output `{n}`"));
                     }
                 }
-                for m in self.monitors.iter_mut().filter(|m| name.as_ref().is_none_or(|n| m.output.name() == *n)) {
-                    m.powered = on;
+                for m in 0..self.monitors.len() {
+                    if name.as_ref().is_none_or(|n| self.monitors[m].output.name() == *n) {
+                        self.set_powered(m, on);
+                    }
                 }
-                self.damage();
             }
             R::Mode(name, w, h, hz) => self.output_set(&name, Some((w, h, hz)), None, None)?,
             R::Scale(name, s) => self.output_set(&name, None, Some(s), None)?,
@@ -538,6 +540,9 @@ impl Uwc {
             R::Key(code, down) => {
                 use smithay::backend::input::KeyState;
                 let state = if down { KeyState::Pressed } else { KeyState::Released };
+                if down {
+                    self.user_active();
+                }
                 // xkb codes are evdev's plus 8.
                 self.key((code + 8).into(), state, self.start_time.elapsed().as_millis() as u32);
             }

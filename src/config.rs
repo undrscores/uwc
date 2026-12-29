@@ -71,6 +71,7 @@ pub enum Action {
     SendToTag(usize),
     ViewAll,
     ViewPrevious,
+    PowerOffMonitors,
     ViewHistory {
         back: bool,
     },
@@ -362,6 +363,8 @@ pub struct Config {
     pub snap_color: Color,
     pub hint_scale: f64,
     pub focus_on_activation: crate::activation::FocusOn,
+    /// Input turns the monitors on when all of them are off.
+    pub wake_on_input: bool,
     pub offscreen_marks: crate::marks::Which,
     /// Screen px.
     pub offscreen_mark_size: f64,
@@ -551,6 +554,7 @@ impl Config {
             snap_color: [1.0, 0.416, 0.757, 1.0],
             hint_scale: 3.0,
             focus_on_activation: crate::activation::FocusOn::Input,
+            wake_on_input: true,
             offscreen_marks: crate::marks::Which::All,
             offscreen_mark_size: 4.0,
             message_scale: 2.0,
@@ -1209,8 +1213,10 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
         }
     }
     // Whoever stands before a locked screen may not be you: nothing that touches your windows.
-    if bind.when_locked && !matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_) | Action::NextLayout) {
-        bail!("allow-when-locked is for spawn, spawn-sh and next-layout");
+    let harmless =
+        matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_) | Action::NextLayout | Action::PowerOffMonitors);
+    if bind.when_locked && !harmless {
+        bail!("allow-when-locked is for spawn, spawn-sh, next-layout and power-off-monitors");
     }
     Ok(Bind::Key(bind))
 }
@@ -1254,6 +1260,7 @@ fn parse_action(n: &Node) -> Result<Action> {
         "send-to-tag" => Action::SendToTag(tag()?),
         "view-all" => Action::ViewAll,
         "view-previous" => Action::ViewPrevious,
+        "power-off-monitors" => Action::PowerOffMonitors,
         "view-back" => Action::ViewHistory { back: true },
         "view-forward" => Action::ViewHistory { back: false },
         "focus-next-window" => Action::FocusNext,

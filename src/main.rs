@@ -17,6 +17,7 @@ mod export;
 mod ext_capture;
 mod extras;
 mod focus;
+mod gamma;
 mod handlers;
 mod held;
 mod hints;

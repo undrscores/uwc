@@ -116,7 +116,7 @@ impl Uwc {
     }
 
     pub fn touch_down(&mut self, slot: i32, pos: Point<f64, Logical>, time: u32) {
-        self.idle_notifier.notify_activity(&self.seat);
+        self.user_active();
         self.cur = self.mon_at(pos);
         self.touch.last = pos;
         let local = pos - self.origin_of(self.cur);
@@ -171,7 +171,7 @@ impl Uwc {
 
     pub fn touch_motion(&mut self, slot: i32, pos: Point<f64, Logical>, time: u32) {
         self.touch.last = pos;
-        self.idle_notifier.notify_activity(&self.seat);
+        self.user_active();
         // The finger may have crossed onto another monitor; local coordinates are per-monitor.
         self.cur = self.mon_at(pos);
         let local = pos - self.origin_of(self.cur);
