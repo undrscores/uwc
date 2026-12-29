@@ -3,6 +3,8 @@
 //!
 //!     cargo run --example paint -- "title" 400 300 ff3366
 //!     cargo run --example paint -- --bar 32 30a0d0     # a layer-shell bar along the top edge
+//!     cargo run --example paint -- --glass 100        # a half-transparent black bar; it asks for blur behind
+//!                                                     # the regions it reads from stdin (see `glass`)
 //!     cargo run --example paint -- --stripes "title" 300 200   # 1 px stripes, re-rendered at the
 //!                                                     # fractional scale it is told (a HiDPI client)
 //!     cargo run --example paint -- --popup                 # a window with a grabbed popup (a menu);
@@ -42,6 +44,9 @@ fn main() {
             a.get(2).and_then(|s| s.parse().ok()).unwrap_or(32),
             a.get(3).map(String::as_str).unwrap_or("30a0d0"),
         );
+    }
+    if a.get(1).map(String::as_str) == Some("--glass") {
+        return glass(a.get(2).and_then(|s| s.parse().ok()).unwrap_or(100));
     }
     if a.get(1).map(String::as_str) == Some("--popup") {
         return popup();
@@ -285,6 +290,61 @@ fn bar(height: u32, color: &str) {
     }
 }
 
+/// A half-transparent black bar along the top edge that does what it is told on stdin, a line at a time, with
+/// "ok" printed when the compositor has seen it: `region +0,0,800,40 -10,10,20,20` (rects to add and subtract)
+/// or `region` (none) for ext-background-effect's set_blur_region, and `commit`.
+fn glass(height: i32) {
+    use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
+    use zwlr_layer_surface_v1::Anchor;
+    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
+    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
+    let qh = queue.handle();
+    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
+    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).unwrap();
+    let effects: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
+    let mut app = App { quit: false, layer_size: None, new_scale: None };
+    let surface = compositor.create_surface(&qh, ());
+    let effect = effects.get_background_effect(&surface, &qh, ());
+    let layer = shell.get_layer_surface(&surface, None, zwlr_layer_shell_v1::Layer::Top, "glass".into(), &qh, ());
+    layer.set_size(0, height as u32);
+    layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    surface.commit();
+    queue.roundtrip(&mut app).unwrap();
+    let (w, h) = app.layer_size.take().map(|(w, h)| (w as i32, h as i32)).unwrap_or((800, height));
+    let mut f = tempfile_in_runtime();
+    f.write_all(&[0, 0, 0, 128].repeat((w * h) as usize)).unwrap();
+    let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
+    let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+    surface.attach(Some(&buf), 0, 0);
+    surface.commit();
+    queue.roundtrip(&mut app).unwrap();
+    for line in std::io::stdin().lines() {
+        let line = line.unwrap();
+        let mut words = line.split_whitespace();
+        match words.next() {
+            Some("region") => {
+                let region = compositor.create_region(&qh, ());
+                let mut any = false;
+                for word in words {
+                    let n: Vec<i32> = word[1..].split(',').map(|n| n.parse().unwrap()).collect();
+                    match &word[..1] {
+                        "+" => region.add(n[0], n[1], n[2], n[3]),
+                        _ => region.subtract(n[0], n[1], n[2], n[3]),
+                    }
+                    any = true;
+                }
+                effect.set_blur_region(any.then_some(&region));
+                region.destroy();
+            }
+            Some("commit") => surface.commit(),
+            other => panic!("unknown: {other:?}"),
+        }
+        queue.roundtrip(&mut app).unwrap();
+        println!("ok");
+    }
+}
+
 fn tempfile_in_runtime() -> std::fs::File {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let p = dir.join(format!("uwc-paint-{}", std::process::id()));
@@ -431,7 +491,9 @@ macro_rules! noop {
     )*};
 }
 noop!(zwlr_layer_shell_v1::ZwlrLayerShellV1);
-noop!(wayland_client::protocol::wl_seat::WlSeat);
+noop!(wayland_client::protocol::wl_seat::WlSeat, wayland_client::protocol::wl_region::WlRegion);
+noop!(wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1);
+noop!(wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1);
 noop!(wayland_protocols::xdg::shell::client::xdg_positioner::XdgPositioner);
 noop!(wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
 noop!(wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter);

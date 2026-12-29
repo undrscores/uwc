@@ -13,7 +13,10 @@ use serde_json::Value;
 use wayland_client::{
     globals::GlobalList,
     globals::{registry_queue_init, GlobalListContents},
-    protocol::{wl_buffer, wl_callback, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{
+        wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+        wl_surface, wl_touch,
+    },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
 use wayland_protocols::ext::background_effect::v1::client::{
@@ -290,6 +293,12 @@ struct App {
     linux_dmabuf: Vec<(u32, u32, u32)>,
     /// ext-background-effect: the capabilities flags the manager advertised.
     bg_caps: Option<u32>,
+    /// Layer surfaces the compositor closed.
+    layers_closed: u32,
+    /// What wl_pointer and the tablet tools said, as words: "enter 10,20", "motion 11,20", "pressure 0.5", ...
+    pointer: Vec<String>,
+    pen: Vec<String>,
+    tools: Vec<tablet_tool::ZwpTabletToolV2>,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -372,6 +381,10 @@ impl Client {
             frames_done: 0,
             linux_dmabuf: Vec::new(),
             bg_caps: None,
+            layers_closed: 0,
+            pointer: Vec::new(),
+            pen: Vec::new(),
+            tools: Vec::new(),
         };
         queue.roundtrip(&mut app).unwrap();
         Client { conn, queue, app, globals, _dir: runtime_dir.to_path_buf() }
@@ -731,9 +744,13 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for App {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let zwlr_layer_surface_v1::Event::Configure { serial, width, height } = e {
-            l.ack_configure(serial);
-            app.layer_size = Some((width, height));
+        match e {
+            zwlr_layer_surface_v1::Event::Configure { serial, width, height } => {
+                l.ack_configure(serial);
+                app.layer_size = Some((width, height));
+            }
+            zwlr_layer_surface_v1::Event::Closed => app.layers_closed += 1,
+            _ => {}
         }
     }
 }
@@ -868,7 +885,99 @@ noop!(
 noop!(wl_output::WlOutput);
 noop!(wayland_client::protocol::wl_seat::WlSeat);
 noop!(wayland_client::protocol::wl_region::WlRegion);
-noop!(wayland_client::protocol::wl_pointer::WlPointer);
+impl Dispatch<wl_touch::WlTouch, ()> for App {
+    fn event(app: &mut Self, _: &wl_touch::WlTouch, e: wl_touch::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        app.pen.push(match e {
+            wl_touch::Event::Down { id, x, y, .. } => format!("touch {id} {x},{y}"),
+            wl_touch::Event::Motion { id, x, y, .. } => format!("move {id} {x},{y}"),
+            wl_touch::Event::Up { id, .. } => format!("lift {id}"),
+            _ => return,
+        });
+    }
+}
+
+use wayland_protocols::wp::tablet::zv2::client::{
+    zwp_tablet_manager_v2 as tablet_manager, zwp_tablet_seat_v2 as tablet_seat, zwp_tablet_tool_v2 as tablet_tool,
+    zwp_tablet_v2 as tablet,
+};
+impl Dispatch<tablet_seat::ZwpTabletSeatV2, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &tablet_seat::ZwpTabletSeatV2,
+        e: tablet_seat::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        app.pen.push(match e {
+            tablet_seat::Event::TabletAdded { .. } => "tablet".into(),
+            tablet_seat::Event::ToolAdded { id } => {
+                app.tools.push(id);
+                "tool".into()
+            }
+            _ => return,
+        });
+    }
+    wayland_client::event_created_child!(App, tablet_seat::ZwpTabletSeatV2, [
+        tablet_seat::EVT_TABLET_ADDED_OPCODE => (tablet::ZwpTabletV2, ()),
+        tablet_seat::EVT_TOOL_ADDED_OPCODE => (tablet_tool::ZwpTabletToolV2, ()),
+    ]);
+}
+impl Dispatch<tablet_tool::ZwpTabletToolV2, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &tablet_tool::ZwpTabletToolV2,
+        e: tablet_tool::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use tablet_tool::{ButtonState::Pressed, Event as E};
+        use wayland_client::WEnum::Value as V;
+        app.pen.push(match e {
+            E::Type { tool_type: V(t) } => format!("type {t:?}"),
+            E::HardwareSerial { hardware_serial_lo, .. } => format!("serial {hardware_serial_lo}"),
+            E::Done => "done".into(),
+            E::ProximityIn { .. } => "in".into(),
+            E::ProximityOut => "out".into(),
+            E::Down { .. } => "down".into(),
+            E::Up => "up".into(),
+            E::Motion { x, y } => format!("motion {x},{y}"),
+            E::Pressure { pressure } => format!("pressure {pressure}"),
+            E::Distance { distance } => format!("distance {distance}"),
+            E::Tilt { tilt_x, tilt_y } => format!("tilt {tilt_x},{tilt_y}"),
+            E::Rotation { degrees } => format!("rotation {degrees}"),
+            E::Slider { position } => format!("slider {position}"),
+            E::Wheel { degrees, clicks } => format!("wheel {degrees},{clicks}"),
+            E::Button { button, state, .. } => {
+                format!("{} {button}", if state == V(Pressed) { "press" } else { "release" })
+            }
+            E::Frame { .. } => "frame".into(),
+            _ => return,
+        });
+    }
+}
+noop!(tablet_manager::ZwpTabletManagerV2, tablet::ZwpTabletV2);
+impl Dispatch<wl_pointer::WlPointer, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_pointer::WlPointer,
+        e: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wl_pointer::Event as E;
+        let on = |s| matches!(s, wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed));
+        app.pointer.push(match e {
+            E::Enter { surface_x, surface_y, .. } => format!("enter {surface_x},{surface_y}"),
+            E::Leave { .. } => "leave".into(),
+            E::Motion { surface_x, surface_y, .. } => format!("motion {surface_x},{surface_y}"),
+            E::Button { button, state, .. } => format!("{} {button:#x}", if on(state) { "press" } else { "release" }),
+            _ => return,
+        });
+    }
+}
 noop!(export_manager::HyprlandToplevelExportManagerV1);
 noop!(sc_manager::ZwlrScreencopyManagerV1);
 noop!(xdg_activation_v1::XdgActivationV1);
@@ -1342,6 +1451,28 @@ fn layer_surfaces_can_ask_for_a_background_effect() {
     assert_eq!(c.app.bg_caps, Some(1), "capability blur");
     let s = uwc.state();
     assert!(s["monitors"][0]["layers"].as_array().unwrap().iter().any(|l| l["namespace"] == "bar"));
+    // One effect object per surface at a time, but another may follow.
+    fx.destroy();
+    let fx = mgr.get_background_effect(&bar.surface, &qh, ());
+    c.sync();
+    uwc.state();
+    // Using it after its surface is gone is an error, for that client only.
+    bar.surface.destroy();
+    fx.set_blur_region(None);
+    assert!(c.queue.roundtrip(&mut c.app).is_err(), "surface_destroyed");
+    let mut c = uwc.connect();
+    let mgr: ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1 =
+        c.globals.bind(&qh_of(&c), 1..=1, ()).unwrap();
+    let s = c.app.compositor.create_surface(&qh_of(&c), ());
+    let _one = mgr.get_background_effect(&s, &qh_of(&c), ());
+    c.sync();
+    let _two = mgr.get_background_effect(&s, &qh_of(&c), ());
+    assert!(c.queue.roundtrip(&mut c.app).is_err(), "background_effect_exists");
+    uwc.state();
+}
+
+fn qh_of(c: &Client) -> QueueHandle<App> {
+    c.queue.handle()
 }
 
 #[test]
@@ -1686,11 +1817,11 @@ fn dragging_a_window_moves_it_and_the_screen_edge_carries_the_view() {
     p.motion_absolute(3, 999, 140, 1000, 600);
     p.frame();
     c.sync();
-    let (before, _) = w(&mut uwc);
-    uwc.wait("the view to pan", |s| num(&s["monitors"][0]["viewport"]["x"]) > vx0 + 100.0);
-    let s = uwc.state();
-    let (after, _) = w(&mut uwc);
-    assert!(after > before + 100.0, "the window moved with the view: {before} -> {after}");
+    let at = |s: &Value| (num(&win(s, "D")["x"]), vp(s).0);
+    let (w0, v0) = at(&uwc.state());
+    let s = uwc.wait("the view to pan", |s| vp(s).0 > v0 + 100.0);
+    let (after, v1) = at(&s);
+    assert!((after - w0 - (v1 - v0)).abs() <= 2.0, "the window moved with the view: {w0} -> {after}, {v0} -> {v1}");
     // ... in step: it is still under the pointer (at the same screen position).
     let on_screen = after - num(&s["monitors"][0]["viewport"]["x"]);
     assert!((0.0..1000.0).contains(&on_screen), "{on_screen}");
@@ -4055,4 +4186,845 @@ fn dragging_over_click_through_shell_layers_pans_the_canvas() {
     p.frame();
     c.sync();
     assert!(vx(&uwc.state()) < x0 - 50.0, "the view panned: {x0} -> {}", vx(&uwc.state()));
+}
+
+#[test]
+fn tiles_and_floats_come_back_in_place_whatever_order_the_apps_start_in() {
+    let state = std::env::temp_dir().join(format!("uwc-test-{}-tile-order-state", std::process::id()));
+    let quit = |mut uwc: Uwc| {
+        uwc.ok("quit");
+        let start = Instant::now();
+        while uwc.child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    {
+        let mut uwc = Uwc::start_with_state("tile-order1", Some(tiling_pointer_config()), &state);
+        let mut apps = Apps(vec![]);
+        for t in ["A", "B", "C", "D"] {
+            apps.open(&mut uwc, t);
+        }
+        // D floats, A (the master) and C swap: the layout is C, B, A.
+        let d = win(&uwc.state(), "D")["id"].as_u64().unwrap();
+        uwc.ok(&format!("float {d}"));
+        uwc.ok(&format!("move {d} 1200 50"));
+        uwc.ok("tile master-stack");
+        apps.wait_rect(&mut uwc, "C", (505, 305, 485, 285));
+        settle(&mut uwc);
+        pointer_drag(&mut apps.0[0].0, 0x110, (250, 300), (750, 450));
+        apps.wait_rect(&mut uwc, "C", (10, 10, 485, 580));
+        apps.wait_rect(&mut uwc, "A", (505, 305, 485, 285));
+        quit(uwc);
+    }
+    {
+        // They come back in another order, with a stranger in between; C, the master, does not come back.
+        let mut uwc = Uwc::start_with_state("tile-order2", Some(tiling_pointer_config()), &state);
+        let mut apps = Apps(vec![]);
+        for t in ["A", "D", "B"] {
+            apps.open(&mut uwc, t);
+        }
+        // Until C is back the others fill the layout, in their order.
+        apps.wait_rect(&mut uwc, "B", (10, 10, 485, 580));
+        let s = apps.wait_rect(&mut uwc, "A", (505, 10, 485, 580));
+        assert_eq!((win(&s, "D")["floating"].clone(), rect4(&s, "D").0), (true.into(), 1200), "D still floats, there");
+        quit(uwc);
+    }
+    // Even another restart later C is the master again, and B is before A.
+    let mut uwc = Uwc::start_with_state("tile-order3", Some(tiling_pointer_config()), &state);
+    let mut apps = Apps(vec![]);
+    for t in ["A", "C", "B", "D"] {
+        apps.open(&mut uwc, t);
+    }
+    apps.wait_rect(&mut uwc, "C", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "B", (505, 10, 485, 285));
+    apps.wait_rect(&mut uwc, "A", (505, 305, 485, 285));
+    // Windows nobody remembers go last.
+    apps.open(&mut uwc, "E");
+    apps.wait_rect(&mut uwc, "E", (505, 404, 485, 186));
+    drop(apps);
+    drop(uwc);
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+// ---- monitor arrangement -------------------------------------------------------------------
+
+/// A client that arranges outputs (what wdisplays, wlr-randr and kanshi are), and that also listens to what
+/// wl_output and xdg-output say about where they are.
+mod outputs {
+    use super::*;
+    use wayland_client::protocol::wl_output;
+    use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
+    use wayland_protocols_wlr::output_management::v1::client::{
+        zwlr_output_configuration_head_v1 as chead, zwlr_output_configuration_v1 as config,
+        zwlr_output_head_v1 as head, zwlr_output_manager_v1 as manager, zwlr_output_mode_v1 as mode,
+    };
+
+    #[derive(Debug, Clone, Default)]
+    pub struct Head {
+        pub name: String,
+        pub enabled: bool,
+        pub position: (i32, i32),
+        pub scale: f64,
+        pub finished: bool,
+        pub modes: Vec<mode::ZwlrOutputModeV1>,
+    }
+
+    #[derive(Default)]
+    pub struct State {
+        pub heads: Vec<(Option<head::ZwlrOutputHeadV1>, Head)>,
+        pub serial: u32,
+        pub dones: u32,
+        pub result: Option<bool>,
+        /// By wl_output name: the position in wl_output.geometry and xdg_output.logical_position / _size.
+        pub geometry: std::collections::HashMap<u32, (i32, i32)>,
+        pub logical: std::collections::HashMap<u32, (i32, i32, i32, i32)>,
+    }
+
+    /// One output's entry in a configuration.
+    #[derive(Default, Clone)]
+    pub struct Want {
+        pub name: &'static str,
+        pub off: bool,
+        pub at: Option<(i32, i32)>,
+        pub scale: Option<f64>,
+    }
+
+    pub struct Arranger {
+        queue: EventQueue<State>,
+        pub state: State,
+        manager: manager::ZwlrOutputManagerV1,
+    }
+
+    impl Arranger {
+        pub fn new(uwc: &Uwc) -> Arranger {
+            let conn = Connection::from_socket(UnixStream::connect(uwc.dir.join(&uwc.display)).unwrap()).unwrap();
+            let (globals, queue) = registry_queue_init::<State>(&conn).unwrap();
+            let qh = queue.handle();
+            let xdg: zxdg_output_manager_v1::ZxdgOutputManagerV1 = globals.bind(&qh, 1..=3, ()).unwrap();
+            for g in globals.contents().clone_list() {
+                if g.interface == "wl_output" {
+                    let o: wl_output::WlOutput = globals.registry().bind(g.name, 4, &qh, g.name);
+                    xdg.get_xdg_output(&o, &qh, g.name);
+                }
+            }
+            let manager = globals.bind(&qh, 1..=4, ()).unwrap();
+            let mut a = Arranger { queue, state: State::default(), manager };
+            a.sync();
+            a.sync();
+            a
+        }
+
+        pub fn sync(&mut self) {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
+
+        /// The live head of output `name`.
+        pub fn head(&self, name: &str) -> &Head {
+            let mut live = self.state.heads.iter().map(|(_, h)| h).filter(|h| h.name == name && !h.finished);
+            live.next().unwrap_or_else(|| panic!("no head {name}"))
+        }
+
+        /// Apply (or only test) a configuration; naming each output's first mode, as real clients do.
+        pub fn configure(&mut self, test: bool, wants: &[Want]) -> bool {
+            let qh = self.queue.handle();
+            let c = self.manager.create_configuration(self.state.serial, &qh, ());
+            for w in wants {
+                let (h, info) =
+                    self.state.heads.iter().find(|(_, h)| h.name == w.name && !h.finished).expect("a head to set up");
+                let h = h.as_ref().unwrap();
+                if w.off {
+                    c.disable_head(h);
+                    continue;
+                }
+                let ch = c.enable_head(h, &qh, ());
+                ch.set_mode(&info.modes[0]);
+                if let Some((x, y)) = w.at {
+                    ch.set_position(x, y);
+                }
+                if let Some(s) = w.scale {
+                    ch.set_scale(s);
+                }
+            }
+            self.state.result = None;
+            if test {
+                c.test();
+            } else {
+                c.apply();
+            }
+            self.sync();
+            self.state.result.expect("the configuration was answered")
+        }
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    macro_rules! on {
+        ($t:ty, $d:ty, |$s:ident, $o:ident, $e:ident, $u:ident| $body:block $(, $child:item)?) => {
+            impl Dispatch<$t, $d> for State {
+                fn event($s: &mut Self, $o: &$t, $e: <$t as Proxy>::Event, $u: &$d, _: &Connection, _: &QueueHandle<Self>) $body
+                $($child)?
+            }
+        };
+    }
+
+    impl Dispatch<manager::ZwlrOutputManagerV1, ()> for State {
+        fn event(
+            s: &mut Self,
+            _: &manager::ZwlrOutputManagerV1,
+            e: manager::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            match e {
+                manager::Event::Head { head } => s.heads.push((Some(head), Head::default())),
+                manager::Event::Done { serial } => {
+                    s.serial = serial;
+                    s.dones += 1;
+                }
+                _ => {}
+            }
+        }
+        wayland_client::event_created_child!(State, manager::ZwlrOutputManagerV1, [
+            manager::EVT_HEAD_OPCODE => (head::ZwlrOutputHeadV1, ()),
+        ]);
+    }
+
+    impl Dispatch<head::ZwlrOutputHeadV1, ()> for State {
+        fn event(
+            s: &mut Self,
+            o: &head::ZwlrOutputHeadV1,
+            e: head::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            let (_, h) = s.heads.iter_mut().find(|(x, _)| x.as_ref() == Some(o)).expect("an announced head");
+            match e {
+                head::Event::Name { name } => h.name = name,
+                head::Event::Enabled { enabled } => h.enabled = enabled != 0,
+                head::Event::Position { x, y } => h.position = (x, y),
+                head::Event::Scale { scale } => h.scale = scale,
+                head::Event::Mode { mode } => h.modes.push(mode),
+                head::Event::Finished => h.finished = true,
+                _ => {}
+            }
+        }
+        wayland_client::event_created_child!(State, head::ZwlrOutputHeadV1, [
+            head::EVT_MODE_OPCODE => (mode::ZwlrOutputModeV1, ()),
+        ]);
+    }
+
+    on!(mode::ZwlrOutputModeV1, (), |_s, _o, _e, _u| {});
+    on!(chead::ZwlrOutputConfigurationHeadV1, (), |_s, _o, _e, _u| {});
+    on!(zxdg_output_manager_v1::ZxdgOutputManagerV1, (), |_s, _o, _e, _u| {});
+    on!(config::ZwlrOutputConfigurationV1, (), |s, _o, e, _u| {
+        s.result = Some(matches!(e, config::Event::Succeeded));
+    });
+    on!(wl_output::WlOutput, u32, |s, _o, e, u| {
+        if let wl_output::Event::Geometry { x, y, .. } = e {
+            s.geometry.insert(*u, (x, y));
+        }
+    });
+    on!(zxdg_output_v1::ZxdgOutputV1, u32, |s, _o, e, u| {
+        let l = s.logical.entry(*u).or_default();
+        match e {
+            zxdg_output_v1::Event::LogicalPosition { x, y } => (l.0, l.1) = (x, y),
+            zxdg_output_v1::Event::LogicalSize { width, height } => (l.2, l.3) = (width, height),
+            _ => {}
+        }
+    });
+}
+use outputs::{Arranger, Want};
+
+#[test]
+fn a_press_carried_out_of_its_window_keeps_its_place() {
+    // Selecting text to beyond the window's edge: the client goes on getting where the pointer is, in its own
+    // px, wherever the view is, whatever the zoom and whatever is under the pointer.
+    let mut uwc = Uwc::start("press-out", Some("options { open-ms 0\n move-ms 0\n view-ms 0\n sloppy-focus false }"));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 200, 150);
+    let mut other = uwc.connect();
+    let _o = other.window("B", 100, 100);
+    let s = uwc.wait("both", |s| s["windows"].as_array().unwrap().len() == 2);
+    let (a, b) = (win(&s, "A")["id"].as_u64().unwrap(), win(&s, "B")["id"].as_u64().unwrap());
+    uwc.ok(&format!("move {a} 5000 3000"));
+    uwc.ok(&format!("move {b} 5400 3000"));
+    uwc.ok("panto 4900 2900");
+    uwc.ok("zoom 0.5 0 0");
+    let seat: wl_seat::WlSeat = c.globals.bind(&c.queue.handle(), 1..=7, ()).unwrap();
+    seat.get_pointer(&c.queue.handle(), ());
+    c.sync();
+    let mut p = Pointer::new(&uwc);
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let mut to = |uwc: &mut Uwc, x: f64, y: f64| {
+        let at = cursor(&uwc.state());
+        p.by(uwc, x - at.0, y - at.1);
+    };
+    // A is drawn at 50,50 100x75 and B at 250,50 50x50.
+    to(&mut uwc, 100.0, 80.0);
+    let mut press = Pointer::new(&uwc);
+    press.p.button(1, 0x110, Pressed);
+    press.p.frame();
+    press.c.sync();
+    c.sync();
+    assert_eq!(c.app.pointer, ["enter 100,60", "press 0x110"]);
+    c.app.pointer.clear();
+    to(&mut uwc, 200.0, 80.0); // bare canvas
+    to(&mut uwc, 260.0, 60.0); // over B
+    to(&mut uwc, 0.0, 0.0);
+    c.sync();
+    assert_eq!(c.app.pointer, ["motion 300,60", "motion 420,20", "motion -100,-100"]);
+    c.app.pointer.clear();
+    press.p.button(1, 0x110, Released);
+    press.p.frame();
+    press.c.sync();
+    c.sync();
+    assert_eq!(c.app.pointer[0], "release 0x110");
+}
+
+impl Client {
+    /// Log what the mouse pointer does (`app.pointer`).
+    fn mouse(&mut self) {
+        let qh = self.queue.handle();
+        let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
+        seat.get_pointer(&qh, ());
+        self.sync();
+    }
+
+    /// Log what pens do (`app.pen`): a client that knows tablets.
+    fn tablets(&mut self) {
+        let qh = self.queue.handle();
+        let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
+        let m: tablet_manager::ZwpTabletManagerV2 = self.globals.bind(&qh, 1..=1, ()).unwrap();
+        m.get_tablet_seat(&seat, &qh, ());
+        self.sync();
+    }
+
+    fn pen_log(&mut self) -> Vec<String> {
+        self.sync();
+        std::mem::take(&mut self.app.pen)
+    }
+
+    fn mouse_log(&mut self) -> Vec<String> {
+        self.sync();
+        std::mem::take(&mut self.app.pointer)
+    }
+}
+
+/// P (which knows pens) at 100,100 and M (which does not) at 500,100, both 200x150.
+fn pen_uwc(name: &str, more: &str) -> (Uwc, Client, Client) {
+    let config = format!("options {{ open-ms 0\n move-ms 0\n view-ms 0\n sloppy-focus false }}\n{more}");
+    let mut uwc = Uwc::start(name, Some(&config));
+    let (mut p, mut m) = (uwc.connect(), uwc.connect());
+    p.window("P", 200, 150);
+    m.window("M", 200, 150);
+    let s = uwc.wait("both", |s| s["windows"].as_array().unwrap().len() == 2);
+    for (t, x) in [("P", 100), ("M", 500)] {
+        uwc.ok(&format!("move {} {x} 100", win(&s, t)["id"]));
+    }
+    p.mouse();
+    p.tablets();
+    m.mouse();
+    (uwc, p, m)
+}
+
+#[test]
+fn a_pen_talks_to_clients_that_know_pens() {
+    let (mut uwc, mut p, mut m) = pen_uwc("pen", "");
+    // Coming near over P: it hears of the tablet and tool, and all of how the pen is held. The mouse is not there.
+    uwc.ok("pen in at=110,120 distance=0.5 tilt=10,-20 pressure=0");
+    assert_eq!(
+        p.pen_log(),
+        [
+            "tablet",
+            "tool",
+            "type Pen",
+            "serial 1",
+            "done",
+            "in",
+            "motion 10,20",
+            "frame",
+            "motion 10,20",
+            "pressure 0",
+            "distance 32768",
+            "tilt 10,-20",
+            "frame"
+        ]
+    );
+    uwc.ok("pen move at=111,120 pressure=0.25 rotation=90 slider=-0.5 wheel=15,1");
+    assert_eq!(p.pen_log(), ["motion 11,20", "pressure 16384", "slider -32768", "rotation 90", "wheel 15,1", "frame"]);
+    // Touching down focuses the window as a click does, and is not a click.
+    assert_eq!(uwc.state()["keyboard_focus"]["window"], win(&uwc.state(), "M")["id"]);
+    uwc.ok("pen down pressure=0.5");
+    assert_eq!(p.pen_log(), ["motion 11,20", "pressure 32768", "frame", "down", "frame"]);
+    assert_eq!(uwc.state()["keyboard_focus"]["window"], win(&uwc.state(), "P")["id"]);
+    // A stroke out of the window stays in it: over bare canvas, over M, and with the view moving under the pen.
+    uwc.ok("pen move at=400,300 pressure=0.75");
+    uwc.ok("pen move at=550,150");
+    uwc.ok("pan 100 0");
+    assert_eq!(
+        p.pen_log(),
+        ["motion 300,200", "pressure 49151", "frame", "motion 450,50", "frame", "motion 550,50", "frame"]
+    );
+    uwc.ok("pan -100 0");
+    // The pen's button is told as it is.
+    uwc.ok("pen press 331");
+    uwc.ok("pen release 331");
+    // Lifting over M: M has the pen (as a mouse) from then on.
+    assert_eq!(m.mouse_log(), [""; 0]);
+    uwc.ok("pen up pressure=0");
+    let log = p.pen_log().join(" ");
+    assert!(log.contains("press 331 frame") && log.contains("release 331 frame"), "{log}");
+    assert!(log.ends_with("up frame out frame"), "{log}");
+    assert_eq!(m.mouse_log(), ["enter 50,50"]);
+    assert_eq!(p.mouse_log(), [""; 0], "the mouse was never in P");
+
+    // Over a client that only knows the mouse it is one, with the buttons a mouse has.
+    uwc.ok("pen move at=510,110 pressure=0.3");
+    uwc.ok("pen down");
+    uwc.ok("pen up");
+    uwc.ok("pen press 331");
+    uwc.ok("pen release 331");
+    assert_eq!(
+        m.mouse_log(),
+        [
+            "motion 10,10",
+            "motion 10,10",
+            "press 0x110",
+            "motion 10,10",
+            "release 0x110",
+            "motion 10,10",
+            "press 0x111",
+            "motion 10,10",
+            "release 0x111"
+        ]
+    );
+    // Back over P it is told again how the pen is held.
+    uwc.ok("pen move at=150,150");
+    let log = p.pen_log();
+    assert_eq!(log[..3], ["in", "motion 50,50", "frame"]);
+    assert!(log.contains(&"tilt 10,-20".into()) && log.contains(&"pressure 19661".into()), "{log:?}");
+    assert_eq!(m.mouse_log(), ["leave"]);
+    // Another tool (the pen's other end) takes over; taking it away leaves the mouse there.
+    uwc.ok("pen in eraser at=150,150");
+    let log = p.pen_log().join(" ");
+    assert!(log.starts_with("out frame tool type Eraser serial 2 done in"), "{log}");
+    uwc.ok("pen out eraser");
+    assert_eq!(p.pen_log(), ["out", "frame"]);
+    assert_eq!(p.mouse_log(), ["enter 50,50", "leave", "enter 50,50"]);
+}
+
+#[test]
+fn a_pen_is_a_mouse_for_uwc_itself() {
+    let (mut uwc, mut p, mut m) = pen_uwc("pen-uwc", "binds { MouseRight { drag-move; } }");
+    let vp = |uwc: &mut Uwc| num(&uwc.state()["monitors"][0]["viewport"]["x"]);
+    // Dragging bare canvas pans, also when it comes over a client that knows pens.
+    uwc.ok("pen move at=400,400");
+    uwc.ok("pen down");
+    uwc.ok("pen move at=150,150");
+    assert_eq!(vp(&mut uwc), 250.0);
+    uwc.ok("pen up");
+    uwc.ok("pan -250 -250");
+    assert!(!p.pen_log().contains(&"down".into()));
+    // A bind takes the press: the pen's button (the right one) moves the window, and the client sees none of it.
+    uwc.ok("pen move at=150,150");
+    uwc.ok("pen press 331");
+    uwc.ok("pen move at=170,200");
+    uwc.ok("pen release 331");
+    assert_eq!(rect4(&uwc.state(), "P"), (120, 150, 200, 150));
+    let log = p.pen_log();
+    assert!(!log.iter().any(|e| e.contains("331")), "{log:?}");
+    // The window closes in the middle of a stroke: the rest of it is nobody's.
+    let mut q = uwc.connect();
+    q.tablets();
+    let w = q.window("Q", 200, 150);
+    let id = win(&uwc.state(), "Q")["id"].clone();
+    uwc.ok(&format!("move {id} 520 120"));
+    uwc.ok("pen move at=600,200");
+    uwc.ok("pen down");
+    assert!(q.pen_log().contains(&"down".into()));
+    m.mouse_log();
+    drop(w);
+    drop(q);
+    uwc.wait("Q gone", |s| s["windows"].as_array().unwrap().len() == 2);
+    uwc.ok("pen move at=610,200");
+    uwc.ok("pen up");
+    let log = m.mouse_log();
+    assert!(!log.iter().any(|e| e.starts_with("press") || e.starts_with("release")), "{log:?}");
+    uwc.ok("pen down");
+    uwc.ok("pen up");
+    let log = m.mouse_log();
+    assert_eq!(log.iter().filter(|e| e.contains("0x110")).count(), 2, "the next one is M's: {log:?}");
+}
+
+#[test]
+fn the_mouse_works_while_a_pen_lies_on_its_tablet() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let (mut uwc, mut p, _m) = pen_uwc("pen-left", "");
+    uwc.ok("pen in at=150,150");
+    assert!(p.pen_log().contains(&"in".into()));
+    let mut mouse = Pointer::new(&uwc);
+    // A click without moving first: the client gets the mouse, and the pen is gone from it.
+    mouse.p.button(0, 0x110, Pressed);
+    mouse.p.button(0, 0x110, Released);
+    mouse.p.frame();
+    mouse.c.sync();
+    assert_eq!(p.mouse_log(), ["enter 50,50", "press 0x110", "release 0x110"]);
+    assert_eq!(p.pen_log(), ["out", "frame"]);
+    mouse.by(&mut uwc, 5.0, 0.0);
+    assert_eq!(p.mouse_log(), ["motion 55,50"]);
+    // The pen moves: it is the pen's again. While it is down the mouse does not take it away.
+    uwc.ok("pen move at=160,150");
+    uwc.ok("pen down");
+    mouse.by(&mut uwc, 5.0, 0.0);
+    uwc.ok("pen up");
+    assert_eq!(p.mouse_log(), ["leave"]);
+    let log = p.pen_log().join(" ");
+    assert!(
+        log.starts_with("in motion 60,50")
+            && log.ends_with("down frame motion 65,50 frame motion 65,50 frame up frame motion 65,50 frame"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_pen_drives_menus_title_bars_and_its_own_cursor() {
+    let (mut uwc, mut p, mut m) = pen_uwc("pen-menu", "");
+    let mut q = uwc.connect();
+    let w = q.window("Q", 300, 200);
+    q.tablets();
+    let id = win(&uwc.state(), "Q")["id"].clone();
+    uwc.ok(&format!("move {id} 100 300"));
+    let seat = q.bind_seat();
+    // A client-side title bar: the client asks to be moved while the pen is down on it.
+    uwc.ok("pen move at=150,350");
+    uwc.ok("pen down");
+    q.sync();
+    w.toplevel._move(&seat, 1);
+    q.sync();
+    uwc.ok("pen move at=250,370");
+    uwc.ok("pen up");
+    assert_eq!(rect4(&uwc.state(), "Q"), (200, 320, 300, 200));
+    assert_eq!(q.pen_log().iter().filter(|e| *e == "down" || *e == "up").count(), 2, "press and release both arrive");
+    uwc.ok("pen move at=600,500");
+    assert_eq!(rect4(&uwc.state(), "Q"), (200, 320, 300, 200), "and the drag is over");
+    // Its own cursor, or none, and only while the pen is there.
+    let hidden = |uwc: &mut Uwc| uwc.state()["cursor"]["hidden"] == true;
+    uwc.ok("pen move at=300,400");
+    q.sync();
+    q.app.tools.last().unwrap().set_cursor(0, None, 0, 0);
+    q.sync();
+    assert!(hidden(&mut uwc));
+    uwc.ok("pen move at=600,500");
+    assert!(!hidden(&mut uwc));
+    q.app.tools.last().unwrap().set_cursor(0, None, 0, 0);
+    q.sync();
+    assert!(!hidden(&mut uwc), "it has no say elsewhere");
+    // A menu: the pen can use it, and touching down anywhere else only closes it.
+    let _menu = q.popup(&w, &seat, true);
+    p.pen_log();
+    m.mouse_log();
+    uwc.ok("pen move at=300,400");
+    uwc.ok("pen down");
+    uwc.ok("pen up");
+    q.sync();
+    assert!(!q.app.popup_done);
+    assert!(q.pen_log().contains(&"down".into()));
+    uwc.ok("pen move at=150,150");
+    uwc.ok("pen down");
+    uwc.ok("pen up");
+    q.sync();
+    assert!(q.app.popup_done);
+    assert!(!p.pen_log().contains(&"down".into()));
+    uwc.ok("pen move at=151,150");
+    uwc.ok("pen down");
+    assert!(p.pen_log().contains(&"down".into()), "the next one is P's");
+}
+
+#[test]
+fn a_touch_carried_out_of_its_window_keeps_its_place() {
+    let (mut uwc, mut p, _m) = pen_uwc("touch-out", "");
+    let qh = p.queue.handle();
+    let seat: wl_seat::WlSeat = p.globals.bind(&qh, 1..=7, ()).unwrap();
+    seat.get_touch(&qh, ());
+    p.sync();
+    uwc.ok("panto 50 50");
+    uwc.ok("zoom 0.5 0 0");
+    // P is drawn at 25,25 100x75, M at 225,25.
+    uwc.ok("touch down 0 35 45");
+    uwc.ok("touch move 0 150 45");
+    uwc.ok("touch down 1 240 30"); // on M, but the first finger's window has them all
+    uwc.ok("touch move 0 10 10");
+    uwc.ok("touch up 0");
+    uwc.ok("touch move 1 250 30");
+    uwc.ok("touch up 1");
+    assert_eq!(
+        p.pen_log(),
+        ["touch 0 20,40", "move 0 250,40", "touch 1 430,10", "move 0 -30,-30", "lift 0", "move 1 450,10", "lift 1"]
+    );
+    // The next one starts afresh.
+    uwc.ok("touch down 0 125 95");
+    uwc.ok("touch up 0");
+    uwc.ok("touch down 0 45 45");
+    uwc.ok("touch up 0");
+    assert_eq!(p.pen_log(), ["touch 0 40,40", "lift 0"]);
+}
+
+/// Each monitor's name, place and size.
+fn places(s: &Value) -> Vec<(String, i64, i64, i64, i64)> {
+    let n = |v: &Value| v.as_i64().unwrap();
+    s["monitors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["name"].as_str().unwrap().into(), n(&m["x"]), n(&m["y"]), n(&m["width"]), n(&m["height"])))
+        .collect()
+}
+
+fn cursor(s: &Value) -> (f64, f64) {
+    (num(&s["cursor"]["x"]), num(&s["cursor"]["y"]))
+}
+
+fn focused_monitor(s: &Value) -> String {
+    s["selmon"].as_str().unwrap().to_string()
+}
+
+struct Pointer {
+    c: Client,
+    p: wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+}
+
+impl Pointer {
+    fn new(uwc: &Uwc) -> Pointer {
+        let c = uwc.connect();
+        let m: wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1 =
+            c.globals.bind(&c.queue.handle(), 1..=2, ()).unwrap();
+        let p = m.create_virtual_pointer(None, &c.queue.handle(), ());
+        Pointer { c, p }
+    }
+
+    /// Move by; where the cursor is then.
+    fn by(&mut self, uwc: &mut Uwc, dx: f64, dy: f64) -> (f64, f64) {
+        self.p.motion(0, dx, dy);
+        self.p.frame();
+        self.c.sync();
+        cursor(&uwc.state())
+    }
+}
+
+#[test]
+fn monitors_go_where_the_config_puts_them() {
+    let mut uwc = Uwc::start_full(
+        "mon-config",
+        Some("options { hot-zone-delay-ms 0 }\nmonitor \"HEADLESS-1\" { position 0 600 }\nmonitor \"HEADLESS-2\" { position 200 0; scale 2 }"),
+        &std::env::temp_dir().join(format!("uwc-test-{}-mon-config/state", std::process::id())),
+        "1000x600,1600x1200,500x400",
+    );
+    let s = uwc.state();
+    // The third has no position: right of the rightmost, level with it.
+    assert_eq!(
+        places(&s),
+        [
+            ("HEADLESS-1".into(), 0, 600, 1000, 600),
+            ("HEADLESS-2".into(), 200, 0, 800, 600),
+            ("HEADLESS-3".into(), 1000, 600, 500, 400)
+        ]
+    );
+    // Clients that stitch outputs together (grim, portals) are told the same.
+    let a = Arranger::new(&uwc);
+    let mut at: Vec<_> = a.state.logical.values().copied().collect();
+    at.sort();
+    assert_eq!(at, [(0, 600, 1000, 600), (200, 0, 800, 600), (1000, 600, 500, 400)]);
+    let mut at: Vec<_> = a.state.geometry.values().copied().collect();
+    at.sort();
+    assert_eq!(at, [(0, 600), (200, 0), (1000, 600)]);
+
+    // The pointer starts in the middle of the first one, crosses up into the second where there is one,
+    // and stops at the edge where there is none.
+    let mut p = Pointer::new(&uwc);
+    assert_eq!(cursor(&uwc.state()), (500.0, 900.0));
+    assert_eq!(p.by(&mut uwc, 0.0, -400.0), (500.0, 500.0));
+    assert_eq!(focused_monitor(&uwc.state()), "HEADLESS-2");
+    assert_eq!(p.by(&mut uwc, -400.0, 0.0), (200.0, 500.0), "the left edge of the second");
+    p.by(&mut uwc, 0.0, 200.0);
+    assert_eq!(p.by(&mut uwc, -150.0, 0.0), (50.0, 700.0));
+    assert_eq!(p.by(&mut uwc, 0.0, -300.0), (50.0, 600.0), "nothing above the first here");
+    assert_eq!(p.by(&mut uwc, 1200.0, 0.0), (1250.0, 600.0));
+    assert_eq!(focused_monitor(&uwc.state()), "HEADLESS-3");
+    // An absolute device never lands beside the screens.
+    p.p.motion_absolute(1, 0, 0, 1000, 1000);
+    p.p.frame();
+    p.c.sync();
+    let c = cursor(&uwc.state());
+    assert_eq!(c, (200.0, 0.0), "the top-left corner of the box is on no monitor");
+}
+
+#[test]
+fn a_client_can_arrange_the_monitors() {
+    let mut uwc = Uwc::start_screens("arrange", "1000x600,800x600");
+    let mut a = Arranger::new(&uwc);
+    assert_eq!((a.head("HEADLESS-1").position, a.head("HEADLESS-2").position), ((0, 0), (1000, 0)));
+    let one = Want { name: "HEADLESS-1", ..Want::default() };
+    let two = Want { name: "HEADLESS-2", ..Want::default() };
+
+    // The second above the first. The pointer stays where it was on its monitor.
+    let mut p = Pointer::new(&uwc);
+    p.by(&mut uwc, 100.0, 0.0);
+    let heads = a.state.heads.len();
+    assert!(a.configure(true, &[Want { at: Some((0, 600)), ..one.clone() }, Want { at: Some((0, 0)), ..two.clone() }]));
+    assert_eq!(places(&uwc.state())[1].1, 1000, "a test changes nothing");
+    assert!(a.configure(false, &[Want { at: Some((0, 600)), ..one.clone() }, Want { at: Some((0, 0)), ..two.clone() }]));
+    a.sync();
+    let s = uwc.state();
+    assert_eq!(places(&s), [("HEADLESS-1".into(), 0, 600, 1000, 600), ("HEADLESS-2".into(), 0, 0, 800, 600)]);
+    assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-1", (600.0, 900.0)));
+    assert_eq!((a.head("HEADLESS-1").position, a.head("HEADLESS-2").position), ((0, 600), (0, 0)));
+    assert_eq!(a.state.heads.len(), heads, "the same heads, updated");
+
+    // Applying what is there already is no news (kanshi applies again on every `done`).
+    let dones = a.state.dones;
+    assert!(a.configure(false, &[Want { at: Some((0, 600)), ..one.clone() }, Want { at: Some((0, 0)), ..two.clone() }]));
+    a.sync();
+    assert_eq!(a.state.dones, dones);
+
+    // Monitors that would overlap are pushed right, also when it is a scale that makes one grow.
+    uwc.ok("position HEADLESS-1 0 0");
+    uwc.ok("position HEADLESS-2 500 100");
+    assert_eq!(places(&uwc.state())[1].1, 1000);
+    uwc.ok("scale HEADLESS-1 2");
+    let at = places(&uwc.state());
+    assert_eq!((at[0].3, at[0].4, at[1].1, at[1].2), (500, 300, 500, 100), "half the size, so there is room");
+    // Nonsense is refused.
+    assert!(!a.configure(false, &[Want { at: Some((i32::MAX, 0)), ..one.clone() }]));
+    assert!(uwc.cmd("position HEADLESS-9 0 0")["error"].as_str().is_some());
+    assert!(uwc.cmd("mode HEADLESS-1 640 480")["error"].as_str().is_some());
+}
+
+#[test]
+fn a_monitor_can_be_turned_off_and_on_again() {
+    use zwlr_layer_shell_v1::Layer as L;
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity as K};
+    let mut uwc = Uwc::start_screens("mon-off", "1000x600,800x600");
+    let mut a = Arranger::new(&uwc);
+    let (one, two) = (Want { name: "HEADLESS-1", ..Want::default() }, Want { name: "HEADLESS-2", ..Want::default() });
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+
+    // On the second monitor: the pointer, a view that was panned, a pinned window and a bar.
+    let mut p = Pointer::new(&uwc);
+    p.by(&mut uwc, 800.0, 0.0);
+    assert_eq!(focused_monitor(&uwc.state()), "HEADLESS-2");
+    uwc.ok("set view-ms 0");
+    uwc.ok("pan 250 40");
+    c.layer("bar", L::Top, Anchor::Top | Anchor::Left | Anchor::Right, (0, 30), 30, K::None);
+    assert_eq!(num(&uwc.state()["monitors"][1]["work_area"]["y"]), 30.0);
+
+    // Off: its bar is closed, the pointer comes back to a screen, its head stays (disabled).
+    assert!(a.configure(false, &[one.clone(), Want { off: true, ..two.clone() }]));
+    a.sync();
+    c.sync();
+    let s = uwc.state();
+    assert_eq!(places(&s), [("HEADLESS-1".into(), 0, 0, 1000, 600)]);
+    assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-1", (999.0, 300.0)));
+    assert_eq!(c.app.layers_closed, 1);
+    assert!(!a.head("HEADLESS-2").enabled && a.head("HEADLESS-1").enabled);
+    // The last one cannot be turned off.
+    assert!(!a.configure(false, &[Want { off: true, ..one.clone() }, Want { off: true, ..two.clone() }]));
+    assert!(!a.configure(false, &[Want { off: true, ..one.clone() }]));
+
+    // On again: its view is as it was.
+    assert!(a.configure(false, &[one.clone(), two.clone()]));
+    a.sync();
+    let s = uwc.state();
+    assert_eq!(places(&s)[1], ("HEADLESS-2".into(), 1000, 0, 800, 600));
+    let vp = &s["monitors"][1]["viewport"];
+    assert_eq!((num(&vp["x"]), num(&vp["y"])), (250.0, 40.0));
+    assert!(a.head("HEADLESS-2").enabled);
+    // Turning off the one before the pointer's keeps the pointer's monitor right.
+    p.by(&mut uwc, 100.0, 0.0);
+    let s = uwc.state();
+    assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-2", (1099.0, 300.0)));
+    assert!(a.configure(false, &[Want { off: true, ..one.clone() }, two.clone()]));
+    let s = uwc.state();
+    assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-2", (99.0, 300.0)));
+}
+
+#[test]
+fn losing_the_only_monitor_is_survived() {
+    let on = "options { view-ms 0 }";
+    let mut uwc = Uwc::start("mon-none", Some(on));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let mut p = Pointer::new(&uwc);
+    uwc.ok("pan 120 0");
+    let config = uwc.dir.join("config.kdl");
+
+    // All gone (a monitor that is switched off or unplugged): nothing to show, but everything goes on.
+    std::fs::write(&config, format!("{on}\nmonitor \"HEADLESS-1\" {{ off }}")).unwrap();
+    uwc.wait("no monitor", |s| s["monitors"].as_array().unwrap().is_empty());
+    p.by(&mut uwc, 30.0, 30.0);
+    p.p.button(1, 0x110, wayland_client::protocol::wl_pointer::ButtonState::Pressed);
+    p.p.button(1, 0x110, wayland_client::protocol::wl_pointer::ButtonState::Released);
+    p.p.frame();
+    p.c.sync();
+    for cmd in ["pan 10 0", "zoom 1.5", "overview", "home", "view 2", "view 1", "tile master-stack", "tile off"] {
+        uwc.cmd(cmd);
+    }
+    let mut c2 = uwc.connect();
+    let _b = c2.window("B", 200, 100);
+    uwc.wait("B", |s| s["windows"].as_array().unwrap().len() == 2);
+
+    // And back, with its view.
+    std::fs::write(&config, on).unwrap();
+    let s = uwc.wait("the monitor", |s| s["monitors"].as_array().unwrap().len() == 1);
+    assert_eq!(num(&s["monitors"][0]["viewport"]["x"]), 120.0);
+    assert_eq!(cursor(&s), (500.0, 300.0));
+    assert_eq!(s["windows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_bar_goes_on_the_monitor_it_asks_for() {
+    let mut uwc = Uwc::start_screens("mon-bar", "1000x600,800x600");
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let outputs: Vec<u32> =
+        c.globals.contents().clone_list().iter().filter(|g| g.interface == "wl_output").map(|g| g.name).collect();
+    // The pointer is on the first; the bar wants the second (outputs are announced in order).
+    let second: wl_output::WlOutput = c.globals.registry().bind(outputs[1], 4, &qh, ());
+    let surface = c.app.compositor.create_surface(&qh, ());
+    let l = c.app.layer_shell.get_layer_surface(
+        &surface,
+        Some(&second),
+        zwlr_layer_shell_v1::Layer::Top,
+        "bar".into(),
+        &qh,
+        (),
+    );
+    use zwlr_layer_surface_v1::Anchor;
+    l.set_size(0, 24);
+    l.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    l.set_exclusive_zone(24);
+    surface.commit();
+    c.sync();
+    assert_eq!(c.app.layer_size, Some((800, 24)));
+    let buf = c.buffer("bar", 800, 24);
+    surface.attach(Some(&buf), 0, 0);
+    surface.commit();
+    c.sync();
+    let s = uwc.wait("the bar", |s| num(&s["monitors"][1]["work_area"]["y"]) == 24.0);
+    assert_eq!(num(&s["monitors"][0]["work_area"]["y"]), 0.0);
 }

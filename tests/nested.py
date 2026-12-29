@@ -1,329 +1,637 @@
 #!/usr/bin/env python3
 """Nested end-to-end check with real rendering and real pointer input.
 
-Runs uwc's winit backend inside Xvfb with Mesa's software renderer, opens a layer-shell bar and two
-windows with examples/paint, moves the X pointer with xdotool (winit delivers it as real input) and
-reads what was drawn from screenshots. Covers what tests/headless.rs cannot: drawing, zoom, pinned
-windows, fullscreen stacking, and pointer hit-testing (sloppy focus shows what is under the pointer).
+Runs uwc's winit backend inside Xvfb with Mesa's software renderer, opens windows and layer surfaces with
+examples/paint, moves the X pointer with xdotool (winit delivers it as real input) and reads what was drawn
+from screenshots. Covers what tests/headless.rs cannot: drawing, zoom, pinned windows, fullscreen stacking,
+and pointer hit-testing (sloppy focus shows what is under the pointer).
 
-Needs: Xvfb, xdotool, ImageMagick (import), python3-pil. Run from the repo root after
-:   python3 tests/nested.py
+    cargo build --examples --bins
+    python3 tests/nested.py              # every section, as many at once as there are cores (at most 4)
+    python3 tests/nested.py blur drag    # only these
+    python3 tests/nested.py -j1          # one at a time
+
+Each section is a function with its own Xvfb, uwc and temp dirs, so sections neither share state nor wait for
+each other. Never sleep for something to happen: `check` with a function polls until it holds, `wait` does the
+same for a precondition. `settle` is for the opposite, giving something that must NOT happen the time to.
+
+Needs: Xvfb, xdotool, python3-pil. Run from the repo root.
 """
-import socket, json, subprocess, time, os, glob, sys, tempfile
+import atexit, glob, json, os, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
-SP=tempfile.mkdtemp(prefix="uwc-nested-"); RD=SP+"/run"; os.makedirs(RD); os.chmod(RD,0o700)
-DISPLAY=next(f":{n}" for n in range(90, 200) if not os.path.exists(f"/tmp/.X11-unix/X{n}"))
-# XDG_STATE_HOME: the session file must not touch the real one.
-env=dict(os.environ, DISPLAY=DISPLAY, XDG_RUNTIME_DIR=RD, XDG_STATE_HOME=SP+"/state", LIBGL_ALWAYS_SOFTWARE="1", RUST_LOG="error")
-env.pop("WAYLAND_DISPLAY", None)
-pids=[]
-import atexit
-atexit.register(lambda: [p.kill() for p in reversed(pids)])  # also when a check crashes
+
+TIMEOUT = 15            # for one condition; only a failure ever waits this long
+SECTION_TIMEOUT = 180   # for a whole section
+ROOT, BAR = (32, 32, 32), (0x24, 0x28, 0x3b)
+PAINT, CAPTURE = "./target/debug/examples/paint", "./target/debug/examples/capture"
+
+# ---- the session a section runs in ---------------------------------------------------------
+
+SP = env = wenv = ipc = ipc_file = uwc_proc = None
+pids = []
+failed = 0
+
+
+def wait(fn, timeout=TIMEOUT):
+    """Poll until fn() is truthy; its last value either way."""
+    end = time.monotonic() + timeout
+    while not (v := fn()) and time.monotonic() < end:
+        time.sleep(0.03)
+    return v
+
+
+def need(what, fn, timeout=TIMEOUT):
+    """A precondition: without it the rest of the section means nothing."""
+    v = wait(fn, timeout)
+    if not v:
+        sys.exit(f"FAIL gave up waiting for {what}")
+    return v
+
+
+def settle(seconds=0.3):
+    time.sleep(seconds)
+
+
+def check(name, got, want=True):
+    """`got` is a value, or a function polled until it gives `want`."""
+    global failed
+    if callable(got):
+        fn, end = got, time.monotonic() + TIMEOUT
+        while (got := fn()) != want and time.monotonic() < end:
+            time.sleep(0.03)
+    good = got == want
+    failed += not good
+    print("PASS" if good else "FAIL", name, got, "" if good else f"(want {want})", flush=True)
+
+
 def spawn(args, **kw):
-    p=subprocess.Popen(args, env=kw.get("env",env), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); pids.append(p); return p
-open(SP+"/scen.kdl","w").write('tag 2 { root-color "#003366" }\noptions { mod-key "Alt"\n border-width 0\n corner-radius 0\n shadow-size 0\n warp-cursor false\n root-color "#202020" }\n')
-spawn(["Xvfb",DISPLAY,"-screen","0","1280x720x24"]); time.sleep(1.5)
-uwc_log=open(SP+"/uwc.log","w")
-uwc_proc=subprocess.Popen(["./target/debug/uwc","-c",SP+"/scen.kdl"], env=env, stdout=uwc_log, stderr=uwc_log); pids.append(uwc_proc); time.sleep(3)
-def _show_log():
-    if uwc_proc.poll() is not None: print("uwc exited with", uwc_proc.returncode); print(open(SP+"/uwc.log").read()[-1500:])
-atexit.register(_show_log)
-wenv=dict(env, WAYLAND_DISPLAY="wayland-1")
-s=socket.socket(socket.AF_UNIX); s.connect(glob.glob(RD+"/uwc-*.sock")[0]); f=s.makefile()
-def cmd(c): s.sendall(c.encode()+b"\n"); return json.loads(f.readline())
-def win(t): return next(w for w in cmd("state")["windows"] if w["title"]==t)
-spawn(["./target/debug/examples/paint","--bar","32","24283b"], env=wenv); time.sleep(0.6)
-spawn(["./target/debug/examples/paint","A","400","300","d03030"], env=wenv); time.sleep(0.6)
-spawn(["./target/debug/examples/paint","B","300","200","3050d0"], env=wenv); time.sleep(0.8)
-A, B = win("A")["id"], win("B")["id"]
-mon=cmd("state")["monitors"][0]; print("monitor", mon["width"], mon["height"], "work area", mon["work_area"])
-cmd(f"move {A} 100 100"); cmd(f"move {B} 700 100"); cmd(f"pin {B}"); cmd("zoom 0.5 0 0")
-time.sleep(0.5)
-def px(x,y):
-    subprocess.run(["import","-window","root",SP+"/scen.png"], env=env); return Image.open(SP+"/scen.png").convert("RGB").getpixel((x,y))
+    kw = {"env": wenv, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, **kw}
+    p = subprocess.Popen(args, **kw)
+    pids.append(p)
+    return p
+
+
+def cleanup():
+    if uwc_proc is not None and (failed or uwc_proc.poll() is not None):
+        print("uwc exit status:", uwc_proc.poll())
+        print(open(SP + "/uwc.log").read()[-1500:])
+    for p in reversed(pids):
+        p.kill()
+        p.wait()
+    shutil.rmtree(SP, ignore_errors=True)
+
+
+def start(config=""):
+    """Xvfb on a free display and uwc in it, both up when this returns."""
+    global SP, env, wenv, ipc, ipc_file, uwc_proc
+    SP = tempfile.mkdtemp(prefix="uwc-nested-")
+    atexit.register(cleanup)  # also when a check crashes
+    run = SP + "/run"
+    os.mkdir(run, 0o700)
+    # Xvfb picks the display itself and says so once it takes connections.
+    r, w = os.pipe()
+    spawn(["Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24", "-fbdir", SP], env=dict(os.environ), pass_fds=[w])
+    os.close(w)
+    display = os.fdopen(r).readline().strip()
+    if not display:
+        sys.exit("FAIL Xvfb did not start")
+    # The session file and the icon cache must not touch the user's. One llvmpipe thread per section: the
+    # sections already keep the cores busy.
+    env = dict(os.environ, DISPLAY=":" + display, XDG_RUNTIME_DIR=run, XDG_STATE_HOME=SP + "/state",
+               XDG_CACHE_HOME=SP + "/cache", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="1", RUST_LOG="error")
+    env.pop("WAYLAND_DISPLAY", None)
+    with open(SP + "/scen.kdl", "w") as f:
+        f.write('tag 2 { root-color "#003366" }\noptions { mod-key "Alt"\n border-width 0\n corner-radius 0\n'
+                f' shadow-size 0\n warp-cursor false\n root-color "#202020"\n{config}\n}}\n')
+    log = open(SP + "/uwc.log", "w")
+    uwc_proc = spawn(["./target/debug/uwc", "-c", SP + "/scen.kdl"], env=env, stdout=log, stderr=log)
+    sock = need("uwc's socket", lambda: uwc_proc.poll() is not None or glob.glob(run + "/uwc-*.sock"))
+    if sock is True:
+        sys.exit("FAIL uwc did not start")
+    wenv = dict(env, WAYLAND_DISPLAY=os.path.basename(sock[0])[len("uwc-"):-len(".sock")])
+    ipc = socket.socket(socket.AF_UNIX)
+    ipc.connect(sock[0])
+    ipc_file = ipc.makefile()
+    need("the first frame", lambda: px(640, 400) != (0, 0, 0))
+
+
+# ---- asking uwc, looking at the screen, moving the pointer -----------------------------------
+
+
+def cmd(c):
+    ipc.sendall(c.encode() + b"\n")
+    return json.loads(ipc_file.readline())
+
+
+def mon():
+    return cmd("state")["monitors"][0]
+
+
+def view():
+    return mon()["viewport"]
+
+
+def find(title):
+    return next((w for w in cmd("state")["windows"] if w["title"] == title), None)
+
+
+def win(title):
+    return need(f"window {title}", lambda: find(title))
+
+
+def settled():
+    """Wait for window and view animations to end."""
+    need("the animations to end", lambda: not (m := mon())["animating"] and not m["view_moving"])
+
+
+def paint(title, w, h, color, *flags):
+    """A window of examples/paint, mapped and settled; its id."""
+    spawn([PAINT, *flags, title, str(w), str(h), *([color] if color else [])])
+    i = win(title)["id"]
+    settled()
+    return i
+
+
+def bar():
+    spawn([PAINT, "--bar", "32", "24283b"])
+    need("the bar", lambda: px(600, 10) == BAR)
+
+
+def shot():
+    """The screen: Xvfb's framebuffer, which it keeps in an XWD file (32-bit big-endian header fields)."""
+    with open(SP + "/Xvfb_screen0", "rb") as f:
+        data = f.read()
+    h = struct.unpack(">25I", data[:100])
+    header, width, height, stride, colors = h[0], h[4], h[5], h[12], h[19]
+    return Image.frombytes("RGB", (width, height), data[header + 12 * colors:], "raw", "BGRX", stride)
+
+
+def px(x, y):
+    return shot().getpixel((x, y))
+
+
 def color(p):
-    r,g,b=p
-    return "red" if r>g+80 and r>b+80 else "blue" if b>r+80 and b>g+50 else "bar" if (r,g,b)==(0x24,0x28,0x3b) else "black" if max(p)<10 else "root" if (r,g,b)==(32,32,32) else str(p)
-ok=True
-def check(name, got, want):
-    global ok; good = got==want; ok&=good; print(("PASS" if good else "FAIL"), name, got, "" if good else f"(want {want})")
-# zoom 0.5 from the origin: A (canvas 100,100 400x300) is drawn at 50,50 200x150; pinned B stays 700,100 300x200
-check("zoomed A inside", color(px(240,190)), "red")
-check("zoomed A is half size", color(px(260,210)), "root")
-check("pinned B unzoomed (far corner)", color(px(990,290)), "blue")
-def move(x,y):
-    subprocess.run(["xdotool","mousemove",str(x),str(y)], env=env); time.sleep(0.25)
-    st=cmd("state"); return st["cursor"], st["keyboard_focus"]
-cur, kf = move(900,250); check("pointer reaches uwc", (cur["x"],cur["y"]), (900,250)); check("hover pinned B focuses it", kf, {"window": B})
-cur, kf = move(150,120); check("hover zoomed A focuses it", kf, {"window": A})
-cur, kf = move(260,210); check("empty canvas keeps focus", kf, {"window": A})
-cur, kf = move(900,250); cur, kf = move(600,10); check("over the bar: focus stays", kf, {"window": B})
-cmd(f"fullscreen {A}"); time.sleep(0.5)
-check("fullscreen A covers the bar", color(px(5,10)), "red")
-check("fullscreen-bg behind it", color(px(1000,600)), "black")
-cur, kf = move(100,100); check("hover fullscreen A", kf, {"window": A})
-cur, kf = move(900,250); check("pinned B hidden under fullscreen takes no pointer", kf, {"window": A})
-cmd(f"unfullscreen {A}"); time.sleep(0.5)
-check("bar back on top", color(px(600,10)), "bar")
-# Eased view moves: IPC reports the target at once, the drawn view gets there over view-ms through the
-# real frame loop. A (canvas 100,100) is drawn at 50,50 at zoom 0.5; after pan 200 it is at -50.
-cmd("pan 200 0")
-check("eased pan starts moving", cmd("state")["monitors"][0]["view_moving"], True)
-time.sleep(0.8)
-check("and settles", cmd("state")["monitors"][0]["view_moving"], False)
-check("A drawn at its panned spot", (color(px(100,100)), color(px(240,190))), ("red", "root"))
-cmd("pan -200 0"); time.sleep(0.8)
-check("pan back: A where it was", color(px(240,190)), "red")
-# Sharp zoom: a client that re-renders at its fractional scale shows 1 px stripes at 1 screen px when
-# zoomed 2x, once the zoom settled (stretched, they would be 2 px wide: half the transitions).
-cmd(f"minimize {A}"); cmd("home")
-spawn(["./target/debug/examples/paint","--stripes","S","300","200"], env=wenv); time.sleep(0.8)
-S = win("S")["id"]; cmd(f"move {S} 50 50"); cmd("zoom 2 0 0")
-time.sleep(0.8)  # zoom-settle-ms 200, then the client redraws
-subprocess.run(["import","-window","root",SP+"/scen.png"], env=env)
-row = [Image.open(SP+"/scen.png").convert("L").getpixel((x, 300)) for x in range(200, 240)]
-flips = sum(1 for a, b in zip(row, row[1:]) if (a < 128) != (b < 128))
-check("zoomed 2x stripes stay 1 px (sharp)", flips >= 35, True)
-cmd("zoom 1 0 0")
-# Per-window scale: S (canvas 50,50 300x200) at half size around its centre (200,150) covers
-# 125..275 x 100..200 on screen, and the pointer hits it there and only there.
-cmd(f"window-scale {S} 0.5"); time.sleep(0.4)
-check("scaled window drawn inside its footprint", color(px(200,150)) != "root", True)
-check("and not beyond it", color(px(290,190)), "root")
-cur, kf = move(260,190); check("hover the scaled window", kf, {"window": S})
-cur, kf = move(290,190); check("just outside it keeps focus", kf, {"window": S})
-cmd(f"focus {B}"); cur, kf = move(290,190); check("outside the footprint does not focus it", kf, {"window": B})
-# User shaders: a background and a border from GLSL files, a broken one falling back with the
-# compiler's message over IPC, the bundled examples compiling, and an animated one animating.
-open(SP+"/green.glsl","w").write("vec4 background(vec2 p, vec2 size, float time, vec2 view, float zoom) { return vec4(0.1, 0.8, 0.2, 1.0); }\n")
-open(SP+"/magenta.glsl","w").write("vec4 border(vec2 p, vec2 size, float time, vec4 color, float focused) { return vec4(1.0, 0.0, 1.0, 1.0); }\n")
-open(SP+"/broken.glsl","w").write("vec4 background(vec2 p, vec2 size, float time, vec2 view, float zoom) {\n  return vec4(oops);\n}\n")
-cmd(f'set background-shader "{SP}/green.glsl"'); time.sleep(0.4)
-r,g,b = px(1200,650); check("background shader fills empty canvas", (g > 150 and r < 80 and b < 100), True)
-cmd("set border-width 8"); cmd("set corner-radius 0"); cmd(f'set border-shader "{SP}/magenta.glsl"'); time.sleep(0.4)
-# S: footprint 125..275 x 100..200 at scale 0.5, so its border is 4 px outside: x 121..125.
-r,g,b = px(123,150); check("border shader draws the ring", (r > 200 and g < 60 and b > 200), True)
-cmd(f'set background-shader "{SP}/broken.glsl"'); time.sleep(0.4)
-errs = cmd("state")["shader_errors"]
-msg = errs.get(f"{SP}/broken.glsl", "")
-check("broken shader reported with the compiler's message", "oops" in msg or "undeclared" in msg.lower(), True)
-print("   (compiler said:", msg.strip()[:100] + ")")
-check("broken shader falls back to root-color", color(px(1200,650)), "root")
-for name in ["dots", "aurora"]:
-    cmd(f'set background-shader "{os.getcwd()}/shaders/{name}.glsl"'); time.sleep(0.4)
-    check(f"bundled {name}.glsl compiles", cmd("state")["shader_errors"], {})
-cmd(f'set border-shader "{os.getcwd()}/shaders/neon.glsl"'); time.sleep(0.4)
-check("bundled neon.glsl compiles", cmd("state")["shader_errors"], {})
-a = px(123,150); time.sleep(0.6); b2 = px(123,150)
-check("an animated border keeps moving", a != b2, True)
-# Window previews (hyprland-toplevel-export, as Quickshell's ScreencopyView asks): the window alone,
-# at its own size, without uwc's border, shadow or zoom.
-def capture(args):
-    r = subprocess.run(["./target/debug/examples/capture", *args, SP+"/cap.ppm"], env=wenv, capture_output=True, text=True, timeout=20)
-    return r.returncode, r.stdout.strip()
-rc, size = capture(["--title", "B"])
-check("capture by toplevel handle", (rc, size), (0, "300x200"))
-im = Image.open(SP+"/cap.ppm").convert("RGB")
-check("the window's own pixels", im.getpixel((150,100)), (0x30,0x50,0xd0))
-r,g,b = im.getpixel((2,2)); check("its own frame at the corner, not uwc's border", (r > 90 and b > 200 and g > 100), True)
-check("the right way up: title strip at the top", (im.getpixel((150,20)), im.getpixel((150,190))[2] > 200), ((0xee,0xee,0xee), True))
-rc, size = capture(["--id", str(B)])
-check("capture by uwc window id", (rc, size), (0, "300x200"))
-rc, _ = capture(["--id", "9999"])
-check("an unknown window fails", rc, 2)
-# A copy that waits for damage is answered when the window has new content, not at once: S redraws
-# when its render scale changes, so a zoom releases it.
-p2 = subprocess.Popen(["./target/debug/examples/capture", "--title", "S", SP+"/cap2.ppm", "--again"], env=wenv,
-                      stdout=subprocess.PIPE, text=True); pids.append(p2)
-time.sleep(1.0)
-check("a second copy waits for new content", p2.poll(), None)
-cmd("zoom 3 0 0"); 
-try:
-    out, _ = p2.communicate(timeout=5)
-    check("and comes once the window redraws", "again after" in out, True)
-except subprocess.TimeoutExpired:
-    check("and comes once the window redraws", False, True)
-cmd("zoom 1 0 0")
-# Output capture (wlr-screencopy, what grim and Quickshell's monitor capture use).
-st = cmd("state")["monitors"][0]
-rc, size = capture(["--output"])
-check("screencopy of the whole output", (rc, size), (0, f'{st["width"]}x{st["height"]}'))
-im = Image.open(SP+"/cap.ppm").convert("RGB")
-check("the bar where it is on screen", im.getpixel((600,10)), (0x24,0x28,0x3b))
-r,g,b = im.getpixel((850,200)); check("pinned B where it is on screen", (r,g,b), (0x30,0x50,0xd0))
-# The same through ext-image-copy-capture (what xdg-desktop-portal screen sharing uses): a window
-# through the toplevel list, and the whole output.
-rc, size = capture(["--ext-title", "B"])
-check("ext capture of a window by toplevel handle", (rc, size), (0, "300x200"))
-im = Image.open(SP+"/cap.ppm").convert("RGB")
-check("ext window pixels", im.getpixel((150,100)), (0x30,0x50,0xd0))
-check("ext window the right way up", im.getpixel((150,20)), (0xee,0xee,0xee))
-rc, size = capture(["--ext-output"])
-check("ext capture of the whole output", (rc, size), (0, f'{st["width"]}x{st["height"]}'))
-im = Image.open(SP+"/cap.ppm").convert("RGB")
-check("ext output: the bar where it is on screen", im.getpixel((600,10)), (0x24,0x28,0x3b))
-check("ext output: pinned B where it is on screen", im.getpixel((850,200)), (0x30,0x50,0xd0))
-# A region exactly over B (pinned at 700,100, 300x200): B's own picture, top-left included, so the
-# region is taken from the right place (not mirrored vertically).
-rc, size = capture(["--region", "700", "100", "300", "200"])
-check("screencopy of a region", (rc, size), (0, "300x200"))
-im = Image.open(SP+"/cap.ppm").convert("RGB")
-check("region centre is B", im.getpixel((150,100)), (0x30,0x50,0xd0))
-r,g,b = im.getpixel((3,3)); check("region top-left is B's light frame", (r > 90 and b > 200 and g > 100), True)
-check("region the right way up: B's title strip at its top", im.getpixel((150,20)), (0xee,0xee,0xee))
-rc, _ = capture(["--region", "0", "0", "100", "60"])
-im = Image.open(SP+"/cap.ppm").convert("RGB")
-check("a region over the bar has the bar in its top rows", im.getpixel((50,5)) != im.getpixel((50,55)), True)
-rc, _ = capture(["--region", "5000", "5000", "10", "10"])
-check("a region off the output fails", rc, 2)
-# Window animations: a new window fades in over open-ms through the real frame loop (a slow one here so a
-# screenshot can catch it), and ends up exactly its own colour; its reported position never moves.
-cmd("set open-ms 3000"); cmd("set background-shader \"\"")
-spawn(["./target/debug/examples/paint","F","300","200","d0d030"], env=wenv); time.sleep(0.7)
-st=cmd("state"); fw=win("F"); F=fw["id"]; vp=st["monitors"][0]["viewport"]
-fx_, fy_ = int((fw["x"]-vp["x"])*vp["zoom"]+fw["width"]*vp["zoom"]/2), int((fw["y"]-vp["y"])*vp["zoom"]+fw["height"]*vp["zoom"]/2)
-mid = px(fx_, fy_)
-check("a new window is still fading in", (st["monitors"][0]["animating"], mid != (0xd0,0xd0,0x30)), (True, True))
-time.sleep(6)
-check("fade finished: animating off", cmd("state")["monitors"][0]["animating"], False)
-check("and the window is fully its colour", px(fx_, fy_), (0xd0,0xd0,0x30))
-# The close animation: the window goes at once but its last frame stays, fading out over close-ms
-# (slow here so a screenshot can catch it), shrunk about its centre, until the canvas is empty.
-cmd("set close-ms 3000")
-cmd(f"close {F}")
-time.sleep(0.7)
-st=cmd("state")
-check("a closing window is gone from the state at once", any(w["id"]==F for w in st["windows"]), False)
-check("but its last frame is still fading", (st["monitors"][0]["animating"], px(fx_, fy_) != (32,32,32)), (True, True))
-time.sleep(6)
-check("close fade finished: animating off", cmd("state")["monitors"][0]["animating"], False)
-check("and the canvas is empty where it was", px(fx_, fy_), (32,32,32))
-# Edge pan: Mod+dragging a window against the screen's edge carries the view along and the window
-# stays under the pointer (so it can be taken further than one screen away).
-cmd("set close-ms 0"); cmd("set open-ms 0"); cmd("set move-ms 0"); cmd("set view-ms 0"); cmd("zoom 1 0 0")
-cmd(f"unfullscreen {A}")
-spawn(["./target/debug/examples/paint","E","300","200","30d0d0"], env=wenv); time.sleep(0.8)
-cmd(f"move {win('E')['id']} 100 150"); time.sleep(0.3)
-# winit's X window gets the keyboard focus (there is no window manager to give it).
-xwin = subprocess.run(["xdotool","search","--onlyvisible","--name",""], env=env, capture_output=True, text=True).stdout.split()[-1]
-subprocess.run(["xdotool","windowfocus",xwin], env=env)
-st=cmd("state"); vp0=st["monitors"][0]["viewport"]; a0=win("E")
-ax, ay = int((a0["x"]-vp0["x"])*vp0["zoom"]+40), int((a0["y"]-vp0["y"])*vp0["zoom"]+40)
-subprocess.run(["xdotool","keydown","Alt_L","mousemove",str(ax),str(ay),"mousedown","1","mousemove","900",str(ay),"mousemove","1279",str(ay)], env=env)
-time.sleep(1.0)
-subprocess.run(["xdotool","mouseup","1","keyup","Alt_L"], env=env); time.sleep(0.3)
-st=cmd("state"); vp1=st["monitors"][0]["viewport"]; a1=win("E")
-check("dragging a window to the edge pans the view", vp1["x"] > vp0["x"] + 200, True)
-check("and the window went with it", a1["x"] - a0["x"] > 200 + (1279 - ax) - 60, True)
-cmd("zoom 1 0 0")
-# Hint mode (jump-hints, Mod+slash): the view zooms out and every window is labelled; every key goes to
-# it; typing a label focuses that window and glides back to the zoom we came from; Escape puts it back.
-cmd("set view-ms 150"); cmd("zoom 1 0 0")
-for w_ in cmd("state")["windows"]:
-    if w_["title"] not in ("E","A","B"): cmd(f"close {w_['id']}")
-time.sleep(0.5)
-cmd(f"restore {A}"); cmd(f"move {win('E')['id']} 100 150"); cmd(f"move {A} 1800 1200"); time.sleep(0.5)
-z0 = cmd("state")["monitors"][0]["viewport"]["zoom"]
-# Labels are badges in the focus colour: count them in a screenshot (borders off, a unique colour).
-def count_color(rgb):
-    subprocess.run(["import","-window","root",SP+"/scen.png"], env=env); im=Image.open(SP+"/scen.png").convert("RGB")
-    return sum(1 for p_ in im.getdata() if p_==rgb)
-cmd("set border-width 0"); cmd('set border-shader ""'); cmd('set focus-color "#00ff66"'); time.sleep(0.4)
-none_before = count_color((0,255,102))
-subprocess.run(["xdotool","keydown","Alt_L","key","slash","keyup","Alt_L"], env=env); time.sleep(0.6)
-st = cmd("state")
-check("hint labels are drawn as badges in the focus colour", (none_before, count_color((0,255,102)) > 600), (0, True))
-check("hint mode is up and the view zoomed out to show every window", (st["hints"], st["monitors"][0]["viewport"]["zoom"] < z0), (True, True))
-# Keys go to hint mode: 'q' is no label (ignored), and nothing reaches a client or a bind.
-subprocess.run(["xdotool","key","q"], env=env); time.sleep(0.3)
-check("a key that is no label is ignored", cmd("state")["hints"], True)
-subprocess.run(["xdotool","key","Escape"], env=env); time.sleep(0.6)
-st = cmd("state")
-check("Escape puts the view back", (st["hints"], st["monitors"][0]["viewport"]["zoom"]), (False, z0))
-subprocess.run(["xdotool","keydown","Alt_L","key","slash","keyup","Alt_L"], env=env); time.sleep(0.6)
-focus_before = cmd("state")["keyboard_focus"]
-subprocess.run(["xdotool","key","d"], env=env); time.sleep(0.8)
-st = cmd("state")
-check("typing a label jumps: hint mode is over", st["hints"], False)
-check("and focuses one of the windows", st["keyboard_focus"] is not None, True)
-time.sleep(0.5)
-check("the view is back at the zoom it came from", cmd("state")["monitors"][0]["viewport"]["zoom"], z0)
-# Per-tag looks: tag 2 has its own colour behind the canvas.
-cmd("view 2"); time.sleep(0.5)
-check("tag 2 has its own root colour", px(640, 400), (0,0x33,0x66))
-cmd("view 1"); time.sleep(0.5)
-check("and tag 1 has the global one again", px(1270, 700), (32,32,32))
-# Background blur: a half-transparent black window (K) straddles the corner of a red one (W). Without
-# blur the corner is sharp through it; with blur-radius it is smooth, and the right way up (the red
-# is above the edge, so the pixel above the edge is the redder one). K's 10 px frame and its white
-# strip are avoided, and W's own frame makes the red side lighter, so the checks are relative.
-cmd("view 3"); time.sleep(0.4)
-spawn(["./target/debug/examples/paint","W","400","300","d03030"], env=wenv); time.sleep(0.8)
-spawn(["./target/debug/examples/paint","K","300","300","000000"], env=wenv); time.sleep(0.8)
-vp = cmd("state")["monitors"][0]["viewport"]
-kx, ky = 200+400-75, 150+300-120       # W is 400x300 at 200,150: its right edge is a quarter into K, its bottom 0.4
-cmd(f"move {win('W')['id']} {vp['x']+200} {vp['y']+150}")
-cmd(f"move {win('K')['id']} {vp['x']+kx} {vp['y']+ky}")
-cmd('rule { match title="K"; opacity 0.5; corner-radius 0; shadow-size 0; border-width 0 }'); time.sleep(0.6)
-ex, ey = kx+75, ky+120   # the corner of W, in screen px at zoom 1
-def around():
-    return (px(ex-8, ky+45)[0], px(ex+8, ky+45)[0], px(kx+30, ey-8)[0], px(kx+30, ey+8)[0])
-l0, r0, t0, b0 = around()
-check("without blur the edge is sharp (red side, root side; right edge)", (l0 > 100, r0 < 20), (True, True))
-check("without blur the edge is sharp (red side, root side; bottom edge)", (t0 > 100, b0 < 20), (True, True))
-cmd('rule { match title="K"; blur-radius 30 }'); time.sleep(0.8)
-l, r_, t, b = around()
-check("blur: the red side gets less red and the root side lighter (right edge)", (l < l0 - 10, r_ > r0 + 10), (True, True))
-check("blur: and the red side is still the redder one", l > r_ + 6, True)
-check("blur is the right way up (red above the edge, not below)", (t < t0 - 10, b > b0 + 10, t > b + 6), (True, True, True))
-cmd('rule { match title="K"; blur-radius 0 }'); time.sleep(0.6)
-check("blur-radius 0 turns it off again", around(), (l0, r0, t0, b0))
-for t_ in ("W","K"): cmd(f"close {win(t_)['id']}")
-cmd("view 1"); time.sleep(0.4)
-# Dragging with real pointer input. A client that asks to be moved (what a CSD title bar does) is moved
-# while the button is held and let go on release; dragging bare canvas, with a wallpaper layer covering
-# it, pans the view. Both on tag 5, which is empty.
-cmd("view 5"); time.sleep(0.4)
-spawn(["./target/debug/examples/paint","--wallpaper","202040"], env=wenv); time.sleep(0.8)
-spawn(["./target/debug/examples/paint","--mover","M","300","200","50d050"], env=wenv); time.sleep(0.8)
-vp = cmd("state")["monitors"][0]["viewport"]
-cmd(f"move {win('M')['id']} {vp['x']+400} {vp['y']+200}"); time.sleep(0.4)
-m0 = win("M")
-def drag(x0, y0, x1, y1):
-    subprocess.run(["xdotool","mousemove",str(x0),str(y0),"mousedown","1"], env=env); time.sleep(0.3)
+    r, g, b = p
+    return ("red" if r > g + 80 and r > b + 80 else "blue" if b > r + 80 and b > g + 50 else "bar" if p == BAR
+            else "black" if max(p) < 10 else "root" if p == ROOT else str(p))
+
+
+def at(x, y):
+    """For `check`: the named colour there, now."""
+    return lambda: color(px(x, y))
+
+
+def xdo(*args):
+    subprocess.run(["xdotool", *map(str, args)], env=env, check=True)
+
+
+def arrived(x, y):
+    """The pointer is at x, y in uwc's eyes (so is every key and button sent before); the state then."""
+    def there():
+        st = cmd("state")
+        return st if (st["cursor"]["x"], st["cursor"]["y"]) == (x, y) else None
+    return need(f"the pointer at {x},{y}", there)
+
+
+def move(x, y):
+    """Move the pointer; the keyboard focus after it."""
+    xdo("mousemove", x, y)
+    return arrived(x, y)["keyboard_focus"]
+
+
+def focus_x_window():
+    """winit's X window gets the keyboard (there is no window manager to give it)."""
+    out = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", ""], env=env, capture_output=True, text=True)
+    xdo("windowfocus", "--sync", out.stdout.split()[-1])
+
+
+def write(name, text):
+    with open(f"{SP}/{name}", "w") as f:
+        f.write(text)
+    return f"{SP}/{name}"
+
+
+# ---- the sections ------------------------------------------------------------------------------
+
+
+def basics():
+    """Zoom, pinning, hit-testing, fullscreen stacking, eased view moves."""
+    start()
+    bar()
+    A, B = paint("A", 400, 300, "d03030"), paint("B", 300, 200, "3050d0")
+    m = mon()
+    print("monitor", m["width"], m["height"], "work area", m["work_area"])
+    cmd(f"move {A} 100 100"); cmd(f"move {B} 700 100"); cmd(f"pin {B}"); cmd("zoom 0.5 0 0")
+    settled()
+    # zoom 0.5 from the origin: A (canvas 100,100 400x300) is drawn at 50,50 200x150; pinned B stays 700,100 300x200
+    check("zoomed A inside", at(240, 190), "red")
+    check("zoomed A is half size", at(260, 210), "root")
+    check("pinned B unzoomed (far corner)", at(990, 290), "blue")
+    kf = move(900, 250)
+    check("pointer reaches uwc", True)
+    check("hover pinned B focuses it", kf, {"window": B})
+    check("hover zoomed A focuses it", move(150, 120), {"window": A})
+    check("empty canvas keeps focus", move(260, 210), {"window": A})
+    move(900, 250)
+    check("over the bar: focus stays", move(600, 10), {"window": B})
+    cmd(f"fullscreen {A}"); settled()
+    check("fullscreen A covers the bar", at(5, 10), "red")
+    check("fullscreen-bg behind it", at(1000, 600), "black")
+    check("hover fullscreen A", move(100, 100), {"window": A})
+    check("pinned B hidden under fullscreen takes no pointer", move(900, 250), {"window": A})
+    cmd(f"unfullscreen {A}"); settled()
+    check("bar back on top", at(600, 10), "bar")
+    # Eased view moves: IPC reports the target at once, the drawn view gets there over view-ms through the
+    # real frame loop. A (canvas 100,100) is drawn at 50,50 at zoom 0.5; after pan 200 it is at -50.
+    cmd("set view-ms 800")
+    cmd("pan 200 0")
+    check("eased pan starts moving", mon()["view_moving"], True)
+    check("and settles", lambda: mon()["view_moving"], False)
+    check("A drawn at its panned spot", lambda: (color(px(100, 100)), color(px(240, 190))), ("red", "root"))
+    cmd("pan -200 0"); settled()
+    check("pan back: A where it was", at(240, 190), "red")
+
+
+def zoom():
+    """Sharp zoom, per-window scale, user shaders, per-tag looks."""
+    start()
+    B = paint("B", 300, 200, "3050d0")
+    cmd(f"move {B} 700 100"); cmd(f"pin {B}")
+    # Sharp zoom: a client that re-renders at its fractional scale shows 1 px stripes at 1 screen px when
+    # zoomed 2x, once the zoom settled (stretched, they would be 2 px wide: half the transitions).
+    S = paint("S", 300, 200, None, "--stripes")
+    cmd(f"move {S} 50 50"); cmd("zoom 2 0 0"); settled()
+
+    def flips():
+        im = shot().convert("L")
+        row = [im.getpixel((x, 300)) < 128 for x in range(200, 240)]
+        return sum(a != b for a, b in zip(row, row[1:]))
+    check("zoomed 2x stripes stay 1 px (sharp)", lambda: flips() >= 35)
+    cmd("zoom 1 0 0"); settled()
+    # Per-window scale: S (canvas 50,50 300x200) at half size around its centre (200,150) covers
+    # 125..275 x 100..200 on screen, and the pointer hits it there and only there.
+    cmd(f"window-scale {S} 0.5"); settled()
+    check("and not beyond it", at(290, 190), "root")
+    check("scaled window drawn inside its footprint", color(px(200, 150)) != "root")
+    check("hover the scaled window", move(260, 190), {"window": S})
+    check("just outside it keeps focus", move(290, 190), {"window": S})
+    cmd(f"focus {B}")
+    check("outside the footprint does not focus it", move(291, 191), {"window": B})
+    # User shaders: a background and a border from GLSL files, a broken one falling back with the
+    # compiler's message over IPC, the bundled examples compiling, and an animated one animating.
+    bg = "vec4 background(vec2 p, vec2 size, float time, vec2 view, float zoom) {"
+    green = write("green.glsl", bg + " return vec4(0.1, 0.8, 0.2, 1.0); }\n")
+    broken = write("broken.glsl", bg + "\n  return vec4(oops);\n}\n")
+    magenta = write("magenta.glsl", "vec4 border(vec2 p, vec2 size, float time, vec4 color, float focused) "
+                                    "{ return vec4(1.0, 0.0, 1.0, 1.0); }\n")
+    cmd(f'set background-shader "{green}"')
+    check("background shader fills empty canvas", lambda: (p := px(1200, 650))[1] > 150 and p[0] < 80 and p[2] < 100)
+    cmd("set border-width 8"); cmd("set corner-radius 0"); cmd(f'set border-shader "{magenta}"')
+    # S: footprint 125..275 x 100..200 at scale 0.5, so its border is 4 px outside: x 121..125.
+    check("border shader draws the ring", lambda: (p := px(123, 150))[0] > 200 and p[1] < 60 and p[2] > 200)
+    cmd(f'set background-shader "{broken}"')
+    msg = wait(lambda: cmd("state")["shader_errors"].get(broken, ""))
+    check("broken shader reported with the compiler's message", "oops" in msg or "undeclared" in msg.lower())
+    print("   (compiler said:", msg.strip()[:100] + ")")
+    check("broken shader falls back to root-color", at(1200, 650), "root")
+    # Drawing something else than the look before means it was compiled and used, so its errors are in.
+    for name in ["dots", "aurora"]:
+        before = px(1200, 650)
+        cmd(f'set background-shader "{os.getcwd()}/shaders/{name}.glsl"')
+        check(f"bundled {name}.glsl is drawn", lambda: px(1200, 650) != before)
+        check(f"bundled {name}.glsl compiles", cmd("state")["shader_errors"], {})
+    cmd(f'set border-shader "{os.getcwd()}/shaders/neon.glsl"')
+    check("bundled neon.glsl is drawn", lambda: px(123, 150) != (255, 0, 255))
+    check("bundled neon.glsl compiles", cmd("state")["shader_errors"], {})
+    a = px(123, 150)
+    check("an animated border keeps moving", lambda: px(123, 150) != a)
+    # Per-tag looks: tag 2 has its own colour behind the canvas.
+    cmd('set background-shader ""')
+    cmd("view 2")
+    check("tag 2 has its own root colour", lambda: px(640, 400), (0, 0x33, 0x66))
+    cmd("view 1")
+    check("and tag 1 has the global one again", lambda: px(1270, 700), ROOT)
+
+
+def capture():
+    """What the capture protocols hand out: windows, the output, regions."""
+    # Decorated and animated around the windows, none of which may show in a window's own capture.
+    start(f'border-width 8\n border-shader "{os.getcwd()}/shaders/neon.glsl"\n'
+          f' background-shader "{os.getcwd()}/shaders/aurora.glsl"')
+    bar()
+    B, S = paint("B", 300, 200, "3050d0"), paint("S", 300, 200, None, "--stripes")
+    cmd(f"move {B} 700 100"); cmd(f"pin {B}"); cmd(f"move {S} 50 50"); cmd(f"window-scale {S} 0.5")
+    settled()
+    blue, strip = (0x30, 0x50, 0xd0), (0xee, 0xee, 0xee)
+    need("B on screen", lambda: px(850, 200) == blue)
+
+    def grab(*args):
+        """Exit status, size printed, picture (None if it failed)."""
+        out = SP + "/cap.ppm"
+        if os.path.exists(out):
+            os.remove(out)
+        r = subprocess.run([CAPTURE, *map(str, args), out], env=wenv, capture_output=True, text=True, timeout=30)
+        return (r.returncode, r.stdout.strip()), Image.open(out).convert("RGB") if os.path.exists(out) else None
+
+    def light_blue(p):
+        return p[0] > 90 and p[2] > 200 and p[1] > 100
+    # Window previews (hyprland-toplevel-export, as Quickshell's ScreencopyView asks): the window alone,
+    # at its own size, without uwc's border, shadow or zoom.
+    res, im = grab("--title", "B")
+    check("capture by toplevel handle", res, (0, "300x200"))
+    check("the window's own pixels", im.getpixel((150, 100)), blue)
+    check("its own frame at the corner, not uwc's border", light_blue(im.getpixel((2, 2))))
+    check("the right way up: title strip at the top", (im.getpixel((150, 20)), im.getpixel((150, 190))[2] > 200),
+          (strip, True))
+    check("capture by uwc window id", grab("--id", B)[0], (0, "300x200"))
+    check("an unknown window fails", grab("--id", 9999)[0][0], 2)
+    # A copy that waits for damage is answered when the window has new content, not at once: S redraws
+    # when its render scale changes, so a zoom releases it (zoom again in case it was not waiting yet).
+    p = spawn([CAPTURE, "--title", "S", SP + "/cap2.ppm", "--again"], stdout=subprocess.PIPE, text=True)
+    settle(1.0)
+    check("a second copy waits for new content", p.poll(), None)
+    for z in [3, 2] * 4:
+        cmd(f"zoom {z} 0 0")
+        if wait(lambda: p.poll() is not None, 2):
+            break
+    check("and comes once the window redraws", p.poll() is not None and "again after" in p.stdout.read())
+    cmd("zoom 1 0 0"); settled()
+    # Output capture (wlr-screencopy, what grim and Quickshell's monitor capture use).
+    m = mon()
+    whole = (0, f'{m["width"]}x{m["height"]}')
+    res, im = grab("--output")
+    check("screencopy of the whole output", res, whole)
+    check("the bar where it is on screen", im.getpixel((600, 10)), BAR)
+    check("pinned B where it is on screen", im.getpixel((850, 200)), blue)
+    # The same through ext-image-copy-capture (what xdg-desktop-portal screen sharing uses): a window
+    # through the toplevel list, and the whole output.
+    res, im = grab("--ext-title", "B")
+    check("ext capture of a window by toplevel handle", res, (0, "300x200"))
+    check("ext window pixels", im.getpixel((150, 100)), blue)
+    check("ext window the right way up", im.getpixel((150, 20)), strip)
+    res, im = grab("--ext-output")
+    check("ext capture of the whole output", res, whole)
+    check("ext output: the bar where it is on screen", im.getpixel((600, 10)), BAR)
+    check("ext output: pinned B where it is on screen", im.getpixel((850, 200)), blue)
+    # A region exactly over B (pinned at 700,100, 300x200): B's own picture, top-left included, so the
+    # region is taken from the right place (not mirrored vertically).
+    res, im = grab("--region", 700, 100, 300, 200)
+    check("screencopy of a region", res, (0, "300x200"))
+    check("region centre is B", im.getpixel((150, 100)), blue)
+    check("region top-left is B's light frame", light_blue(im.getpixel((3, 3))))
+    check("region the right way up: B's title strip at its top", im.getpixel((150, 20)), strip)
+    res, im = grab("--region", 0, 0, 100, 60)
+    check("a region over the bar has the bar in its top rows", im.getpixel((50, 5)) != im.getpixel((50, 55)))
+    check("a region off the output fails", grab("--region", 5000, 5000, 10, 10)[0][0], 2)
+
+
+def animations():
+    """Open and close animations through the real frame loop, slow enough here for a screenshot to catch them."""
+    start(f'border-width 8\n border-shader "{os.getcwd()}/shaders/neon.glsl"\n open-ms 3000\n close-ms 3000')
+    yellow = (0xd0, 0xd0, 0x30)
+    # A new window fades in over open-ms and ends up exactly its own colour; its reported position never moves.
+    spawn([PAINT, "F", "300", "200", "d0d030"])
+    w, vp = win("F"), view()
+    x = int((w["x"] - vp["x"] + w["width"] / 2) * vp["zoom"])
+    y = int((w["y"] - vp["y"] + w["height"] / 2) * vp["zoom"])
+
+    def fading():
+        p = px(x, y)  # before asking, so that "animating" was still true when it was taken
+        return mon()["animating"] and p not in (ROOT, yellow)
+    check("a new window is still fading in", fading)
+    check("fade finished: animating off", lambda: mon()["animating"], False)
+    check("and the window is fully its colour", lambda: px(x, y), yellow)
+    # The window goes at once but its last frame stays, fading out over close-ms, shrunk about its centre,
+    # until the canvas is empty.
+    cmd(f"close {w['id']}")
+    check("a closing window is gone from the state at once", lambda: find("F"), None)
+    check("but its last frame is still fading", fading)
+    check("close fade finished: animating off", lambda: mon()["animating"], False)
+    check("and the canvas is empty where it was", lambda: px(x, y), ROOT)
+
+
+def jump():
+    """Hint mode (jump-hints, Mod+slash): the view zooms out and every window is labelled; every key goes to
+    it; typing a label focuses that window and glides back to the zoom we came from; Escape puts it back."""
+    start('open-ms 0\n close-ms 0\n move-ms 0\n view-ms 150\n focus-color "#00ff66"')
+    A, B, E = paint("A", 400, 300, "d03030"), paint("B", 300, 200, "3050d0"), paint("E", 300, 200, "30d0d0")
+    cmd(f"move {B} 700 100"); cmd(f"pin {B}"); cmd(f"move {E} 100 150"); cmd(f"move {A} 1800 1200")
+    cmd("zoom 1 0 0"); settled()
+    focus_x_window()
+    z0 = view()["zoom"]
+
+    def badges():
+        """Labels are badges in the focus colour (borders are off, and nothing else has it)."""
+        return sum(n for n, c in shot().getcolors(1 << 24) if c == (0, 255, 102))
+
+    def hints():
+        st = cmd("state")
+        return st["hints"], st["monitors"][0]["viewport"]["zoom"]
+    check("no badges before", badges(), 0)
+    xdo("keydown", "Alt_L", "key", "slash", "keyup", "Alt_L")
+    check("hint mode is up and the view zoomed out to show every window",
+          lambda: (h := hints())[0] and h[1] < z0)
+    check("hint labels are drawn as badges in the focus colour", lambda: badges() > 600)
+    # Keys go to hint mode: 'q' is no label (ignored), and nothing reaches a client or a bind.
+    xdo("key", "q"); settle()
+    check("a key that is no label is ignored", hints()[0])
+    xdo("key", "Escape")
+    check("Escape puts the view back", hints, (False, z0))
+    settled()
+    xdo("keydown", "Alt_L", "key", "slash", "keyup", "Alt_L")
+    need("hint mode again", lambda: hints()[0])
+    xdo("key", "d")
+    check("typing a label jumps: hint mode is over", lambda: hints()[0], False)
+    check("and focuses one of the windows", cmd("state")["keyboard_focus"] is not None)
+    check("the view is back at the zoom it came from", lambda: view()["zoom"], z0)
+
+
+def blur():
+    """A half-transparent black window (K) straddles the corner of a red one (W). Without blur the corner is
+    sharp through it; with blur-radius it is smooth, and the right way up (the red is above the edge, so the
+    pixel above the edge is the redder one). K's 10 px frame and its white strip are avoided, and W's own
+    frame makes the red side lighter, so the checks are relative."""
+    start("open-ms 0\n move-ms 0\n view-ms 0")
+    W, K = paint("W", 400, 300, "d03030"), paint("K", 300, 300, "000000")
+    vp = view()
+    kx, ky = 200 + 400 - 75, 150 + 300 - 120  # W is 400x300 at 200,150: its right edge is a quarter into K, its bottom 0.4
+    cmd(f"move {W} {vp['x'] + 200} {vp['y'] + 150}")
+    cmd(f"move {K} {vp['x'] + kx} {vp['y'] + ky}")
+    cmd('rule { match title="K"; opacity 0.5; corner-radius 0; shadow-size 0; border-width 0 }')
+    settled()
+    ex, ey = kx + 75, ky + 120  # the corner of W, in screen px at zoom 1
+
+    def around():
+        im = shot()
+        return tuple(im.getpixel(p)[0] for p in [(ex - 8, ky + 45), (ex + 8, ky + 45), (kx + 30, ey - 8), (kx + 30, ey + 8)])
+
+    def sharp():
+        l, r, t, b = around()
+        return l > 100, r < 20, t > 100, b < 20
+    check("without blur the edge is sharp (red side, root side; right edge)", lambda: sharp()[:2], (True, True))
+    check("without blur the edge is sharp (red side, root side; bottom edge)", lambda: sharp()[2:], (True, True))
+    settle()
+    l0, r0, t0, b0 = before = around()
+    cmd('rule { match title="K"; blur-radius 30 }')
+    wait(lambda: around() != before)
+    settle()
+    l, r, t, b = around()
+    check("blur: the red side gets less red and the root side lighter (right edge)", (l < l0 - 10, r > r0 + 10), (True, True))
+    check("blur: and the red side is still the redder one", l > r + 6)
+    check("blur is the right way up (red above the edge, not below)", (t < t0 - 10, b > b0 + 10, t > b + 6), (True, True, True))
+    cmd('rule { match title="K"; blur-radius 0 }')
+    check("blur-radius 0 turns it off again", around, before)
+
+
+def glass():
+    """A bar that asks for blur behind parts of itself (ext-background-effect). It lies over the right edge of a
+    red window: along that edge the picture is sharp where there is no blur and smooth where there is."""
+    start("open-ms 0\n move-ms 0\n view-ms 0\n blur-radius 20")
+    W = paint("W", 400, 300, "d03030")
+    vp = view()
+    cmd(f"move {W} {vp['x'] + 200} {vp['y'] - 60}")
+    settled()
+    before = px(400, 95)
+    p = spawn([PAINT, "--glass", "100"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    need("the bar", lambda: px(400, 95) != before)
+
+    def tell(*lines):
+        for line in lines:
+            print(line, file=p.stdin, flush=True)
+            p.stdout.readline()
+
+    def smooth(*ys):
+        """Whether the edge at x 600 is smooth, at each of these heights."""
+        im = shot()
+        steps = [im.getpixel((592, y))[0] - im.getpixel((608, y))[0] for y in ys]
+        return "".join("s" if s < 60 else "|" for s in steps)
+    # Under the bar a sharp step is 111 (223 beside it), a blurred one about 31.
+    ys = (20, 45, 55, 65, 80, 130)
+    check("a bar that asks for nothing gets no blur", lambda: smooth(*ys), "||||||")
+    tell("region +0,0,700,100 +500,0,780,100 -0,40,1280,30")
+    settle()
+    check("a region waits for the surface's commit", smooth(*ys), "||||||")
+    tell("commit")
+    check("blur in the region, none in its hole", lambda: smooth(*ys), "s|||s|")
+    tell("region +0,0,1280,100 -0,60,1280,10", "commit")
+    check("another hole in the same box", lambda: smooth(*ys), "sss|s|")
+    tell("region +-9,-9,2147483647,2147483647", "commit")
+    check("all of the bar, and not beyond it", lambda: smooth(*ys), "sssss|")
+    tell("region", "commit")
+    check("and none again", lambda: smooth(*ys), "||||||")
+
+
+def drag():
+    """Dragging with real pointer input: edge pan, client-requested moves, bare canvas; popup grabs."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    # Edge pan: Mod+dragging a window against the screen's edge carries the view along and the window
+    # stays under the pointer (so it can be taken further than one screen away).
+    E = paint("E", 300, 200, "30d0d0")
+    cmd("zoom 1 0 0"); cmd(f"move {E} 100 150")
+    focus_x_window()
+    vp0, e0 = view(), win("E")
+    ax, ay = int((e0["x"] - vp0["x"]) * vp0["zoom"] + 40), int((e0["y"] - vp0["y"]) * vp0["zoom"] + 40)
+    xdo("keydown", "Alt_L", "mousemove", ax, ay, "mousedown", 1, "mousemove", 900, ay, "mousemove", 1279, ay)
+    check("dragging a window to the edge pans the view", lambda: view()["x"] > vp0["x"] + 200)
+    xdo("mouseup", 1, "keyup", "Alt_L")
+    move(640, 600)
+    check("and the window went with it", win("E")["x"] - e0["x"] > 200 + (1279 - ax) - 60)
+    # A client that asks to be moved (what a CSD title bar does) is moved while the button is held and let go
+    # on release; dragging bare canvas, with a wallpaper layer covering it, pans the view. Both on tag 5,
+    # which is empty.
+    cmd("view 5")
+    spawn([PAINT, "--wallpaper", "202040"])
+    need("the wallpaper", lambda: px(640, 400) == (0x20, 0x20, 0x40))
+    M = paint("M", 300, 200, "50d050", "--mover")
+    vp = view()
+    cmd(f"move {M} {vp['x'] + 400} {vp['y'] + 200}"); settled()
+
+    def pos():
+        w = win("M")
+        return w["x"], w["y"]
+    m0 = pos()
+    move(550, 300)
+    xdo("mousedown", 1)
+    # The client asks for the move when it sees the press: jog the pointer until the window comes along, and
+    # measure from there.
+    step = iter(range(1, 1000))
+    need("the client to ask for the move", lambda: (move(550 + (n := next(step) % 20), 300 + n), pos() != m0)[1])
+    move(560, 310)
+    mx, my = pos()
     for k in range(1, 5):
-        subprocess.run(["xdotool","mousemove",str(x0+(x1-x0)*k//4),str(y0+(y1-y0)*k//4)], env=env); time.sleep(0.15)
-    subprocess.run(["xdotool","mouseup","1"], env=env); time.sleep(0.4)
-drag(550, 300, 630, 340)
-m1 = win("M")
-check("a client-requested move follows the pointer", (m1["x"]-m0["x"], m1["y"]-m0["y"]), (80, 40))
-subprocess.run(["xdotool","mousemove","800","500"], env=env); time.sleep(0.4)
-m2 = win("M")
-check("and ends on release: the window stays put", (m2["x"], m2["y"]), (m1["x"], m1["y"]))
-st = cmd("state"); vp0 = st["monitors"][0]["viewport"]
-subprocess.run(["xdotool","mousemove","200","600"], env=env); time.sleep(0.3)
-check("the wallpaper is under the pointer on empty canvas", cmd("state")["cursor"].get("under"), "layer:wallpaper")
-drag(200, 600, 300, 600)
-vp1 = cmd("state")["monitors"][0]["viewport"]
-check("dragging empty canvas over a wallpaper pans the view", round(vp0["x"] - vp1["x"]), 100)
-cmd("view 1"); time.sleep(0.4)
-# Popup grabs: a menu (a grabbed popup) closes when a click lands outside it, and that click is not
-# also a drag or a focus change; a click on the popup itself keeps it open.
-p3 = subprocess.Popen(["./target/debug/examples/paint","--popup"], env=wenv,
-                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True); pids.append(p3)
-time.sleep(1.5)
-check("the menu window is up", any(w["title"]=="P" for w in cmd("state")["windows"]), True)
-pw = win("P"); vp = cmd("state")["monitors"][0]["viewport"]
-# The popup sits at the window's top-left; its centre and a far corner of the canvas.
-(pcx, pcy) = (int((pw["x"]-vp["x"])*vp["zoom"]+50), int((pw["y"]-vp["y"])*vp["zoom"]+25))
-subprocess.run(["xdotool","mousemove",str(pcx),str(pcy),"click","1"], env=env); time.sleep(0.5)
-check("a click on the popup does not close it", p3.poll(), None)
-subprocess.run(["xdotool","mousemove","900","400","click","1"], env=env); time.sleep(0.5)
-try:
-    out, _ = p3.communicate(timeout=5)
-    check("a click outside closes the menu", "popup done" in out, True)
-except subprocess.TimeoutExpired:
-    check("a click outside closes the menu", False, True)
-for p in reversed(pids): p.kill()
-print("ALL OK" if ok else "SOME FAILED")
-sys.exit(0 if ok else 1)
+        move(560 + 20 * k, 310 + 10 * k)
+    m1 = pos()
+    check("a client-requested move follows the pointer", (m1[0] - mx, m1[1] - my), (80, 40))
+    xdo("mouseup", 1)
+    move(800, 500)
+    check("and ends on release: the window stays put", pos(), m1)
+    move(200, 600)
+    check("the wallpaper is under the pointer on empty canvas", cmd("state")["cursor"].get("under"), "layer:wallpaper")
+    vp0 = view()
+    xdo("mousedown", 1)
+    for x in range(225, 301, 25):
+        move(x, 600)
+    xdo("mouseup", 1)
+    move(320, 610)
+    check("dragging empty canvas over a wallpaper pans the view", round(vp0["x"] - view()["x"]), 100)
+    # Popup grabs: a menu (a grabbed popup) closes when a click lands outside it, and that click is not
+    # also a drag or a focus change; a click on the popup itself keeps it open.
+    cmd("view 6")
+    p = spawn([PAINT, "--popup"], stdout=subprocess.PIPE, text=True)
+    w, vp = win("P"), view()
+    check("the menu window is up", w["title"], "P")
+    # The popup (light grey, 100x50) sits at the window's top-left; its centre and a far corner of the canvas.
+    x, y = int((w["x"] - vp["x"]) * vp["zoom"] + 50), int((w["y"] - vp["y"]) * vp["zoom"] + 25)
+    need("the popup", lambda: min(px(x, y)) >= 0xd0)
+    move(x, y)
+    xdo("click", 1); settle()
+    check("a click on the popup does not close it", p.poll(), None)
+    move(900, 600)
+    xdo("click", 1)
+    check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
+
+
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, basics, jump, blur, glass]}
+
+# ---- running them --------------------------------------------------------------------------------
+
+
+def run_section(name):
+    t = time.monotonic()
+    p = subprocess.Popen([sys.executable, __file__, "--section", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True)
+    try:
+        out, _ = p.communicate(timeout=SECTION_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        p.terminate()  # its cleanup kills what it started
+        out, _ = p.communicate()
+        out += f"FAIL section {name} took over {SECTION_TIMEOUT} s\n"
+    print(f"== {name} ({time.monotonic() - t:.1f} s)\n{out}", end="", flush=True)
+    return p.returncode == 0
+
+
+def main(args):
+    if args[:1] == ["--section"]:
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        SECTIONS[args[1]]()
+        sys.exit(1 if failed else 0)
+    jobs = min(4, os.cpu_count() or 1)
+    names = []
+    for a in args:
+        if a.startswith("-j") and a[2:].isdigit() and int(a[2:]) > 0:
+            jobs = int(a[2:])
+        elif a in SECTIONS:
+            names.append(a)
+        else:
+            sys.exit(f"usage: nested.py [-jN] [{' | '.join(SECTIONS)}]...")
+    names = names or list(SECTIONS)
+    with ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(run_section, names))
+    bad = [n for n, ok in zip(names, results) if not ok]
+    print("FAILED: " + ", ".join(bad) if bad else "ALL OK")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

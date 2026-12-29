@@ -9,7 +9,8 @@ It is the Rust rewrite of [uwm](https://github.com/undrscores/uwm) (C, wlroots),
 IPC, improved where uwm was awkward.
 
 > **Early software.** Tested with headless and nested runs and on real NVIDIA hardware by its author, not yet widely.
-> Dmabuf screen capture (`capture-dmabuf`, off by default) and tablet pressure are untried; keep another way to log in.
+> Dmabuf screen capture (`capture-dmabuf`, off by default), drawing tablets and several monitors are untried on real
+> hardware; keep another way to log in.
 > See [docs/STATUS.md](docs/STATUS.md).
 
 ## Features
@@ -29,7 +30,7 @@ IPC, improved where uwm was awkward.
   Window rules, `include`, `vars` and live reload. No client-side decorations and no built-in bar: bring your own.
 - **Input.** Keyboard, mouse (Mod+drag move, resize and pan), touchpad gestures (configurable in `gestures { }`:
   3-finger swipe pans with momentum, 4-finger swipe focuses a neighbour, 2-finger pinch zooms; the rest go to the app),
-  touchscreens, tablets, XKB layouts and libinput settings; pointer constraints for games; input methods (fcitx5 and friends).
+  touchscreens, drawing tablets (pressure and tilt), XKB layouts and libinput settings; pointer constraints for games; input methods (fcitx5 and friends).
 - **Multiple monitors** on one shared canvas, with a view per monitor and output management (wdisplays, kanshi).
 - **Plays well with the rest of the desktop.** layer-shell bars and launchers, foreign-toplevel and ext-workspace for
   taskbars, Quickshell window previews, screen capture and portal screen sharing, session lock, idle notify and

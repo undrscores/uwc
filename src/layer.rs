@@ -15,6 +15,7 @@ use smithay::{
             AsRenderElements, Kind,
         },
         gles::GlesRenderer,
+        utils::with_renderer_surface_state,
     },
     delegate_layer_shell,
     desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager, WindowSurfaceType},
@@ -128,7 +129,7 @@ impl Uwc {
                         return Some(Under::Layer {
                             root: surface.clone(),
                             surface,
-                            origin: r.loc,
+                            origin: r.loc - self.origin_of(m),
                             interactive: false,
                             background: false,
                         });
@@ -136,7 +137,10 @@ impl Uwc {
                 }
             }
         }
-        if let Some(u) = self.ime_popup_under(p_global) {
+        if let Some(mut u) = self.ime_popup_under(p_global) {
+            if let Under::Layer { origin, .. } = &mut u {
+                *origin -= self.origin_of(m);
+            }
             return Some(u);
         }
         if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Overlay, p)) {
@@ -293,20 +297,22 @@ impl Uwc {
                 // blur of what is behind it, under itself, like a blurred window (blur.rs). The
                 // region is surface-local; the layer geometry places the surface on the screen.
                 // No region (the initial state, or a null/empty region) means nothing is blurred.
-                if let (Some(s), Some(be)) = (shaders.as_ref(), self.bg_effect_of(l.wl_surface())) {
-                    if let (true, Some(r)) = (s.blur.is_some() && self.config.deco.blur_radius > 0.0, be.region) {
-                        let blur_geo = Rectangle::new(
-                            (geo.loc + r.loc).to_f64().to_physical(scale).to_i32_round(),
-                            r.size.to_f64().to_physical(scale).to_i32_round(),
-                        );
-                        out.push(UwcElement::from(crate::blur::BlurElement::new(
-                            &self.blur,
-                            s,
-                            be.key,
-                            blur_geo,
-                            BlurParams::from_deco(&self.config.deco, self.config.deco.blur_radius * scale, 0.0, 1.0),
-                        )));
-                    }
+                let Some(s) = shaders.as_ref().filter(|s| s.blur.is_some() && self.config.deco.blur_radius > 0.0)
+                else {
+                    continue;
+                };
+                let size = with_renderer_surface_state(l.wl_surface(), |s| s.surface_size()).flatten();
+                if let Some((key, rects)) = size.and_then(|size| self.bg_effect_of(l.wl_surface(), size)) {
+                    // Edges are rounded, not sizes: rects that touch still do at any scale.
+                    let px = |p: Point<i32, Logical>| (geo.loc + p).to_f64().to_physical(scale).to_i32_round::<i32>();
+                    let rects = rects.iter().map(|r| Rectangle::from_extremities(px(r.loc), px(r.loc + r.size)));
+                    out.push(UwcElement::from(crate::blur::BlurElement::of_region(
+                        &self.blur,
+                        s,
+                        key,
+                        rects.collect(),
+                        BlurParams::from_deco(&self.config.deco, self.config.deco.blur_radius * scale, 0.0, 1.0),
+                    )));
                 }
             }
         }
@@ -331,7 +337,20 @@ impl Uwc {
         new.arrange();
     }
 
-    /// For IPC: the layer surfaces on every output.
+    /// The output is going away: its layer surfaces are closed, as the protocol says.
+    pub fn close_layers(&mut self, output: &Output) {
+        let mut map = layer_map_for_output(output);
+        let layers: Vec<LayerSurface> = map.layers().cloned().collect();
+        for l in &layers {
+            l.layer_surface().send_close();
+            map.unmap_layer(l);
+        }
+        drop(map);
+        if layers.iter().any(|l| self.layer_focus.as_ref() == Some(l.wl_surface())) {
+            self.set_layer_focus(None);
+        }
+    }
+
     /// What a click at `p` would hit, for IPC: `window:ID`, `layer:NAMESPACE` or nothing.
     pub fn under_name(&self, p: Point<f64, Logical>) -> Option<String> {
         match self.under(p)? {
@@ -345,6 +364,7 @@ impl Uwc {
         }
     }
 
+    /// For IPC: the layer surfaces on every output.
     pub fn layer_info(&self) -> Vec<crate::protocol::Layer> {
         let mut out = Vec::new();
         for m in &self.monitors {
@@ -376,12 +396,13 @@ impl WlrLayerShellHandler for Uwc {
     fn new_layer_surface(
         &mut self,
         surface: WlrLayerSurface,
-        _output: Option<WlOutput>,
+        output: Option<WlOutput>,
         _layer: WlrLayer,
         namespace: String,
     ) {
-        // One output for now; a surface asking for another one gets this one.
-        let Some(o) = self.output() else {
+        // The output it asked for, else the pointer's.
+        let asked = output.as_ref().and_then(Output::from_resource);
+        let Some(o) = asked.filter(|o| self.mon_by_output(o).is_some()).or_else(|| self.output()) else {
             surface.send_close();
             return;
         };

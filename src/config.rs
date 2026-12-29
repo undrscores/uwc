@@ -297,6 +297,8 @@ pub struct MonitorConfig {
     pub mode: Option<(i32, i32, Option<f64>)>,
     pub scale: Option<f64>,
     pub transform: Option<smithay::utils::Transform>,
+    /// The top-left corner in the global input space, logical px (else to the right of the others).
+    pub position: Option<(i32, i32)>,
     pub off: bool,
 }
 
@@ -912,7 +914,8 @@ fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
 fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
     use smithay::utils::Transform;
     let name = n.arg_str(0).ok_or_else(|| anyhow!("monitor needs an output name, e.g. monitor \"eDP-1\""))?;
-    let mut m = MonitorConfig { name: name.into(), mode: None, scale: None, transform: None, off: false };
+    let mut m =
+        MonitorConfig { name: name.into(), mode: None, scale: None, transform: None, position: None, off: false };
     for f in &n.kids {
         let num = |i: usize| f.args.get(i).and_then(Val::as_num);
         match f.name.as_str() {
@@ -940,8 +943,13 @@ fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
                 })
             }
             "off" => m.off = flag(f)?,
-            // uwm settings that need several monitors or wallpapers; accepted so uwm configs load.
-            "position" | "wallpaper" | "wallpaper-fit" => {}
+            "position" => {
+                let (Some(x), Some(y)) = (num(0), num(1)) else { bail!("position needs an x and a y") };
+                let far = crate::monitors::FAR as f64;
+                m.position = Some((range(x, -far, far)? as i32, range(y, -far, far)? as i32));
+            }
+            // uwm settings for its built-in wallpaper; accepted so uwm configs load.
+            "wallpaper" | "wallpaper-fit" => {}
             other => bail!("unknown monitor setting `{other}`"),
         }
     }
@@ -1403,7 +1411,7 @@ mod tests {
     #[test]
     fn input_and_monitor_sections() {
         let c = Config::parse(
-            "input {\n keyboard { xkb-layout \"de\"; xkb-options \"ctrl:nocaps\"; repeat-rate 40 }\n touchpad { tap; natural-scroll false; scroll-method \"edge\"; accel-speed 0.5 }\n mouse { accel-profile \"flat\" }\n}\nmonitor \"eDP-1\" { mode 1920 1080 60; scale 1.5; transform \"90\"; position 0 0 }",
+            "input {\n keyboard { xkb-layout \"de\"; xkb-options \"ctrl:nocaps\"; repeat-rate 40 }\n touchpad { tap; natural-scroll false; scroll-method \"edge\"; accel-speed 0.5 }\n mouse { accel-profile \"flat\" }\n}\nmonitor \"eDP-1\" { mode 1920 1080 60; scale 1.5; transform \"90\"; position -1920 40 }",
             Some(Path::new("/x/c.kdl")),
         )
         .unwrap();
@@ -1416,6 +1424,7 @@ mod tests {
         let m = &c.monitors[0];
         assert_eq!((m.name.as_str(), m.mode, m.scale), ("eDP-1", Some((1920, 1080, Some(60.0))), Some(1.5)));
         assert_eq!(m.transform, Some(smithay::utils::Transform::_90));
+        assert_eq!(m.position, Some((-1920, 40)));
     }
 
     #[test]

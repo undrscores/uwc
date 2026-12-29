@@ -23,8 +23,8 @@
 //! (so a steady scene costs nothing). Textures are kept between frames (`BlurCache`) so nothing is allocated in a
 //! steady state either.
 //!
-//! Layer surfaces that ask through ext-background-effect-v1 get the same blur (background_effect.rs), and a
-//! closing window's ghost is blurred while it fades. The blur is of the output's scene as drawn, so it does not
+//! Layer surfaces that ask through ext-background-effect-v1 get the same blur, drawn only in the region they
+//! gave (background_effect.rs), and a closing window's ghost is blurred while it fades. The blur is of the output's scene as drawn, so it does not
 //! include the window's own shadow inside its box (the shadow shader cuts that out) but does include it in the
 //! margin.
 
@@ -168,6 +168,8 @@ pub struct BlurElement {
     geo: Rectangle<i32, Physical>,
     /// The box plus the margin: what is drawn behind it and blurred.
     region: Rectangle<i32, Physical>,
+    /// The parts of the box to draw, relative to it; None = all of it.
+    parts: Option<Vec<Rectangle<i32, Physical>>>,
     p: BlurParams,
     round: GlesTexProgram,
     blurred: Option<GlesTexture>,
@@ -193,7 +195,21 @@ impl BlurElement {
             Some(s) => (Some(s.blurred.clone()), Some(s.key), s.commit),
             None => (None, None, cache.commit),
         };
-        BlurElement { id: cache.id(window), commit, window, geo, region, p, round: shaders.round.clone(), blurred, key }
+        let round = shaders.round.clone();
+        BlurElement { id: cache.id(window), commit, window, geo, region, parts: None, p, round, blurred, key }
+    }
+
+    /// The same for a surface that wants only `rects` (in output px) blurred.
+    pub fn of_region(
+        cache: &BlurCache,
+        shaders: &Shaders,
+        window: u32,
+        mut rects: Vec<Rectangle<i32, Physical>>,
+        p: BlurParams,
+    ) -> BlurElement {
+        let geo = rects.iter().copied().reduce(|a, b| a.merge(b)).unwrap_or_default();
+        rects.iter_mut().for_each(|r| r.loc -= geo.loc);
+        BlurElement { parts: Some(rects), ..BlurElement::new(cache, shaders, window, geo, p) }
     }
 
     /// Everything the blurred picture depends on, hashed: this element's box and options, and the
@@ -202,6 +218,10 @@ impl BlurElement {
         let mut h = DefaultHasher::new();
         self.window.hash(&mut h);
         (self.geo.loc.x, self.geo.loc.y, self.geo.size.w, self.geo.size.h).hash(&mut h);
+        // The picture does not depend on the parts, but what is on the screen does: the new commit redraws it.
+        for r in self.parts.iter().flatten() {
+            (r.loc.x, r.loc.y, r.size.w, r.size.h).hash(&mut h);
+        }
         self.p.radius.to_bits().hash(&mut h);
         self.p.corner.to_bits().hash(&mut h);
         self.p.alpha.to_bits().hash(&mut h);
@@ -445,6 +465,17 @@ impl RenderElement<GlesRenderer> for BlurElement {
         _opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
         let Some(tex) = &self.blurred else { return Ok(()) };
+        let in_parts: Vec<Rectangle<i32, Physical>>;
+        let damage = match &self.parts {
+            Some(parts) => {
+                in_parts = damage.iter().flat_map(|d| parts.iter().filter_map(|p| p.intersection(*d))).collect();
+                &in_parts[..]
+            }
+            None => damage,
+        };
+        if damage.is_empty() {
+            return Ok(());
+        }
         // The same corner clip the window's content gets (see `RoundedElement`).
         let radius = self.p.corner.min(dst.size.w as f64 / 2.0).min(dst.size.h as f64 / 2.0);
         frame.override_default_tex_program(
