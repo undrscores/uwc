@@ -68,6 +68,8 @@ pub struct Deco {
     pub hide_from_capture: bool,
     /// This is a terminal, and a program started from it takes its place (swallow.rs).
     pub swallow: bool,
+    /// When it asks to be fullscreen, it gets that inside its window (windowed.rs).
+    pub windowed_fullscreen: bool,
 }
 
 impl Default for Deco {
@@ -102,6 +104,7 @@ impl Default for Deco {
             inhibit_idle: false,
             hide_from_capture: false,
             swallow: false,
+            windowed_fullscreen: false,
         }
     }
 }

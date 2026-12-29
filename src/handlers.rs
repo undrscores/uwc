@@ -439,10 +439,7 @@ impl XdgShellHandler for Uwc {
         _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
         match self.client_by_surface(surface.wl_surface()) {
-            Some(i) => {
-                let id = self.clients[i].id;
-                self.set_fullscreen(id, true);
-            }
+            Some(i) => self.fullscreen_asked(i),
             None => {
                 surface.send_pending_configure();
             }

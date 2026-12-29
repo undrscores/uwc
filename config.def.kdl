@@ -67,6 +67,10 @@ options {
     // rule { match app-id="mpv"; open { swallow false } }. The terminal is minimized meanwhile: Mod+Shift+Y brings it
     // back early.
     swallow false
+    // Windowed fullscreen: when a program asks to be fullscreen (a video in a browser), it gets that inside its window,
+    // which stays where it is. For a rule: rule { match app-id="firefox"; windowed-fullscreen true }. By hand, for any
+    // window: Mod+Shift+E. Mod+E still makes a window really fullscreen.
+    windowed-fullscreen false
     // uwm's `grid` (a grid drawn on the canvas) is accepted so uwm themes load, and ignored: draw the
     // canvas grid with background-shader (see shaders/) and snap windows to it with snap-grid.
     // grid 32 "#1a1b26"
@@ -347,6 +351,7 @@ binds {
     Mod+C { center-window; }
     Mod+M { fit-window; }
     Mod+E { toggle-fullscreen; }
+    Mod+Shift+E { toggle-windowed-fullscreen; } // the program thinks it is fullscreen, its window stays as it is
     Mod+Shift+M { toggle-maximize; }    // fill what the screen shows, under the bar; again: back to where it was
     // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns and off for the tag in
     // use; windows tile over what the screen shows now. Mod+Shift+G floats or re-tiles the focused window.

@@ -219,6 +219,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "inhibit-idle" => inhibit_idle,
     "hide-from-capture" => hide_from_capture,
     "swallow" => swallow,
+    "windowed-fullscreen" => windowed_fullscreen,
 );
 
 /// Everything else in the `options` block.

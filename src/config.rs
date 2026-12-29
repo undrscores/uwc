@@ -136,6 +136,7 @@ pub enum Action {
     EnterMode(String),
     LeaveMode,
     ToggleFullscreen,
+    ToggleWindowedFullscreen,
     ToggleMaximize,
     TogglePin,
     MinimizeWindow,
@@ -1487,6 +1488,7 @@ fn parse_action(n: &Node) -> Result<Action> {
         }
         "toggle-float" => Action::ToggleFloat,
         "toggle-fullscreen" => Action::ToggleFullscreen,
+        "toggle-windowed-fullscreen" => Action::ToggleWindowedFullscreen,
         "toggle-maximize" => Action::ToggleMaximize,
         "toggle-pin" => Action::TogglePin,
         "minimize-window" => Action::MinimizeWindow,
