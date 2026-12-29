@@ -96,6 +96,9 @@ it exits non-zero if something would stop a session from starting.
   exec foot
   ```
 
+  A `startup { spawn "waybar" }` section in the config does the same, and `environment { }` sets variables for the
+  programs uwc starts.
+
 - `uwc msg state`, `uwc msg subscribe` and `uwc msg --help` talk to the running compositor.
 
 ## Screen sharing

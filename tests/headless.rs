@@ -5635,6 +5635,41 @@ fn scrolling_runs_binds_and_zooms_with_mod() {
 }
 
 #[test]
+fn startup_commands_and_lid_hooks_run_with_the_environment_of_the_config() {
+    let log = std::env::temp_dir().join(format!("uwc-test-{}-startup.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let l = log.display();
+    let config = format!(
+        "startup {{\n view-tag 3\n spawn-sh \"echo start $MY_VAR ${{SHLVL_GONE-none}} >> {l}\"\n}}
+         environment {{\n MY_VAR \"some value\"\n SHLVL_GONE null\n}}
+         hooks {{\n lid-close \"echo $UWC_EVENT $MY_VAR >> {l}\"\n tablet-mode-off \"echo $UWC_EVENT >> {l}\"\n}}"
+    );
+    let mut uwc = Uwc::start("startup", Some(&config));
+    let s = uwc.state();
+    assert!(s["config_error"].is_null(), "{}", s["config_error"]);
+    assert_eq!(s["monitors"][0]["tags"][2]["active"], true);
+    let wait_for = |want: &str| {
+        let start = Instant::now();
+        loop {
+            let have = std::fs::read_to_string(&log).unwrap_or_default();
+            if have.lines().any(|l| l == want) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "waiting for {want:?}, have:\n{have}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for("start some value none");
+    uwc.ok("switch lid on");
+    wait_for("lid-close some value");
+    uwc.ok("switch lid off"); // no hook for it
+    uwc.ok("switch tablet-mode off");
+    wait_for("tablet-mode-off");
+    let _ = std::fs::remove_file(&log);
+    assert!(uwc.cmd("switch lid").to_string().contains("on|off"));
+}
+
+#[test]
 fn the_binds_can_be_listed() {
     let config = r#"options { mod-key "Alt" }
 binds {

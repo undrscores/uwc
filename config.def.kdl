@@ -264,10 +264,28 @@ options {
 // Hooks: a command (through sh -c) for an event, to script a desktop without a listener process. The
 // environment has UWC_EVENT and, for window events, UWC_WINDOW_ID, UWC_APP_ID, UWC_TITLE and UWC_TAGS
 // (a bit mask, tag 1 = 1); UWC_TAGSET is the tags in view. Events: window-open, window-close, focus,
-// tag-change, urgent. Commands run in the background.
+// tag-change, urgent; lid-close and lid-open of a laptop, tablet-mode-on and tablet-mode-off of one that folds over.
+// Commands run in the background. (logind may suspend the machine when the lid closes: see logind.conf.)
 // hooks {
 //     window-open "notify-send opened \"$UWC_TITLE\""
 //     tag-change  "pkill -RTMIN+8 waybar"
+//     lid-close   "uwc msg dpms off eDP-1"
+//     lid-open    "uwc msg dpms on eDP-1"
+//     tablet-mode-on "wvkbd-mobintl"
+// }
+
+// What to do once when uwc starts: any action, not run again when you save this file. (An executable
+// ~/.config/uwc/startup does the same for a normal session.)
+// startup {
+//     spawn "waybar"
+//     spawn-sh "swaybg -i ~/wallpaper.png"
+//     view-tag 2
+// }
+
+// Variables for the programs uwc starts: a value, or null to take one away.
+// environment {
+//     QT_QPA_PLATFORM "wayland"
+//     GTK_THEME null
 // }
 
 // `allow-when-locked=true` before the braces: the bind also works on a locked screen (spawn, spawn-sh and

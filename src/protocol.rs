@@ -67,6 +67,8 @@ pub enum Request {
     Touch(i32, TouchCmd),
     /// A key by its evdev code: down or up.
     Key(u32, bool),
+    /// `switch lid|tablet-mode on|off`.
+    Switch(crate::hooks::Switch, bool),
     Zoom(f64, Option<(f64, f64)>),
     View(usize),
     ToggleView(usize),
@@ -149,6 +151,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("touch down|move N X Y | touch up N", "simulate finger N on a touchscreen, at a screen point"),
     ("key down|up CODE", "simulate a key by its evdev code (key, pen and touch only when UWC_DEBUG_INPUT=1 is set in uwc's environment)"),
+    ("switch lid|tablet-mode on|off", "act as if the laptop was closed / opened, or folded into a tablet / back (also only with UWC_DEBUG_INPUT=1)"),
     ("panto X Y", "put canvas point X,Y at the top-left of the screen"),
     ("zoom Z [X Y]", "set the zoom, keeping screen point X,Y (default: the centre) fixed"),
     ("view TAG | toggleview TAG", "show only TAG / show or hide TAG as well"),
@@ -244,6 +247,13 @@ impl Request {
                 (Some("down"), 2) => Request::Key(id(1)?.min(0x2ff), true),
                 (Some("up"), 2) => Request::Key(id(1)?.min(0x2ff), false),
                 _ => return Err("key down|up CODE".into()),
+            },
+            "switch" => match args.as_slice() {
+                [which @ ("lid" | "tablet-mode"), on @ ("on" | "off")] => {
+                    use crate::hooks::Switch;
+                    Request::Switch(if *which == "lid" { Switch::Lid } else { Switch::TabletMode }, *on == "on")
+                }
+                _ => return Err("switch lid|tablet-mode on|off".into()),
             },
             "pen" => Request::Pen(crate::tablet::PenCmd::parse(&args)?),
             "touch" => {
@@ -735,6 +745,7 @@ mod tests {
             "zoom",
             "view",
             "toggleview",
+            "switch",
             "focus",
             "summon",
             "send",

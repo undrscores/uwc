@@ -1,12 +1,7 @@
 //! Compositor state: the window list, tags, viewport, focus. Protocol handlers live in `handlers.rs`,
 //! input in `input.rs`, drawing in `render.rs`, the control socket in `ipc.rs`.
 
-use std::{
-    ffi::OsString,
-    process::{Command, Stdio},
-    sync::Arc,
-    time::Instant,
-};
+use std::{ffi::OsString, sync::Arc, time::Instant};
 
 use smithay::{
     backend::renderer::element::Id,
@@ -2198,21 +2193,9 @@ impl Uwc {
     }
 
     pub fn spawn(&self, cmd: &str, args: &[String]) {
-        let mut c = Command::new(cmd);
-        c.args(args)
-            .env("WAYLAND_DISPLAY", &self.socket_name)
-            .env("UWC_SOCKET", &self.ipc.path)
-            .env("XDG_CURRENT_DESKTOP", "uwc")
-            .stdin(Stdio::null());
-        match c.spawn() {
-            // Reap it so it doesn't linger as a zombie.
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            Err(e) => tracing::warn!("spawn {cmd}: {e}"),
-        }
+        let mut c = self.command(cmd);
+        c.args(args);
+        crate::hooks::run_apart(c, &format!("spawn {cmd}"));
     }
 
     // ---- config -------------------------------------------------------------------------
