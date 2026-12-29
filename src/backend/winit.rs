@@ -42,7 +42,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Resul
 
     // GL clients need linux-dmabuf (Mesa's EGL has no other way in).
     let formats = backend.renderer().dmabuf_formats();
-    state.dmabuf_global = Some(state.dmabuf_state.create_global::<Uwc>(&state.display_handle, formats));
+    state.buffers.dmabuf_global = Some(state.buffers.dmabuf.create_global::<Uwc>(&state.display_handle, formats));
 
     let tracker = OutputDamageTracker::from_output(&output);
     state.backend = Backend::Winit(Box::new(WinitData { backend, output, tracker }));
@@ -96,7 +96,7 @@ impl Uwc {
                     match w.tracker.render_output(renderer, &mut fb, age, &elements, self.tag_look().0) {
                         Ok(r) => {
                             if r.damage.is_some_and(|d| !d.is_empty()) {
-                                self.frames_drawn += 1;
+                                self.captures.frames_drawn += 1;
                             }
                             r.damage.cloned()
                         }

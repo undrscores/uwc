@@ -91,7 +91,7 @@ impl Uwc {
         if self.switcher.is_some() {
             return self.switch_key(SwitchKey::Step(by));
         }
-        if self.is_locked() || self.drag.is_some() {
+        if self.is_locked() || self.drag.what.is_some() {
             return;
         }
         self.hints_cancel();
@@ -260,7 +260,7 @@ impl Uwc {
                     .to_i32_round();
             let deco = self.deco_for(c);
             let corner = deco.corner_radius.min(radius) * k;
-            if self.capturing && deco.hide_from_capture {
+            if self.captures.drawing && deco.hide_from_capture {
                 out.push(crate::render::black_box(shaders, &c.deco_ids[1], commit, content, corner));
                 continue;
             }

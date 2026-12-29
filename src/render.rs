@@ -231,8 +231,8 @@ impl Uwc {
         // background effect, closing ghosts), and eviction of the ones gone — once per scene, with
         // the union over all monitors, so multi-monitor blurs do not evict each other (blur.rs).
         let blurred = self.blur_keys();
-        self.blur.ensure(&blurred);
-        self.blur.keep(&blurred);
+        self.blur.cache.ensure(&blurred);
+        self.blur.cache.keep(&blurred);
         // User border shaders the visible windows use, compiled (once) before drawing.
         let mut user: HashMap<String, GlesPixelProgram> = HashMap::new();
         let wanted: Vec<String> = self
@@ -241,7 +241,11 @@ impl Uwc {
             .filter(|c| self.visible_on(m, c) && !c.fullscreen)
             .map(|c| self.deco_for(c).border_shader)
             .chain(
-                self.ghosts.iter().filter(|g| !g.fullscreen && g.visible_on(m)).map(|g| g.deco.border_shader.clone()),
+                self.ghosts
+                    .fading
+                    .iter()
+                    .filter(|g| !g.fullscreen && g.visible_on(m))
+                    .map(|g| g.deco.border_shader.clone()),
             )
             .filter(|s| !s.is_empty())
             .collect();
@@ -270,7 +274,7 @@ impl Uwc {
         }
         out.extend(self.ime_popup_elements(renderer, m, scale));
         // Override-redirect X11 windows (menus, tooltips) sit on top of everything, under the input method's popup.
-        for w in self.or_windows.iter().rev() {
+        for w in self.x11.menus.iter().rev() {
             let (Some(pl), Some(surface)) = (self.or_place(m, w), w.surface.wl_surface()) else { continue };
             let at = Point::<f64, Physical>::from((pl.origin.x * scale, pl.origin.y * scale)).to_i32_round();
             let els = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
@@ -303,7 +307,7 @@ impl Uwc {
             let (w, h) = self.screen_size_of(m);
             let geo = Rectangle::from_size(Size::from(((w * scale).round() as i32, (h * scale).round() as i32)));
             out.push(UwcElement::from(SolidColorRenderElement::new(
-                self.fullscreen_bg_id.clone(),
+                self.ids.fullscreen_bg.clone(),
                 geo,
                 self.deco_commit,
                 self.config.fullscreen_bg,
@@ -321,7 +325,7 @@ impl Uwc {
             let vp = self.viewport_of(m);
             out.push(UwcElement::from(ShaderElement::user_background(
                 &program,
-                &self.background_id,
+                &self.ids.background,
                 self.deco_commit,
                 Rectangle::from_size(Size::from(((w * scale).round() as i32, (h * scale).round() as i32))),
                 self.start_time.elapsed().as_secs_f64(),
@@ -344,7 +348,7 @@ impl Uwc {
         }
         let path = crate::config::resolve(file, &self.config.dir);
         let key = (kind, path.clone());
-        if let Some(v) = self.user_shaders.get(&key) {
+        if let Some(v) = self.shaders.programs.get(&key) {
             return v.clone();
         }
         let res = match std::fs::read_to_string(&path) {
@@ -361,19 +365,19 @@ impl Uwc {
         };
         let v = match res {
             Ok(p) => {
-                self.shader_errors.remove(file);
+                self.shaders.errors.remove(file);
                 Some(p)
             }
             Err(msg) => {
                 tracing::warn!("shader {file}: {msg}");
-                self.shader_errors.insert(file.to_string(), msg);
+                self.shaders.errors.insert(file.to_string(), msg);
                 // The next frame shows it (notice.rs).
                 self.animating = true;
                 None
             }
         };
         self.ipc.dirty = true;
-        self.user_shaders.insert(key, v.clone());
+        self.shaders.programs.insert(key, v.clone());
         v
     }
 
@@ -484,7 +488,7 @@ impl Uwc {
             let [dim_id, backdrop_id, ..] = &c.deco_ids;
 
             // Nobody who looks at a capture gets to see it, or its menus.
-            let secret = self.capturing && o.hide_from_capture;
+            let secret = self.captures.drawing && o.hide_from_capture;
             // Popups sit above their toplevel.
             if let Some(surface) = c.surface().filter(|_| !secret) {
                 let o =
@@ -526,7 +530,7 @@ impl Uwc {
             };
             let blur = self.window_blur(c, o).filter(|_| c.fx.alpha > 0.0 && s.blur.is_some()).map(|b| {
                 let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, c.fx.alpha as f32);
-                crate::blur::BlurElement::of_window(&self.blur, s, &b, content, k, p)
+                crate::blur::BlurElement::of_window(&self.blur.cache, s, &b, content, k, p)
             });
             out.extend(self.behind(s, user, &f, blur, secret));
         }
@@ -548,10 +552,10 @@ impl Uwc {
         let commit = self.deco_commit;
         let vp = self.viewport_of(m);
 
-        for g in self.ghosts.iter().filter(|g| g.plane == plane && g.visible_on(m)) {
+        for g in self.ghosts.fading.iter().filter(|g| g.plane == plane && g.visible_on(m)) {
             let o = &g.deco;
             // (What selected a part of the screen is not in the screenshot that follows.)
-            if self.capturing && (o.hide_from_capture || matches!(plane, Plane::Layer(_))) {
+            if self.captures.drawing && (o.hide_from_capture || matches!(plane, Plane::Layer(_))) {
                 continue;
             }
             let look = self.look_of(g.focused, false, g.alpha, 1.0, o);
@@ -607,7 +611,7 @@ impl Uwc {
             let Some(s) = shaders else { continue };
             let blur = g.blur.as_ref().filter(|_| g.alpha > 0.0 && s.blur.is_some()).map(|b| {
                 let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, g.alpha as f32);
-                crate::blur::BlurElement::of_window(&self.blur, s, b, content, k, p)
+                crate::blur::BlurElement::of_window(&self.blur.cache, s, b, content, k, p)
             });
             out.extend(self.behind(s, user, &f, blur, false));
         }

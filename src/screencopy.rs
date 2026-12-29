@@ -75,9 +75,9 @@ impl Uwc {
         let clear = self.tag_look().0;
         let offer = self.dmabuf_offer().cloned();
         let res = self.with_renderer(|state, r| {
-            state.capturing = true;
+            state.captures.drawing = true;
             let elements = state.scene_elements(r, mon, cursor);
-            state.capturing = false;
+            state.captures.drawing = false;
             match capture::check_dmabuf(buffer, region.size, offer.as_ref())? {
                 Some(dmabuf) => capture::render_region_to_dmabuf(r, &elements, region, scale, clear, dmabuf),
                 None => capture::render_region_to_shm(r, &elements, size, region, scale, clear, buffer),
@@ -114,13 +114,13 @@ impl Uwc {
 
     /// Once per event-loop turn: answer `copy_with_damage` requests once a new frame was drawn.
     pub fn screencopy_flush(&mut self) {
-        if self.screencopy.pending.is_empty() {
+        if self.captures.screencopy.pending.is_empty() {
             return;
         }
-        let drawn = self.frames_drawn;
+        let drawn = self.captures.frames_drawn;
         let (now, rest): (Vec<Pending>, Vec<Pending>) =
-            std::mem::take(&mut self.screencopy.pending).into_iter().partition(|p| drawn > p.after);
-        self.screencopy.pending = rest;
+            std::mem::take(&mut self.captures.screencopy.pending).into_iter().partition(|p| drawn > p.after);
+        self.captures.screencopy.pending = rest;
         for p in now {
             self.screencopy_now(&p.frame, &p.buffer, p.mon, p.region, p.cursor, true);
         }
@@ -229,8 +229,8 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Uwc {
             return;
         }
         if with_damage {
-            let after = state.frames_drawn;
-            state.screencopy.pending.push(Pending {
+            let after = state.captures.frames_drawn;
+            state.captures.screencopy.pending.push(Pending {
                 frame: frame.clone(),
                 buffer,
                 mon: data.mon,
@@ -244,6 +244,6 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Uwc {
     }
 
     fn destroyed(state: &mut Uwc, _: ClientId, frame: &ZwlrScreencopyFrameV1, _: &FrameData) {
-        state.screencopy.pending.retain(|p| &p.frame != frame);
+        state.captures.screencopy.pending.retain(|p| &p.frame != frame);
     }
 }

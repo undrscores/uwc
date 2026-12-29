@@ -112,7 +112,7 @@ impl ExtCapture {
 
 impl ForeignToplevelListHandler for Uwc {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
-        &mut self.ext_capture.list
+        &mut self.captures.ext.list
     }
 }
 delegate_foreign_toplevel_list!(Uwc);
@@ -123,19 +123,19 @@ impl Uwc {
     pub fn ext_toplevels_refresh(&mut self) {
         let ids: Vec<u32> = self.clients.iter().filter(|c| c.mapped).map(|c| c.id).collect();
         let gone: Vec<usize> =
-            (0..self.ext_capture.windows.len()).filter(|&k| !ids.contains(&self.ext_capture.windows[k].0)).collect();
+            (0..self.captures.ext.windows.len()).filter(|&k| !ids.contains(&self.captures.ext.windows[k].0)).collect();
         for k in gone.into_iter().rev() {
-            let (_, h) = self.ext_capture.windows.remove(k);
-            self.ext_capture.list.remove_toplevel(&h);
+            let (_, h) = self.captures.ext.windows.remove(k);
+            self.captures.ext.list.remove_toplevel(&h);
         }
         for id in ids {
             let Some(i) = self.client_index(id) else { continue };
             let (title, app_id) = (self.clients[i].title(), self.clients[i].app_id());
-            match self.ext_capture.windows.iter().find(|(w, _)| *w == id) {
+            match self.captures.ext.windows.iter().find(|(w, _)| *w == id) {
                 None => {
-                    let h = self.ext_capture.list.new_toplevel::<Uwc>(&title, &app_id);
+                    let h = self.captures.ext.list.new_toplevel::<Uwc>(&title, &app_id);
                     h.send_done();
-                    self.ext_capture.windows.push((id, h));
+                    self.captures.ext.windows.push((id, h));
                 }
                 Some((_, h)) => {
                     let mut changed = false;
@@ -153,7 +153,7 @@ impl Uwc {
                 }
             }
         }
-        self.ext_capture.list.cleanup_closed_handles();
+        self.captures.ext.list.cleanup_closed_handles();
     }
 
     /// The size of what `source` shows, in physical px; None if it is gone.
@@ -167,7 +167,7 @@ impl Uwc {
     /// A number that changes whenever the source has new content.
     fn source_key(&self, source: &Source) -> u64 {
         match source {
-            Source::Output(_) => self.frames_drawn,
+            Source::Output(_) => self.captures.frames_drawn,
             Source::Window(id) => self.client_index(*id).map(|i| self.clients[i].commits).unwrap_or(0),
         }
     }
@@ -261,13 +261,13 @@ impl Uwc {
 
     /// Once per event-loop turn: answer the captures that were waiting for something new.
     pub fn ext_capture_flush(&mut self) {
-        if self.ext_capture.pending.is_empty() {
+        if self.captures.ext.pending.is_empty() {
             return;
         }
-        let pending = std::mem::take(&mut self.ext_capture.pending);
+        let pending = std::mem::take(&mut self.captures.ext.pending);
         for p in pending {
             if !self.ext_try_capture(&p.frame, &p.session_res, &p.session, false) {
-                self.ext_capture.pending.push(p);
+                self.captures.ext.pending.push(p);
             }
         }
     }
@@ -349,7 +349,7 @@ impl Dispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for Uwc {
             // The handle names a window through the list; one that is gone names window 0, which
             // does not exist, so a session on it stops at once.
             let id = ForeignToplevelHandle::from_resource(&toplevel_handle)
-                .and_then(|h| state.ext_capture.windows.iter().find(|(_, w)| w.identifier() == h.identifier()))
+                .and_then(|h| state.captures.ext.windows.iter().find(|(_, w)| w.identifier() == h.identifier()))
                 .map(|(id, _)| *id)
                 .unwrap_or(0);
             init.init(source, SourceData(Source::Window(id)));
@@ -557,7 +557,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Uwc {
                 };
                 let session = data.session.clone();
                 if !state.ext_try_capture(frame, &session_res, &session, false) {
-                    state.ext_capture.pending.push(Pending { frame: frame.clone(), session_res, session });
+                    state.captures.ext.pending.push(Pending { frame: frame.clone(), session_res, session });
                 }
             }
             _ => {}
@@ -566,6 +566,6 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Uwc {
 
     fn destroyed(state: &mut Uwc, _: ClientId, frame: &ExtImageCopyCaptureFrameV1, data: &FrameData) {
         data.session.inner.lock().unwrap().has_frame = false;
-        state.ext_capture.pending.retain(|p| &p.frame != frame);
+        state.captures.ext.pending.retain(|p| &p.frame != frame);
     }
 }

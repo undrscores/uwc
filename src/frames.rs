@@ -56,8 +56,8 @@ impl Uwc {
         let refresh = |m: &usize| self.monitors[*m].output.current_mode().map_or(0, |mode| mode.refresh);
         let shown = (0..self.monitors.len()).filter(|m| self.seen_on(*m, c)).max_by_key(refresh);
         shown.or_else(|| {
-            let watched = self.export.watches(c.id)
-                || self.ext_capture.watches(c.id)
+            let watched = self.captures.export.watches(c.id)
+                || self.captures.ext.watches(c.id)
                 || self.switcher.as_ref().is_some_and(|s| s.ids.contains(&c.id));
             Some(self.mon_of(c)).filter(|m| watched && self.monitors.get(*m).is_some_and(|m| m.powered))
         })
@@ -118,13 +118,13 @@ impl Uwc {
         if let Some(lock) = self.lock_surface_on(m) {
             self.surface_frame(lock.wl_surface(), output);
         }
-        if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.cursor_status {
+        if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.pointer_look.status {
             self.surface_frame(s, output);
         }
-        if let Some(icon) = &self.dnd_icon {
+        if let Some(icon) = &self.dnd.icon {
             self.surface_frame(&icon.surface, output);
         }
-        for s in self.or_windows.iter().filter_map(|w| w.surface.wl_surface()) {
+        for s in self.x11.menus.iter().filter_map(|w| w.surface.wl_surface()) {
             self.surface_frame(&s, output);
         }
         for p in &self.ime_popups {
@@ -149,17 +149,17 @@ impl Uwc {
     pub fn pace_unseen(&mut self, root: &WlSurface) {
         let Some(i) = self.client_by_surface(root) else { return };
         self.clients[i].waiting = true;
-        if !self.slow_armed && self.paced_by(&self.clients[i]).is_none() {
+        if !self.pacing.slow_armed && self.paced_by(&self.clients[i]).is_none() {
             self.pace_slowly();
         }
     }
 
     /// Windows that no monitor draws for may be waiting: they get a turn in a second.
     pub fn pace_slowly(&mut self) {
-        if !self.slow_armed {
-            self.slow_armed = true;
+        if !self.pacing.slow_armed {
+            self.pacing.slow_armed = true;
             let _ = self.loop_handle.insert_source(Timer::from_duration(SLOW), |_, _, state| {
-                state.slow_armed = false;
+                state.pacing.slow_armed = false;
                 state.slow_frames();
                 TimeoutAction::Drop
             });

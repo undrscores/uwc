@@ -54,7 +54,7 @@ use crate::{
 
 impl CompositorHandler for Uwc {
     fn compositor_state(&mut self) -> &mut CompositorState {
-        &mut self.compositor_state
+        &mut self.globals.compositor
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
@@ -66,7 +66,7 @@ impl CompositorHandler for Uwc {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
-        self.bg_effect.remove(surface);
+        self.blur.asked.remove(surface);
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -147,7 +147,7 @@ impl Uwc {
         let c = &self.clients[i];
         let (app_id, title) = (c.app_id(), c.title());
         let f = self.facts(c, &app_id, &title);
-        let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.ipc_rules).collect();
+        let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.config_file.ipc_rules).collect();
         let mut open = crate::rules::resolve_open(&rules, &f);
         // Where it was last time wins over the rules (session restore).
         if self.config.session_restore {
@@ -287,8 +287,8 @@ impl Uwc {
                 };
             }
             if open.minimized {
-                self.minimize_stamp += 1;
-                self.clients[i].minimized = self.minimize_stamp;
+                self.stamps.minimized += 1;
+                self.clients[i].minimized = self.stamps.minimized;
             }
         }
         if let Some(surface) = self.clients[i].surface() {
@@ -369,18 +369,18 @@ impl BufferHandler for Uwc {
 
 impl ShmHandler for Uwc {
     fn shm_state(&self) -> &ShmState {
-        &self.shm_state
+        &self.globals.shm
     }
 }
 
 impl XdgShellHandler for Uwc {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
-        &mut self.xdg_shell_state
+        &mut self.globals.xdg_shell
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.stamps.next_id;
+        self.stamps.next_id += 1;
         let shell = Shell::Wayland(Window::new_wayland_window(surface));
         self.clients.push(UClient::new(id, shell, self.tagset()));
     }
@@ -414,7 +414,7 @@ impl XdgShellHandler for Uwc {
                 if let Some(ptr) = seat.get_pointer() {
                     ptr.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
                     // The menu's grab replaces that of the press that opened it.
-                    self.press = None;
+                    self.buttons.held = None;
                 }
             }
             Err(e) => tracing::warn!("popup grab: {e}"),
@@ -457,12 +457,12 @@ impl XdgShellHandler for Uwc {
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
         // A request with no button held (a late or stale one) would start a drag nothing can end.
-        if self.buttons_down.is_empty() {
+        if self.buttons.down.is_empty() {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
             self.begin_move(i);
-            self.drag_from_client = self.drag.is_some();
+            self.drag.from_client = self.drag.what.is_some();
         }
     }
 
@@ -473,12 +473,12 @@ impl XdgShellHandler for Uwc {
         _serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
-        if self.buttons_down.is_empty() {
+        if self.buttons.down.is_empty() {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
             self.begin_resize(i, crate::resize::Edges::of_xdg(edges));
-            self.drag_from_client = self.drag.is_some();
+            self.drag.from_client = self.drag.what.is_some();
         }
     }
 
@@ -528,7 +528,7 @@ impl SeatHandler for Uwc {
     type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<Uwc> {
-        &mut self.seat_state
+        &mut self.globals.seat
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&crate::focus::KeyTarget>) {
@@ -547,7 +547,7 @@ impl SeatHandler for Uwc {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        self.cursor_status = image;
+        self.pointer_look.status = image;
         self.redraw = true;
     }
 }
@@ -558,16 +558,19 @@ impl SelectionHandler for Uwc {
     // A wayland client took (or cleared) a selection: remember the owner and tell the X server,
     // so X clients see it.
     fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
-        self.selection_owner[crate::state::sel_idx(ty)] =
-            if source.is_some() { crate::state::SelectionOwner::Wayland } else { crate::state::SelectionOwner::None };
-        if let Some(xwm) = self.xwm.as_mut() {
+        self.x11.selection_owner[crate::xwayland::sel_idx(ty)] = if source.is_some() {
+            crate::xwayland::SelectionOwner::Wayland
+        } else {
+            crate::xwayland::SelectionOwner::None
+        };
+        if let Some(xwm) = self.x11.wm.as_mut() {
             let _ = xwm.new_selection(ty, source.map(|s| s.mime_types()));
         }
     }
 
     // A wayland client reads an X11-owned selection: forward the request to the X server.
     fn send_selection(&mut self, ty: SelectionTarget, mime_type: String, fd: OwnedFd, _seat: Seat<Self>, _: &()) {
-        if let Some(xwm) = self.xwm.as_mut() {
+        if let Some(xwm) = self.x11.wm.as_mut() {
             let _ = xwm.send_selection(ty, mime_type, fd, self.loop_handle.clone());
         }
     }
@@ -575,7 +578,7 @@ impl SelectionHandler for Uwc {
 
 impl PrimarySelectionHandler for Uwc {
     fn primary_selection_state(&self) -> &PrimarySelectionState {
-        &self.primary_selection
+        &self.globals.primary_selection
     }
 }
 
@@ -583,7 +586,7 @@ delegate_primary_selection!(Uwc);
 
 impl DataDeviceHandler for Uwc {
     fn data_device_state(&self) -> &DataDeviceState {
-        &self.data_device_state
+        &self.globals.data_device
     }
 }
 
@@ -591,7 +594,7 @@ impl OutputHandler for Uwc {}
 
 impl DmabufHandler for Uwc {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.dmabuf_state
+        &mut self.buffers.dmabuf
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {

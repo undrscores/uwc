@@ -31,6 +31,15 @@ use crate::{
     render::UwcElement,
 };
 
+/// The user's own shaders.
+#[derive(Default)]
+pub struct UserShaders {
+    /// Compiled ones by kind and file (None: it failed). Cleared when the config is applied.
+    pub programs: std::collections::HashMap<(UserShader, std::path::PathBuf), Option<(GlesPixelProgram, bool)>>,
+    /// Why the failed ones failed, by the path as written in the config. (Pictures that do not load are here too.)
+    pub errors: std::collections::BTreeMap<String, String>,
+}
+
 const PRECISION: &str = r#"
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;

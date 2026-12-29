@@ -26,6 +26,25 @@ use smithay::{
 
 use crate::{render::UwcElement, state::Uwc};
 
+/// What the pointer looks like.
+pub struct Look {
+    /// What the client under it asked for.
+    pub status: CursorImageStatus,
+    /// The xcursor theme, loaded lazily per image.
+    pub theme: CursorTheme,
+    presence: Presence,
+}
+
+impl Look {
+    pub fn new(config: &crate::config::Config) -> Look {
+        Look {
+            status: CursorImageStatus::default_named(),
+            theme: CursorTheme::new(&config.cursor_theme, config.cursor_size),
+            presence: Default::default(),
+        }
+    }
+}
+
 pub struct CursorImage {
     pub buffer: MemoryRenderBuffer,
     /// In image pixels.
@@ -191,24 +210,24 @@ impl Default for Presence {
 impl Uwc {
     /// A mouse, touchpad or pen moved or pressed something: the pointer is there again.
     pub fn cursor_used(&mut self) {
-        self.cursor_presence.last = Instant::now();
-        if std::mem::take(&mut self.cursor_presence.away) {
+        self.pointer_look.presence.last = Instant::now();
+        if std::mem::take(&mut self.pointer_look.presence.away) {
             self.damage();
         }
-        if self.config.cursor_hide_ms > 0.0 && !self.cursor_presence.armed {
-            self.cursor_presence.armed = true;
+        if self.config.cursor_hide_ms > 0.0 && !self.pointer_look.presence.armed {
+            self.pointer_look.presence.armed = true;
             let wait = Duration::from_millis(self.config.cursor_hide_ms as u64);
             let _ = self.loop_handle.insert_source(Timer::from_duration(wait), |_, _, state| {
                 // The option as it is by now: 0 turned it off.
                 let wait = Duration::from_millis(state.config.cursor_hide_ms as u64);
                 if !wait.is_zero() {
-                    let left = wait.saturating_sub(state.cursor_presence.last.elapsed());
-                    if !left.is_zero() || !state.buttons_down.is_empty() {
+                    let left = wait.saturating_sub(state.pointer_look.presence.last.elapsed());
+                    if !left.is_zero() || !state.buttons.down.is_empty() {
                         return TimeoutAction::ToDuration(left.max(Duration::from_millis(100)));
                     }
                     state.cursor_hide();
                 }
-                state.cursor_presence.armed = false;
+                state.pointer_look.presence.armed = false;
                 TimeoutAction::Drop
             });
         }
@@ -216,23 +235,25 @@ impl Uwc {
 
     /// Typing, a finger on the screen, or nothing for `cursor-hide-ms`: the image goes until the pointer is used.
     pub fn cursor_hide(&mut self) {
-        if !self.cursor_presence.away && self.buttons_down.is_empty() {
-            self.cursor_presence.away = true;
+        if !self.pointer_look.presence.away && self.buttons.down.is_empty() {
+            self.pointer_look.presence.away = true;
             self.damage();
         }
     }
 
     /// Nothing is drawn for the pointer now.
     pub fn cursor_hidden(&self) -> bool {
-        self.cursor_presence.away || self.pointer_locked() || matches!(self.cursor_status, CursorImageStatus::Hidden)
+        self.pointer_look.presence.away
+            || self.pointer_locked()
+            || matches!(self.pointer_look.status, CursorImageStatus::Hidden)
     }
 
     /// The shape shown, unless a client draws the pointer itself or it is hidden.
     pub fn cursor_shape(&self) -> Option<&'static str> {
-        if self.cursor_presence.away {
+        if self.pointer_look.presence.away {
             return None;
         }
-        let own = match &self.cursor_status {
+        let own = match &self.pointer_look.status {
             CursorImageStatus::Named(icon) => Some(*icon),
             _ => None,
         };
@@ -247,14 +268,14 @@ impl Uwc {
         scale: f64,
         pos: Point<f64, Logical>,
     ) -> Vec<UwcElement> {
-        if self.pointer_locked() || self.cursor_presence.away {
+        if self.pointer_locked() || self.pointer_look.presence.away {
             return vec![];
         }
         let pos: Point<f64, Physical> = (pos.x * scale, pos.y * scale).into();
         // uwc's own drags show what they do, whatever the window under the pointer wants.
         let status = match self.pick_cursor().or(self.drag_cursor()) {
             Some(icon) => CursorImageStatus::Named(icon),
-            None => self.cursor_status.clone(),
+            None => self.pointer_look.status.clone(),
         };
         match &status {
             CursorImageStatus::Hidden => vec![],
@@ -282,7 +303,7 @@ impl Uwc {
                     _ => CursorIcon::Default,
                 };
                 let ms = self.start_time.elapsed().as_millis() as u64;
-                let (img, animated) = self.cursor_theme.image(icon, scale, ms);
+                let (img, animated) = self.pointer_look.theme.image(icon, scale, ms);
                 if animated {
                     // Keep drawing frames while an animated cursor is showing.
                     self.animating = true;

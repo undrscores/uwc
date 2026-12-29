@@ -20,6 +20,15 @@ use smithay::{
 
 use crate::{render::UwcElement, state::Uwc};
 
+/// Drag-and-drop between clients.
+#[derive(Default)]
+pub struct Dnd {
+    /// What shows under the pointer.
+    pub icon: Option<DndIcon>,
+    /// Windows that go along (toplevel_drag.rs).
+    pub toplevels: crate::toplevel_drag::ToplevelDrags,
+}
+
 pub struct DndIcon {
     pub surface: WlSurface,
     /// Where the client puts it, from the pointer (it moves it with the offset of its commits).
@@ -31,9 +40,9 @@ pub struct DndIcon {
 impl ClientDndGrabHandler for Uwc {
     fn started(&mut self, source: Option<WlDataSource>, icon: Option<WlSurface>, _seat: Seat<Self>) {
         let touch = self.touch.held.is_some();
-        self.dnd_icon = icon.map(|surface| DndIcon { surface, offset: (0, 0).into(), touch });
+        self.dnd.icon = icon.map(|surface| DndIcon { surface, offset: (0, 0).into(), touch });
         // A drag-and-drop goes by what is under the pointer or finger, not by what was pressed.
-        self.press = None;
+        self.buttons.held = None;
         self.touch.held = None;
         if !touch {
             self.carry_started(source);
@@ -42,7 +51,7 @@ impl ClientDndGrabHandler for Uwc {
     }
 
     fn dropped(&mut self, _target: Option<WlSurface>, _validated: bool, _seat: Seat<Self>) {
-        self.dnd_icon = None;
+        self.dnd.icon = None;
         self.carry_ended();
         self.damage();
     }
@@ -53,7 +62,7 @@ impl ServerDndGrabHandler for Uwc {}
 impl Uwc {
     /// A commit of the icon may move it.
     pub fn dnd_icon_commit(&mut self, surface: &WlSurface) {
-        if let Some(icon) = self.dnd_icon.as_mut().filter(|i| i.surface == *surface) {
+        if let Some(icon) = self.dnd.icon.as_mut().filter(|i| i.surface == *surface) {
             let delta = with_states(surface, |s| {
                 s.cached_state.get::<SurfaceAttributes>().current().buffer_delta.take().unwrap_or_default()
             });
@@ -63,7 +72,7 @@ impl Uwc {
 
     /// The icon on monitor `m`, just under the pointer.
     pub fn dnd_icon_elements(&self, renderer: &mut GlesRenderer, m: usize, scale: f64) -> Vec<UwcElement> {
-        let Some(icon) = self.dnd_icon.as_ref().filter(|i| i.surface.alive()) else { return Vec::new() };
+        let Some(icon) = self.dnd.icon.as_ref().filter(|i| i.surface.alive()) else { return Vec::new() };
         let at = if icon.touch { self.touch.last } else { self.cursor };
         if self.mon_at(at) != m {
             return Vec::new();

@@ -13,6 +13,15 @@ use smithay::{
 
 use crate::{canvas::TAGCOUNT, state::Monitor, state::Uwc};
 
+/// Outputs that show nothing.
+#[derive(Default)]
+pub struct Away {
+    /// Monitors that went away, for their views when they come back.
+    gone: Vec<Monitor>,
+    /// Connected outputs that are turned off: not monitors, but heads a client can turn on again.
+    pub off: Vec<Output>,
+}
+
 /// The furthest a monitor may be placed from the origin.
 pub const FAR: i32 = 100_000;
 
@@ -192,9 +201,9 @@ impl Uwc {
             self.monitors[i].vrr_wanted = false;
             self.move_layers(&old, &output);
         } else {
-            let gone = self.gone_monitors.iter().position(|m| m.output.name() == name);
+            let gone = self.away.gone.iter().position(|m| m.output.name() == name);
             let mut m = match gone {
-                Some(i) => self.gone_monitors.swap_remove(i),
+                Some(i) => self.away.gone.swap_remove(i),
                 None => Monitor {
                     output: output.clone(),
                     size,
@@ -236,9 +245,9 @@ impl Uwc {
         self.close_layers(&gone.output);
         self.gamma_forget(name);
         self.output_power_forget(name);
-        self.gone_monitors.push(gone);
+        self.away.gone.push(gone);
         // A coasting pan or a drag may be about the monitor that went.
-        self.fling = None;
+        self.coast.fling = None;
         let shift = |m: &mut usize| {
             if *m == i {
                 *m = 0;
@@ -250,7 +259,7 @@ impl Uwc {
             shift(&mut c.pin_mon);
             shift(&mut c.fs_mon);
         }
-        for g in &mut self.ghosts {
+        for g in &mut self.ghosts.fading {
             shift(&mut g.pin_mon);
             shift(&mut g.fs_mon);
         }

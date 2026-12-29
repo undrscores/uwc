@@ -30,7 +30,7 @@ struct FromInput;
 
 impl XdgActivationHandler for Uwc {
     fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.activation_state
+        &mut self.globals.activation
     }
 
     fn token_created(&mut self, _: XdgActivationToken, data: XdgActivationTokenData) -> bool {

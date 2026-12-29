@@ -37,6 +37,8 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
 
 - One crate, small modules (see the layout in docs/HACKING.md). `Uwc` (state.rs) owns everything; protocol handlers, input and
   IPC are `impl Uwc` blocks in their own files.
+- State belongs to its subject, not to `Uwc` itself: a struct in the subject's module (`Uwc.drag`, `.x11`, `.kb`,
+  `.captures`...), with fields only that module uses private. A new field directly in `Uwc` is for what everything uses.
 - Canvas px are what clients are told and IPC reports (`Client.canvas`). Screen px = `Viewport::canvas_to_screen`.
   The seat's pointer location is in the space of what is under it (canvas px for canvas windows, screen px for
   pinned/fullscreen windows and layer surfaces); `Uwc.cursor` is screen px.

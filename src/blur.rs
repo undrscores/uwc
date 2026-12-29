@@ -57,6 +57,21 @@ use crate::{
     state::{Client, Uwc},
 };
 
+pub struct Blur {
+    /// Textures kept between frames.
+    pub cache: BlurCache,
+    /// ext-background-effect-v1: the surfaces that asked for blur behind them (background_effect.rs).
+    pub asked: HashMap<WlSurface, crate::background_effect::BgEffect>,
+    /// Texture keys beyond window ids (layer surfaces, ghosts).
+    pub next_key: u32,
+}
+
+impl Default for Blur {
+    fn default() -> Self {
+        Blur { cache: Default::default(), asked: Default::default(), next_key: 0x4000_0000 }
+    }
+}
+
 /// The most a blur reaches, in physical px; keeps the offscreen textures a sane size.
 const MAX_MARGIN: i32 = 256;
 /// The most a blur texture may cover (one side, physical px).
@@ -437,10 +452,10 @@ impl Uwc {
             .filter(|c| self.visible(c) && !c.fullscreen && self.deco_for(c).blur_radius > 0.0)
             .map(|c| c.id)
             .collect();
-        keys.extend(self.bg_effect.values().map(|b| b.key));
+        keys.extend(self.blur.asked.values().map(|b| b.key));
         keys.extend(self.layer_blur_keys());
         keys.extend(self.menu_blur_keys());
-        keys.extend(self.ghosts.iter().filter_map(|g| Some(g.blur.as_ref()?.key)));
+        keys.extend(self.ghosts.fading.iter().filter_map(|g| Some(g.blur.as_ref()?.key)));
         keys
     }
 
@@ -475,7 +490,7 @@ impl Uwc {
         let (key, rects) = self.bg_effect_of(surface)?;
         let rects = to_output(&rects, at, k).collect();
         let p = BlurParams::from_deco(o, radius * k, 0.0, alpha);
-        Some(BlurElement::of_region(&self.blur, s, key, rects, p).into())
+        Some(BlurElement::of_region(&self.blur.cache, s, key, rects, p).into())
     }
 
     /// Make every `BlurElement` in `scene` (front to back) show what is behind it. Placeholders are visited
@@ -494,7 +509,7 @@ impl Uwc {
         for i in (0..scene.len()).rev() {
             let (head, behind) = scene.split_at_mut(i + 1);
             let UwcElement::Blur(b) = &mut head[i] else { continue };
-            if let Err(e) = b.fill(r, &mut self.blur, &shaders, behind, scale, clear) {
+            if let Err(e) = b.fill(r, &mut self.blur.cache, &shaders, behind, scale, clear) {
                 tracing::debug!("blur for window {}: {e}", b.window);
             }
         }
