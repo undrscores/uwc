@@ -5,10 +5,13 @@ Build, test and where things live. The conventions every change follows are in [
 ## Build and run
 
 Needs a Rust toolchain (edition 2021) and the system libraries smithay links: `libwayland`, `libxkbcommon`,
-`libinput`, `libudev`, `libgbm`, `libseat`, `libegl`/`libgles`, `libdrm`. On Debian/Ubuntu:
-`apt install libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libinput-dev libudev-dev libgbm-dev libseat-dev libegl-dev libgles-dev libdrm-dev`.
+`libinput`, `libudev`, `libgbm`, `libseat`, `libegl`/`libgles`, `libdrm`.
 
 ```sh
+# Debian/Ubuntu
+apt install libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libinput-dev libudev-dev libgbm-dev \
+    libseat-dev libegl-dev libgles-dev libdrm-dev
+
 cargo build
 cargo run -- -s foot                 # nested (winit) when WAYLAND_DISPLAY/DISPLAY is set; -s runs a command once up
 cargo run -- --headless 1280x720     # no display, for tests
@@ -16,7 +19,8 @@ cargo run -- -t                      # validate the config and exit
 cargo test                           # unit tests + end-to-end tests against a headless uwc
 python3 tests/nested.py              # drawing and real pointer input, nested in Xvfb; what it needs is at its top
 python3 tests/real.py                # the same with real programs; one that is not installed is skipped
-make check-all                       # all of it, as CI does
+python3 tests/vm.py                  # a real session in a virtual machine (DRM, libinput, seatd); see its top
+make check-all                       # all of it; CI does this without vm.py
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
@@ -151,6 +155,7 @@ tests/headless/    end-to-end, a file per subject: spawn uwc --headless, connect
                    (server.rs is the uwc under test, client.rs the client, events.rs what the client hears)
 tests/nested.py    drawing and real pointer input: uwc nested in Xvfb, pixels read back
 tests/real.py      the same with real programs
+tests/vm.py        uwc as a real session in QEMU: monitors, input devices, virtual terminals, the video card
 examples/          test clients (paint, xpaint, capture) and scripts to start from
 shaders/ themes/   shaders and colours for users
 ```

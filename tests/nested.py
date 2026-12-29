@@ -847,6 +847,19 @@ def x11():
     cmd(f"close {X}")
     check("it closes", lambda: find("Renamed"), None)
 
+    # Xwayland falls over: its windows are gone, programs started after that work again.
+    spawn([XPAINT, "Z", "300", "200", "d03030", "0"], env=dict(wenv, DISPLAY=display))
+    win("Z")
+    servers = lambda: [int(p) for p in subprocess.run(["pgrep", "-P", str(uwc_proc.pid), "Xwayland"], text=True,
+                                                      capture_output=True).stdout.split()]
+    first = servers()
+    os.kill(first[0], signal.SIGKILL)
+    check("the windows of an X server that died are gone", lambda: find("Z"), None)
+    need("a new X server", lambda: servers() and servers() != first)
+    check("it has the same display", lambda: cmd("state")["x11_display"], display)
+    spawn([XPAINT, "V", "300", "200", "30d030"], env=dict(wenv, DISPLAY=display))
+    check("and X11 programs work again", lambda: find("V") is not None, True)
+
 
 def ime():
     """An input method's list of candidates is drawn over the windows, under the one that is typed into."""

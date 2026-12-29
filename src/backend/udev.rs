@@ -558,14 +558,15 @@ impl Uwc {
         tracing::warn!("primary GPU {} removed", gpu.path.display());
         self.loop_handle.remove(gpu.notifier);
         for out in gpu.outs {
-            self.display_handle.remove_global::<Uwc>(out.global);
+            self.retire_global(out.global);
         }
     }
 
     /// Make sure the output in use is still connected, else pick the first usable connected one.
     pub fn udev_scan_connectors(&mut self) {
-        // Check before taking: a failed match must not leave the backend taken.
-        if !matches!(self.backend, Backend::Udev(_)) {
+        // Check before taking: a failed match must not leave the backend taken. While another session has the screens
+        // nothing can be set up; `udev_resume` looks again.
+        if !matches!(&self.backend, Backend::Udev(u) if u.session.is_active()) {
             return;
         }
         let Backend::Udev(mut u) = std::mem::take(&mut self.backend) else { unreachable!() };
@@ -614,7 +615,7 @@ impl Uwc {
         });
         gpu.outs = kept;
         for out in dropped {
-            self.display_handle.remove_global::<Uwc>(out.global);
+            self.retire_global(out.global);
             drop(out.drm_output);
         }
         self.away.off = connected
@@ -663,7 +664,7 @@ impl Uwc {
                 Ok(o) => o,
                 Err(e) => {
                     tracing::warn!("output {name}: {e}");
-                    self.display_handle.remove_global::<Uwc>(global);
+                    self.retire_global(global);
                     continue;
                 }
             };
@@ -848,7 +849,13 @@ impl Uwc {
                 out.pending = false;
             }
         }
-        // Monitors may have been plugged in while we were away.
+        // The GPU may have come back while we were away, and could not be opened then.
+        let Some(u) = self.udev() else { return };
+        if let (None, Some(path)) = (&u.gpu, u.primary.dev_path()) {
+            let dev = u.primary.dev_id();
+            self.udev_device_added(dev, &path);
+        }
+        // Monitors may have been plugged in.
         self.udev_scan_connectors();
         self.damage();
     }

@@ -41,7 +41,7 @@ impl Uwc {
             let cfg = self.config.monitors.iter().find(|c| c.name == name).cloned();
             if cfg.as_ref().is_some_and(|c| c.off) {
                 if let Some(g) = o.global.take() {
-                    self.display_handle.remove_global::<Uwc>(g);
+                    self.retire_global(g);
                 }
                 self.away.off.push(o.output.clone());
                 self.remove_monitor(&name);

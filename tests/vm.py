@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""uwc as a real session, in a virtual machine: DRM, libinput, seatd, virtual terminals.
+
+The other tests run uwc nested or without a screen, so nothing in src/backend/udev.rs runs there. Here QEMU has a
+video card with two monitors, a keyboard and a mouse, and its Linux has the root file system of this machine, read-only
+(what it writes stays in its memory; it has no network). It is no NVIDIA or any other real card: the drawing is done
+in software, and there is no colour table, no variable refresh rate and no way to see the hardware cursor.
+
+    cargo build --examples --bins
+    python3 tests/vm.py                    # every section, two at a time
+    python3 tests/vm.py outputs            # only these
+    python3 tests/vm.py --keep DIR input   # keep the logs and pictures in DIR
+
+Needs: qemu-system-x86, busybox-static, seatd, kmod, zstd, python3-pil, and a kernel with its modules: the one of this
+machine, or one unpacked somewhere (`--kernel DIR`). In a container, for example:
+
+    apt-get download linux-image-6.8.0-100-generic linux-modules-6.8.0-100-generic
+    for f in linux-*.deb; do dpkg-deb -x $f vm-kernel; done
+    python3 tests/vm.py --kernel vm-kernel
+
+Faster with /dev/kvm; without it a section takes about a minute.
+"""
+import fcntl, glob, gzip, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SHARE = "/uwc-vm"   # in the machine: the directory it shares with vm.py
+LIMIT = 170         # seconds for a section
+MODULES = ["virtio_pci", "9pnet_virtio", "9p", "overlay", "virtio_input", "evdev", "uinput", "virtio_gpu"]
+INIT = f"""#!/bin/busybox sh
+/bin/busybox mkdir -p /sbin /usr/bin /usr/sbin; /bin/busybox --install -s
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+for m in $(cat /modules/order); do insmod /modules/$m; done
+mount -t 9p -o trans=virtio,version=9p2000.L,msize=512000,ro,cache=loose root /lower
+mount -t tmpfs tmpfs /upper; mkdir /upper/files /upper/work
+mount -t overlay -o lowerdir=/lower,upperdir=/upper/files,workdir=/upper/work overlay /root
+for d in proc sys dev; do mount --move /$d /root/$d; done
+mkdir -p /root/dev/shm /root/dev/pts /root{SHARE}
+mount -t tmpfs tmpfs /root/dev/shm; mount -t devpts devpts /root/dev/pts; mount -t tmpfs tmpfs /root/run
+mount -t 9p -o trans=virtio,version=9p2000.L,cache=none share /root{SHARE}
+exec switch_root /root /bin/sh {SHARE}/run.sh
+"""
+
+
+# ---- this machine: starting the other one, and doing what it asks ------------------------------------
+
+
+def cpio(files):
+    """An initramfs: `files` is [(path, mode, bytes)]."""
+    out = bytearray()
+    for i, (path, mode, data) in enumerate([*files, ("TRAILER!!!", 0, b"")]):
+        name = path.encode() + b"\0"
+        fields = [i + 1, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name), 0]
+        out += b"070701" + b"".join(b"%08X" % f for f in fields) + name
+        out += b"\0" * (-len(out) % 4) + data
+        out += b"\0" * (-len(out) % 4)
+    return bytes(out)
+
+
+def unpacked(module):
+    data = open(module, "rb").read()
+    if module.endswith(".gz"):
+        return gzip.decompress(data)
+    if module.endswith((".zst", ".xz")):
+        return subprocess.run(["zstd" if module.endswith(".zst") else "xz", "-dc"], input=data, stdout=subprocess.PIPE, check=True).stdout
+    return data
+
+
+def initramfs(root, version):
+    if not glob.glob(f"{root}/lib/modules/{version}/modules.dep*"):
+        subprocess.run(["depmod", "-b", root, version], check=True)
+    paths = []
+    for m in MODULES:
+        out = subprocess.run(["modprobe", "-d", root, "-S", version, "--show-depends", m], capture_output=True, text=True, check=True).stdout
+        paths += [l.split()[1] for l in out.splitlines() if l.startswith("insmod")]
+    paths = list(dict.fromkeys(paths))
+    names = [os.path.basename(p) for p in paths]
+    directory, program = 0o40755, 0o100755
+    files = [(d, directory, b"") for d in ["bin", "proc", "sys", "dev", "lower", "upper", "root", "modules"]]
+    files += [("bin/busybox", program, open(shutil.which("busybox"), "rb").read()), ("init", program, INIT.encode())]
+    files += [("modules/" + n, 0o100644, unpacked(p)) for n, p in zip(names, paths)]
+    files.append(("modules/order", 0o100644, " ".join(names).encode()))
+    return gzip.compress(cpio(files), 1)
+
+
+class Machine:
+    def __init__(self, share, kernel, initrd, section):
+        self.share = share
+        with open(share + "/run.sh", "w") as f:
+            f.write(f"""export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+exec > {SHARE}/out 2>&1
+for d in /usr/lib/systemd /lib/systemd /usr/sbin; do [ -x $d/systemd-udevd ] && $d/systemd-udevd --daemon 2> /dev/null && break; done
+udevadm trigger; udevadm settle
+cd {ROOT} && PYTHONDONTWRITEBYTECODE=1 {sys.executable} -u {ROOT}/tests/vm.py --inside {section}
+echo $? > {SHARE}/status; dmesg > {SHARE}/dmesg; sync
+echo o > /proc/sysrq-trigger; sleep 60
+""")
+        with open(share + "/initrd", "wb") as f:
+            f.write(initrd)
+        shared = lambda path, tag, more="": ["-virtfs", f"local,path={path},mount_tag={tag},security_model=none,multidevs=remap{more}"]
+        self.process = subprocess.Popen([
+            "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm", "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2",
+            "-m", "3G", "-nic", "none", "-display", "none", "-vga", "none", "-no-reboot",
+            "-kernel", kernel, "-initrd", share + "/initrd",
+            "-append", "console=ttyS0 quiet panic=-1 mitigations=off video=Virtual-2:800x600e",
+            *shared("/", "root", ",readonly=on"), *shared(share, "share"),
+            "-serial", f"file:{share}/console", "-qmp", f"unix:{share}/qmp,server=on,wait=off",
+            "-device", "virtio-gpu-pci,id=gpu,max_outputs=2,xres=1024,yres=768",
+            "-device", "virtio-keyboard-pci", "-device", "virtio-mouse-pci",
+        ], stderr=open(share + "/qemu", "w"))
+        self.qmp = None
+
+    def ask(self, command, arguments):
+        if self.qmp is None:
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(self.share + "/qmp")
+            self.qmp = s.makefile("rw")
+            self.qmp.readline()
+            self.ask("qmp_capabilities", {})
+        self.qmp.write(json.dumps({"execute": command, "arguments": arguments}) + "\n")
+        self.qmp.flush()
+        while not {"return", "error"} & (answer := json.loads(self.qmp.readline())).keys():
+            pass
+        return answer
+
+    def run(self):
+        """Until it is done: what it writes to `ask` goes to QEMU, and the answer to `answer`."""
+        end = time.monotonic() + LIMIT
+        while self.process.poll() is None and time.monotonic() < end:
+            try:
+                question = json.load(open(self.share + "/ask"))
+            except FileNotFoundError:
+                time.sleep(0.01)
+                continue
+            os.remove(self.share + "/ask")
+            if "filename" in question["arguments"]:
+                question["arguments"]["filename"] = self.share + "/" + question["arguments"]["filename"]
+            hand_over(self.share + "/answer", self.ask(**question))
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+
+
+def hand_over(path, what):
+    with open(path + ".new", "w") as f:
+        json.dump(what, f)
+    os.rename(path + ".new", path)
+
+
+def main(args):
+    kernel_root, keep, names = "/", None, []
+    while args:
+        a = args.pop(0)
+        if a == "--kernel":
+            kernel_root = os.path.abspath(args.pop(0))
+        elif a == "--keep":
+            keep = os.path.abspath(args.pop(0))
+        elif a in SECTIONS:
+            names.append(a)
+        else:
+            sys.exit(f"vm.py: no section `{a}`; there are: {' '.join(SECTIONS)}")
+    # The image is next to its modules on some systems (Arch), and in /boot with the version in its name on others.
+    images = {}
+    for modules in sorted(glob.glob(f"{kernel_root}/lib/modules/*/kernel")):
+        version = modules.split("/")[-2]
+        for image in [f"{kernel_root}/lib/modules/{version}/vmlinuz", f"{kernel_root}/boot/vmlinuz-{version}"]:
+            if os.access(image, os.R_OK):
+                images[version] = image
+    missing = [p for p in ["qemu-system-x86_64", "busybox", "seatd", "modprobe", "udevadm"] if not shutil.which(p)]
+    if missing or not images:
+        print("SKIP vm:", "no " + ", ".join(missing or ["kernel that can be read, with its modules (see --kernel)"]))
+        return
+    version, image = images.popitem()
+    initrd = initramfs(kernel_root, version)
+
+    def section(name):
+        t = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="uwc-vm-") as share:
+            Machine(share, image, initrd, name).run()
+            read = lambda f: open(f"{share}/{f}", errors="replace").read() if os.path.exists(f"{share}/{f}") else ""
+            good = read("status").strip() == "0"
+            text = read("out") or read("qemu") + read("console")[-3000:]
+            if not good:
+                text += f"FAIL {name}\n" + (read("uwc.log")[-3000:] if read("out") else "")
+            if keep:
+                shutil.copytree(share, f"{keep}/{name}", dirs_exist_ok=True, ignore=shutil.ignore_patterns("qmp", "initrd"))
+        print(f"== {name} ({time.monotonic() - t:.1f} s)\n{text}", end="", flush=True)
+        return good
+
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+        good = all(list(pool.map(section, names or SECTIONS)))
+    print("ALL OK" if good else "FAILED")
+    sys.exit(not good)
+
+
+# ---- in the machine --------------------------------------------------------------------------------------
+
+RUN = "/run/uwc"
+RED, GREEN = (255, 0, 0), (0, 255, 0)
+TWO = 'monitor "Virtual-1" { mode 1024 768 }\nmonitor "Virtual-2" { mode 800 600%s }\n'
+n = None   # nested.py: `check`, `need`, `cmd` and the like
+
+
+def outside(execute, **arguments):
+    """Ask QEMU for something."""
+    hand_over(SHARE + "/ask", {"command": execute, "arguments": arguments})
+    n.need("QEMU's answer", lambda: os.path.exists(SHARE + "/answer"))
+    answer = json.load(open(SHARE + "/answer"))
+    os.remove(SHARE + "/answer")
+    if "error" in answer:
+        sys.exit(f"FAIL {execute}: {answer}")
+
+
+def start(config):
+    """seatd, and uwc on it as a session of its own."""
+    os.makedirs(RUN, 0o700)
+    for k in ["WAYLAND_DISPLAY", "DISPLAY"]:
+        os.environ.pop(k, None)
+    n.SP = SHARE
+    n.wenv = dict(os.environ, XDG_RUNTIME_DIR=RUN, XDG_STATE_HOME=RUN, XDG_CACHE_HOME=RUN, LIBSEAT_BACKEND="seatd", RUST_LOG="info", NO_COLOR="1")
+    n.spawn(["seatd"])
+    n.need("seatd", lambda: os.path.exists("/run/seatd.sock"))
+    configure(config, reload=False)
+    log = open(SHARE + "/uwc.log", "w")
+    n.uwc_proc = n.spawn(["target/debug/uwc", "--backend", "udev", "-c", RUN + "/config.kdl"], stdout=log, stderr=log)
+    sock = n.need("uwc's socket", lambda: n.uwc_proc.poll() is not None or glob.glob(RUN + "/uwc-*.sock"))
+    if sock is True:
+        sys.exit("FAIL uwc did not start\n" + open(SHARE + "/uwc.log").read()[-3000:])
+    n.wenv["WAYLAND_DISPLAY"] = os.path.basename(sock[0])[len("uwc-"):-len(".sock")]
+    n.ipc = socket.socket(socket.AF_UNIX)
+    n.need("uwc to listen", lambda: n.ipc.connect_ex(sock[0]) == 0)
+    n.ipc_file = n.ipc.makefile()
+    n.check("the config is right", state()["config_error"], None)
+
+
+def configure(text, reload=True):
+    with open(RUN + "/config.kdl", "w") as f:
+        f.write(text + "options { open-ms 0; close-ms 0; move-ms 0; view-ms 0; warp-cursor false }\n")
+    if reload:
+        n.cmd("reload")
+
+
+def state():
+    return n.cmd("state")
+
+
+def monitors():
+    return {m["name"]: (m["width"], m["height"]) for m in state()["monitors"]}
+
+
+def cursor():
+    c = state()["cursor"]
+    return c["x"], c["y"]
+
+
+def shown(head, colour):
+    """What monitor `head` gets: its mode, and whether it shows this colour."""
+    from PIL import Image
+    outside("screendump", filename=f"head{head}.ppm", device="gpu", head=head)
+    with Image.open(f"{SHARE}/head{head}.ppm") as im:
+        small = im.resize((im.width // 8, im.height // 8), Image.NEAREST)
+        return im.size, small.tobytes().count(bytes(colour)) > 50
+
+
+def draws(what, head, colour=RED, size=None):
+    size = size or [(1024, 768), (800, 600)][head]
+    n.check(what, lambda: shown(head, colour), (size, True))
+
+
+def paint(title, colour="ff0000"):
+    n.spawn([n.PAINT, title, "300", "200", colour])
+    return n.win(title)["id"]
+
+
+def plug(number, on):
+    """The cable of Virtual-1 or -2."""
+    with open(f"/sys/class/drm/card0-Virtual-{number}/status", "w") as f:
+        f.write("on" if on else "off")
+    with open("/sys/class/drm/card0/uevent", "w") as f:   # what the kernel says when it sees that itself
+        f.write("change 00000000-0000-0000-0000-000000000001 HOTPLUG=1\n")
+
+
+def terminal(number):
+    subprocess.run(["busybox", "chvt", str(number)], check=True)
+
+
+def in_front():
+    return open("/sys/class/tty/tty0/active").read().strip()
+
+
+def mouse(x, y):
+    outside("input-send-event", events=[{"type": "rel", "data": {"axis": a, "value": v}} for a, v in [("x", x), ("y", y)]])
+
+
+def keys(*names):
+    for down, order in [(True, names), (False, names[::-1])]:
+        for k in order:
+            outside("input-send-event", events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": k}}}])
+
+
+class Device:
+    """An input device of our own (uinput). `axes`: {code: (min, max, resolution)}, `lights` and `switches`: codes."""
+    SYN, KEY, ABS, SW, LED = 0, 1, 3, 5, 0x11
+
+    def __init__(self, name, keys=(), axes={}, lights=(), switches=(), props=(), ids=(3, 0x1234, 1)):
+        ioctl = lambda nr, size=4, way=1: way << 30 | size << 16 | ord("U") << 8 | nr
+        self.fd = os.open("/dev/uinput", os.O_RDWR | os.O_NONBLOCK)
+        for kind, codes, nr in [(self.KEY, keys, 101), (self.ABS, axes, 103), (self.LED, lights, 105), (self.SW, switches, 109)]:
+            if codes:
+                fcntl.ioctl(self.fd, ioctl(100), kind)
+            for c in codes:
+                fcntl.ioctl(self.fd, ioctl(nr), c)
+        for p in props:
+            fcntl.ioctl(self.fd, ioctl(110), p)
+        for code, (low, high, resolution) in axes.items():
+            fcntl.ioctl(self.fd, ioctl(4, 28), struct.pack("H2x6i", code, 0, low, high, 0, 0, resolution))
+        fcntl.ioctl(self.fd, ioctl(3, 92), struct.pack("4H80sI", *ids, 1, name.encode(), 0))
+        fcntl.ioctl(self.fd, ioctl(1, 0, 0))
+        n.need(name, lambda: name in [i["name"] for i in n.cmd("inputs")["inputs"]])
+
+    def send(self, *events):
+        for kind, code, value in [*events, (self.SYN, 0, 0)]:
+            os.write(self.fd, struct.pack("llHHi", 0, 0, kind, code, value))
+        time.sleep(0.012)   # how often such a device has news
+
+    def tap(self, *codes):
+        for down in [1, 0]:
+            for c in codes[::1 if down else -1]:
+                self.send((self.KEY, c, down))
+
+    def light(self, code):
+        """What uwc last told the light, if anything."""
+        last = None
+        while True:
+            try:
+                _, _, kind, c, value = struct.unpack("llHHi", os.read(self.fd, 24))
+            except BlockingIOError:
+                return last
+            if (kind, c) == (self.LED, code):
+                last = value
+
+    def close(self):
+        os.close(self.fd)
+
+
+BTN_LEFT, BTN_TOUCH, BTN_STYLUS, BTN_PEN = 0x110, 0x14A, 0x14B, 0x140
+FINGERS = {1: 0x145, 2: 0x14D, 3: 0x14E, 4: 0x14F}
+SLOT, MT_MAJOR, MT_MINOR, MT_X, MT_Y, TRACK, MT_PRESSURE = 0x2F, 0x30, 0x31, 0x35, 0x36, 0x39, 0x3A
+
+
+class Trackpad(Device):
+    """What Linux makes of an Apple Magic Trackpad 2, with its sizes and resolution."""
+    WIDE, HIGH = (-3678, 3934, 47), (-2478, 2587, 44)
+
+    def __init__(self):
+        axes = {0: self.WIDE, 1: self.HIGH, 0x18: (0, 253, 0), SLOT: (0, 15, 0), TRACK: (0, 65535, 0), MT_X: self.WIDE,
+                MT_Y: self.HIGH, MT_MAJOR: (0, 1020, 0), MT_MINOR: (0, 1020, 0), MT_PRESSURE: (0, 253, 0)}
+        super().__init__("Apple Inc. Magic Trackpad", [BTN_LEFT, BTN_TOUCH, *FINGERS.values()], axes, props=[0, 2], ids=(3, 0x05AC, 0x0265))
+        self.track = 0
+
+    def fingers(self, *paths, steps=20):
+        """Put fingers down, move each along its path ((x, y), (x, y)), in mm from the middle, and lift them."""
+        unit = lambda mm, r: int((r[0] + r[1]) / 2 + mm * r[2])
+        tool = FINGERS[len(paths)]
+        for s in range(steps + 1):
+            events = []
+            for i, ((x0, y0), (x1, y1)) in enumerate(paths):
+                x, y = unit(x0 + (x1 - x0) * s / steps, self.WIDE), unit(y0 + (y1 - y0) * s / steps, self.HIGH)
+                events.append((self.ABS, SLOT, i))
+                if s == 0:
+                    self.track += 1
+                    events.append((self.ABS, TRACK, self.track))
+                events += [(self.ABS, c, v) for c, v in [(MT_X, x), (MT_Y, y), (MT_MAJOR, 400), (MT_MINOR, 360), (MT_PRESSURE, 60)]]
+                if i == 0:
+                    events += [(self.ABS, 0, x), (self.ABS, 1, y), (self.ABS, 0x18, 60)]
+            if s == 0:
+                events += [(self.KEY, BTN_TOUCH, 1), (self.KEY, tool, 1)]
+            self.send(*events)
+        lifted = [e for i in range(len(paths)) for e in [(self.ABS, SLOT, i), (self.ABS, TRACK, -1)]]
+        self.send(*lifted, (self.KEY, BTN_TOUCH, 0), (self.KEY, tool, 0), (self.ABS, 0x18, 0))
+
+
+# ---- the sections ------------------------------------------------------------------------------------------
+
+
+def outputs():
+    """Two monitors: plugged in and out, modes, scale, turned, off, blank, captures."""
+    start(TWO % "")
+    both = {"Virtual-1": (1024, 768), "Virtual-2": (800, 600)}
+    n.check("two monitors with the modes of the config", monitors, both)
+    A = paint("A")
+    draws("a window is on the first", 0)
+    draws("and on the second", 1)
+    plug(2, False)
+    n.check("the second is unplugged", monitors, {"Virtual-1": (1024, 768)})
+    plug(2, True)
+    n.check("and plugged in", monitors, both)
+    draws("it shows the window again", 1)
+    plug(1, False); plug(2, False)
+    n.check("no monitor at all", monitors, {})
+    plug(1, True); plug(2, True)
+    n.check("both are back", monitors, both)
+    draws("and drawn", 0)
+    # A monitor that comes and goes at once: Xwayland asks for one that is gone already.
+    for on in [False, True] * 4:
+        plug(2, on)
+    n.check("still two", monitors, both)
+
+    n.cmd("dpms off Virtual-2")
+    n.check("one is blank", lambda: open("/sys/class/drm/card0-Virtual-2/dpms").read().strip(), "Off")
+    n.cmd("dpms on Virtual-2")
+    draws("and wakes up", 1)
+    n.cmd("mode Virtual-1 800 600")
+    draws("another mode", 0, size=(800, 600))
+    n.cmd("mode Virtual-1 1024 768"); n.cmd("scale Virtual-1 2"); n.cmd("home")
+    n.check("a scale of 2", lambda: monitors()["Virtual-1"], (512, 384))
+    draws("is drawn", 0)
+    n.check("a mode it does not have", "error" in n.cmd("mode Virtual-1 1234 567"))
+    configure(TWO % '; transform "90"')
+    n.check("one is turned", lambda: monitors()["Virtual-2"], (600, 800))
+    draws("its picture is not", 1)
+    configure(TWO % "; off")
+    n.check("one is off in the config", lambda: list(monitors()), ["Virtual-1"])
+    configure(TWO % "")
+    n.check("and on", monitors, both)
+    n.cmd(f"fullscreen {A}")
+    draws("a fullscreen window", 0)
+    for what in ["--output", "--ext-output"]:
+        r = subprocess.run([n.CAPTURE, what, f"{SHARE}/capture{what}.ppm"], env=n.wenv, capture_output=True, text=True, timeout=30)
+        # (Of the output it hears of first, which can be either.)
+        n.check(f"capture {what}", r.returncode == 0 and r.stdout.strip() in ["1024x768", "800x600"])
+
+
+def terminals():
+    """Going to another virtual terminal and back, and stopping."""
+    start(TWO % "")
+    paint("A")
+    draws("a window", 0)
+    keys("ctrl", "alt", "f3")
+    n.check("Ctrl+Alt+F3 goes to another terminal", in_front, "tty3")
+    paint("B", "00ff00")
+    terminal(1)
+    draws("a window opened meanwhile is there on coming back", 0, GREEN)
+    at = cursor()
+    mouse(30, 10)
+    n.check("the mouse works", lambda: cursor() != at)
+    terminal(3)
+    n.need("the other terminal", lambda: in_front() == "tty3")
+    plug(2, False)
+    n.settle()
+    terminal(1)
+    n.check("a monitor unplugged meanwhile", lambda: list(monitors()), ["Virtual-1"])
+    terminal(3)
+    n.need("the other terminal", lambda: in_front() == "tty3")
+    plug(2, True)
+    n.settle()
+    terminal(1)
+    n.check("a monitor plugged in meanwhile", lambda: list(monitors()), ["Virtual-1", "Virtual-2"])
+    draws("it shows the window", 1)
+
+    def ticks():
+        return sum(map(int, open(f"/proc/{n.uwc_proc.pid}/stat").read().rsplit(")", 1)[1].split()[11:13]))
+
+    def idle():
+        before = ticks()
+        time.sleep(2)
+        return ticks() - before <= 4
+    n.check("it does nothing when nothing happens", idle)
+    n.uwc_proc.terminate()
+    n.check("it stops when told to", n.uwc_proc.poll, 0)
+    n.check("and takes its socket away", glob.glob(RUN + "/uwc-*.sock"), [])
+
+
+def card():
+    """The video card goes away and comes back."""
+    start(TWO % "")
+    paint("A")
+    draws("a window", 0)
+
+    def event(action):
+        subprocess.run(["udevadm", "trigger", "--action=" + action, "/sys/class/drm/card0"], check=True)
+        subprocess.run(["udevadm", "settle"], check=True)
+    log = lambda text: open(SHARE + "/uwc.log").read().count(text)
+    event("remove")
+    n.check("the card is gone", lambda: log("GPU /dev/dri/card0 removed"), 1)
+    paint("B", "00ff00")
+    event("add")
+    draws("it is back, with a window opened meanwhile", 0, GREEN)
+    draws("on both monitors", 1, GREEN)
+    terminal(3)
+    n.need("the other terminal", lambda: in_front() == "tty3")
+    event("remove")
+    n.check("gone while uwc is not in front", lambda: log("GPU /dev/dri/card0 removed"), 2)
+    event("add")
+    n.settle()
+    terminal(1)
+    draws("and back when it is", 0)
+    files = lambda: len(os.listdir(f"/proc/{n.uwc_proc.pid}/fd"))
+    before = files()
+    for _ in range(5):
+        plug(2, False)
+        n.need("one monitor", lambda: len(monitors()) == 1)
+        plug(2, True)
+        n.need("two monitors", lambda: len(monitors()) == 2)
+    n.check("plugging leaves no files open", files() <= before + 3)
+
+
+def input():
+    """Mouse, keyboard, trackpad, touchscreen, pen, lights and the lid, through libinput."""
+    start('monitor "Virtual-1" { mode 1024 768 }\nmonitor "Virtual-2" { off }\n'
+          'input { touchpad { tap; natural-scroll }; device "*Magic Trackpad*" { accel-speed 0.5 } }\n'
+          f'hooks {{ lid-close "echo closed > {RUN}/lid"; lid-open "echo open > {RUN}/lid" }}\n')
+    view = lambda: state()["monitors"][0]["viewport"]
+    tag = lambda: [t["active"] for t in state()["monitors"][0]["tags"]].index(True) + 1
+    paint("A")
+    at = cursor()
+    mouse(50, 30)
+    n.check("the mouse moves the pointer", lambda: cursor()[0] > at[0] and cursor()[1] > at[1])
+    keys("meta_l", "2")
+    n.check("a key bind", tag, 2)
+    keys("meta_l", "1")
+    n.check("and back", tag, 1)
+
+    pad = Trackpad()
+    at = cursor()
+    pad.fingers(((0, 0), (-20, -10)))
+    n.check("one finger moves the pointer", lambda: cursor()[0] < at[0] and cursor()[1] < at[1])
+    before = view()
+    pad.fingers(*[((x, 0), (x + 30, 0)) for x in [-40, -20, 0]])
+    n.check("three fingers move the view", lambda: view()["x"] < before["x"])
+    n.cmd("home")
+    pad.fingers(((-5, 0), (-30, 0)), ((5, 0), (30, 0)))
+    n.check("a pinch zooms", lambda: view()["zoom"] != 1)
+    n.cmd("home"); n.cmd("zoom 1")
+    pad.close()
+    n.check("it is unplugged", lambda: "Trackpad" in json.dumps(n.cmd("inputs")), False)
+
+    # 100 units a mm, 16:12 like the monitor: its middle is the middle of the screen.
+    pen = Device("Test Pen", [BTN_PEN, BTN_TOUCH, BTN_STYLUS], {0: (0, 16000, 100), 1: (0, 12000, 100), 0x18: (0, 2047, 0)}, props=[0], ids=(3, 0x056A, 0x9999))
+    pen.send((pen.KEY, BTN_PEN, 1), (pen.ABS, 0, 4000), (pen.ABS, 1, 4000))
+    for i in range(-8, 1):   # libinput smooths it out over a few
+        pen.send((pen.ABS, 0, 8000 + i), (pen.ABS, 1, 6000 + i))
+    n.check("a pen points", lambda: [round(v / 8) for v in cursor()], [64, 48])
+    pen.send((pen.KEY, BTN_PEN, 0))
+
+    screen = Device("Test Touchscreen", [BTN_TOUCH], {0: (0, 4095, 13), 1: (0, 4095, 17), SLOT: (0, 9, 0), TRACK: (0, 65535, 0), MT_X: (0, 4095, 13), MT_Y: (0, 4095, 17)}, props=[1])
+    before = view()
+    screen.send((pen.ABS, SLOT, 0), (pen.ABS, TRACK, 1), (pen.ABS, MT_X, 300), (pen.ABS, MT_Y, 300), (pen.KEY, BTN_TOUCH, 1))
+    for i in range(10):
+        screen.send((pen.ABS, MT_X, 400 + 100 * i), (pen.ABS, MT_Y, 300 + 50 * i))
+    screen.send((pen.ABS, TRACK, -1), (pen.KEY, BTN_TOUCH, 0))
+    n.check("a finger drags the canvas", lambda: view()["x"] < before["x"] - 100 and view()["y"] < before["y"] - 20)
+
+    CAPS, META, THREE, CAPS_LIGHT, LID = 58, 125, 4, 1, 0
+    board = Device("Second Keyboard", [CAPS, META, THREE, 30], lights=[0, CAPS_LIGHT])
+    board.tap(CAPS)
+    n.check("Caps Lock on a second keyboard", lambda: state()["keyboard_layout"]["caps_lock"])
+    n.check("and its light", lambda: board.light(CAPS_LIGHT), 1)
+    board.tap(CAPS)
+    board.tap(META, THREE)
+    n.check("a key bind on it", tag, 3)
+    lid = Device("Lid Switch", switches=[LID])
+    said = lambda: open(RUN + "/lid").read().strip() if os.path.exists(RUN + "/lid") else None
+    lid.send((lid.SW, LID, 1))
+    n.check("the lid closes", said, "closed")
+    lid.send((lid.SW, LID, 0))
+    n.check("and opens", said, "open")
+
+
+SECTIONS = {f.__name__: f for f in [outputs, terminals, card, input]}
+
+
+def inside(section):
+    global n
+    sys.path.insert(0, ROOT + "/tests")
+    import nested
+    n = nested
+    n.TIMEOUT = 30
+    SECTIONS[section]()
+    n.check("uwc runs, or was told to stop", n.uwc_proc.poll() in [None, 0])
+    bad = [l.strip() for l in open(SHARE + "/uwc.log") if re.search("panicked|Xwayland (disconnected|terminated)", l)]
+    n.check("nothing bad in its log", bad[:3], [])
+    sys.exit(1 if n.failed else 0)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    if sys.argv[1:2] == ["--inside"]:
+        inside(sys.argv[2])
+    else:
+        main(sys.argv[1:])

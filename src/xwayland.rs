@@ -15,7 +15,7 @@ use smithay::{
     reexports::{
         calloop::{
             timer::{TimeoutAction, Timer},
-            LoopHandle,
+            LoopHandle, RegistrationToken,
         },
         wayland_server::protocol::wl_surface::WlSurface,
         x11rb::properties::{WmSizeHints, WmSizeHintsSpecification},
@@ -30,7 +30,10 @@ use smithay::{
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
     },
 };
-use std::{os::unix::io::OwnedFd, time::Duration};
+use std::{
+    os::unix::io::OwnedFd,
+    time::{Duration, Instant},
+};
 
 use crate::{
     client::{Client, Fx, Shell},
@@ -42,6 +45,10 @@ use crate::{
 pub struct X11 {
     /// The X11 window manager, once Xwayland is up.
     pub wm: Option<X11Wm>,
+    /// The server: its process, sockets and display number.
+    server: Option<RegistrationToken>,
+    /// When it stopped lately.
+    stops: Vec<Instant>,
     /// `DISPLAY` for the programs uwc starts, once it has an X server.
     pub display: Option<String>,
     /// Override-redirect windows (menus, tooltips): drawn on top, not managed.
@@ -249,19 +256,21 @@ impl Uwc {
             .iter()
             .filter_map(|k| std::env::var(k).ok().map(|v| ((*k).to_string(), v)))
             .collect();
-        let (xwayland, client) = XWayland::spawn(
-            &self.display_handle,
-            None,
-            envs,
-            true,
-            std::process::Stdio::null(),
-            std::process::Stdio::null(),
-            |_| (),
-        )?;
+        let null = std::process::Stdio::null;
+        let spawn = |display: Option<u32>| {
+            XWayland::spawn(&self.display_handle, display, envs.clone(), true, null(), null(), |_| ())
+        };
+        // One that takes the place of another has its number, if it can: programs were told that one.
+        let before = self.x11.display.as_ref().and_then(|d| d.strip_prefix(':')?.parse().ok());
+        let (xwayland, client) = match before {
+            Some(n) => spawn(Some(n)).or_else(|_| spawn(None))?,
+            None => spawn(None)?,
+        };
         // Its sockets are open already: a program that connects before the server is up waits for it.
         self.x11.display = Some(format!(":{}", xwayland.display_number()));
         let handle: LoopHandle<'static, Uwc> = self.loop_handle.clone();
-        self.loop_handle
+        let token = self
+            .loop_handle
             .insert_source(xwayland, move |event, _, state| match event {
                 XWaylandEvent::Ready { x11_socket, display_number } => {
                     match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
@@ -275,7 +284,50 @@ impl Uwc {
                 XWaylandEvent::Error => tracing::error!("xwayland: failed to start"),
             })
             .map_err(|e| std::io::Error::other(e.to_string()))?;
+        self.x11.server = Some(token);
         Ok(())
+    }
+
+    /// Xwayland is gone, and its programs with it. The ones to come get a new one, unless it keeps stopping.
+    fn x11_lost(&mut self) {
+        self.x11.wm = None;
+        self.x11.menus.clear();
+        for ty in [SelectionTarget::Clipboard, SelectionTarget::Primary] {
+            self.x11_selection_gone(ty);
+        }
+        while let Some(i) = self.clients.iter().position(|c| c.x11().is_some()) {
+            self.remove_client(i);
+        }
+        let Some(token) = self.x11.server.take() else { return };
+        self.loop_handle.remove(token);
+        self.x11.stops.retain(|t| t.elapsed() < Duration::from_secs(60));
+        self.x11.stops.push(Instant::now());
+        if self.x11.stops.len() > 3 {
+            tracing::error!("xwayland: keeps stopping; no X11 programs until uwc starts again");
+            return;
+        }
+        tracing::warn!("xwayland: stopped; starting it again");
+        let before = self.x11.display.clone();
+        if let Err(e) = self.start_xwayland() {
+            tracing::error!("xwayland: {e}");
+        }
+        if let Some(d) = self.x11.display.as_ref().filter(|d| Some(*d) != before.as_ref()) {
+            std::env::set_var("DISPLAY", d);
+        }
+    }
+
+    /// Nobody in X owns this selection any more: clear the wayland side, but only if it was X-backed.
+    fn x11_selection_gone(&mut self, selection: SelectionTarget) {
+        if self.x11.selection_owner[sel_idx(selection)] != SelectionOwner::X11 {
+            return;
+        }
+        self.x11.selection_owner[sel_idx(selection)] = SelectionOwner::None;
+        let dh = self.display_handle.clone();
+        let seat = self.seat.clone();
+        match selection {
+            SelectionTarget::Clipboard => data_device::clear_data_device_selection::<Uwc>(&dh, &seat),
+            SelectionTarget::Primary => primary_selection::clear_primary_selection::<Uwc>(&dh, &seat),
+        }
     }
 }
 
@@ -318,18 +370,12 @@ impl XwmHandler for Uwc {
         }
     }
 
-    // The X selection owner is gone: clear the wayland side, but only if it was X-backed.
     fn cleared_selection(&mut self, _: XwmId, selection: SelectionTarget) {
-        if self.x11.selection_owner[sel_idx(selection)] != SelectionOwner::X11 {
-            return;
-        }
-        self.x11.selection_owner[sel_idx(selection)] = SelectionOwner::None;
-        let dh = self.display_handle.clone();
-        let seat = self.seat.clone();
-        match selection {
-            SelectionTarget::Clipboard => data_device::clear_data_device_selection::<Uwc>(&dh, &seat),
-            SelectionTarget::Primary => primary_selection::clear_primary_selection::<Uwc>(&dh, &seat),
-        }
+        self.x11_selection_gone(selection);
+    }
+
+    fn disconnected(&mut self, _: XwmId) {
+        self.x11_lost();
     }
 
     // An X client wants to read the selection: only when a wayland client owns it.
