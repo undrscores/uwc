@@ -122,7 +122,12 @@ options {
     zoom-settle-ms 200
     zoom-render-scale-min 1
     zoom-render-scale-max 3
-    new-window-offset 32        // each new window on a tag is offset by this much from the last
+    // Where a window opens (unless a rule, a dialog's parent, the last session or a tiling layout says): "free" is the
+    // free spot nearest to the middle of the view, on the screen if there is one that is big enough, else right outside
+    // it and the view goes there; "center" is the middle of the view, on top of what is there. Not uwm's option.
+    new-window-placement "free"
+    new-window-gap 16           // canvas px between a new window and the others ("free")
+    new-window-offset 32        // each new window on a tag is offset by this much from the last ("center")
     // Remember the canvas across restarts: each tag's view and bookmarks, and where every window was
     // (by app-id and title; it goes back there when its app opens again, over rules' open { }).
     // Saved in ~/.local/state/uwc/session.json on quit and every few seconds. IPC: session save|forget.

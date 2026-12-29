@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use crate::{
     config::{parse_color, range, Color, Config, Gradient, ModKey},
     kdl::{Node, Val},
+    placement::Placement,
     rules::{parse_gradient, Deco},
 };
 
@@ -123,6 +124,27 @@ impl OptValue for String {
     }
 }
 
+/// An option that is one of a few words.
+macro_rules! words {
+    ($type:ty: $($word:literal => $value:path),+) => {
+        impl OptValue for $type {
+            fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
+                match first(n)?.as_str() {
+                    $(Some($word) => Ok($value),)+
+                    _ => bail!("expected one of {}", [$(concat!("\"", $word, "\"")),+].join(", ")),
+                }
+            }
+            fn json(&self) -> Value {
+                match self {
+                    $($value => json!($word),)+
+                }
+            }
+        }
+    };
+}
+
+words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
+
 impl OptValue for ModKey {
     fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         Ok(match first(n)?.as_str().unwrap_or("") {
@@ -230,6 +252,8 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "zoom-settle-ms" => zoom_settle_ms (0, 10000),
     "zoom-render-scale-min" => zoom_render_scale_min (0.1, 1),
     "zoom-render-scale-max" => zoom_render_scale_max (1, 8),
+    "new-window-placement" => new_window_placement,
+    "new-window-gap" => new_window_gap (0, 500),
     "new-window-offset" => new_window_offset (0, 500),
     "cursor-theme" => cursor_theme,
     "cursor-size" => cursor_size (8, 256),

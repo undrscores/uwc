@@ -139,7 +139,6 @@ impl CompositorHandler for Uwc {
 }
 
 impl Uwc {
-    /// The first buffer arrived: place the window and focus it.
     /// Before the first configure: decide what the rules' `open { }` blocks say (app-id and title are
     /// set by then), and put the size and fullscreen state into that configure so the window never
     /// shows at the wrong size.
@@ -191,11 +190,12 @@ impl Uwc {
         c.open = open;
     }
 
-    /// The first buffer arrived: place the window as its rules say (else centred in the work area,
-    /// cascading), and focus it. A window that comes back after hiding itself maps where it was.
+    /// The first buffer arrived: place the window as its rules say (else where `new-window-placement` puts it),
+    /// and focus it. A window that comes back after hiding itself maps where it was.
     fn map_client(&mut self, i: usize) {
-        let n = self.clients.iter().filter(|c| c.mapped).count() as i32;
         self.clients[i].mapped = true;
+        // It opened somewhere the screen does not show.
+        let mut out_of_view = false;
         let first_map = !self.clients[i].ever_mapped;
         if !self.clients[i].ever_mapped {
             self.clients[i].ever_mapped = true;
@@ -203,10 +203,6 @@ impl Uwc {
             self.clients[i].floating = open.float;
             let size = self.clients[i].size();
             let vp = self.viewport();
-            let (ax, ay, aw, ah) = self.work_area();
-            let off = (n % 8) * self.config.new_window_offset;
-            let (mx, my) = vp.screen_to_canvas((ax + aw / 2.0, ay + ah / 2.0));
-            let mut centred = (mx - size.w as f64 / 2.0 + off as f64, my - size.h as f64 / 2.0 + off as f64);
             // A dialog (xdg parent, X11 transient-for) opens over its parent, on its tags, pinned
             // if it is: on an infinite canvas "somewhere in the middle" is nowhere near the window
             // it belongs to.
@@ -218,10 +214,13 @@ impl Uwc {
             let c = &mut self.clients[i];
             c.scale = open.scale.unwrap_or(1.0);
             c.tags = open.tags.unwrap_or(self.tagset);
+            let (spot, in_view) = self.new_window_spot(i);
+            let mut spot = (spot.x, spot.y);
+            let c = &mut self.clients[i];
             if let Some((pr, ptags, ppin, pmon, pscale)) = parent {
                 c.scale = open.scale.unwrap_or(pscale);
                 let (w, h) = (size.w as f64 * c.scale, size.h as f64 * c.scale);
-                centred = (pr.loc.x + (pr.size.w - w) / 2.0, pr.loc.y + (pr.size.h - h) / 2.0);
+                spot = (pr.loc.x + (pr.size.w - w) / 2.0, pr.loc.y + (pr.size.h - h) / 2.0);
                 c.tags = open.tags.unwrap_or(ptags);
                 if let Some(pp) = ppin {
                     open.pinned = true;
@@ -233,13 +232,14 @@ impl Uwc {
             }
             if open.pinned && !c.fullscreen {
                 // A pinned window's position is a screen position, on the monitor it opens on.
-                let at = open.position.unwrap_or(vp.canvas_to_screen(centred));
+                let at = open.position.unwrap_or(vp.canvas_to_screen(spot));
                 c.pin_mon = open.pin_mon.min(self.monitors.len().saturating_sub(1));
                 c.pin = Some(at.into());
                 c.canvas = vp.screen_to_canvas(at).into();
                 c.tags = ALLTAGS;
             } else {
-                let (x, y) = open.position.unwrap_or(centred);
+                let (x, y) = open.position.unwrap_or(spot);
+                out_of_view = !in_view && open.position.is_none() && parent.is_none();
                 c.canvas = (x.round(), y.round()).into();
             }
             match open.before {
@@ -277,6 +277,13 @@ impl Uwc {
         }
         if first_map {
             self.run_hook(crate::hooks::Hook::WindowOpen, self.client_index(id));
+        }
+        // You opened it, so you get to see it; one that did not take the keyboard is left where it is.
+        if out_of_view && self.focus == Some(id) && self.hints.is_none() {
+            let tiled = self.client_index(id).is_some_and(|i| self.tile_region(i).is_some());
+            if !tiled {
+                self.reveal(id);
+            }
         }
         // A new window goes straight to its slot; the others glide to theirs.
         self.retile_all_with(if first_map { crate::tiling::Glide::InstantFor(id) } else { crate::tiling::Glide::Ease });

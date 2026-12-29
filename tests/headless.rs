@@ -4252,6 +4252,8 @@ fn tiles_and_floats_come_back_in_place_whatever_order_the_apps_start_in() {
         let d = win(&uwc.state(), "D")["id"].as_u64().unwrap();
         uwc.ok(&format!("float {d}"));
         uwc.ok(&format!("move {d} 1200 50"));
+        // The last ones did not fit on the screen any more, so the view went after them.
+        uwc.ok("home");
         uwc.ok("tile master-stack");
         apps.wait_rect(&mut uwc, "C", (505, 305, 485, 285));
         settle(&mut uwc);
@@ -5497,4 +5499,42 @@ fn a_config_that_is_not_kdl_gives_the_defaults_and_is_still_watched() {
     std::fs::write(uwc.dir.join("config.kdl"), "options { border-width 7 }").unwrap();
     uwc.wait("the fixed config", |s| s["config_error"].is_null());
     assert_eq!(uwc.cmd("get border-width")["value"], 7);
+}
+
+// ---- where new windows open ----------------------------------------------------------------
+
+#[test]
+fn new_windows_open_in_a_free_spot() {
+    let mut uwc =
+        Uwc::start("free-spot", Some(&format!("{STILL}rule {{ match title=\"quiet\"; open {{ focus false }} }}")));
+    let mut c = uwc.connect();
+    let view = |uwc: &mut Uwc| num(&uwc.state()["monitors"][0]["viewport"]["x"]);
+    let _a = c.window("A", 300, 200);
+    assert_eq!(rect4(&uwc.state(), "A"), (350, 200, 300, 200), "the first one in the middle");
+    let _b = c.window("B", 300, 200);
+    // Beside it, 16 px and both borders (2 px) away.
+    assert_eq!(rect4(&uwc.state(), "B"), (30, 200, 300, 200));
+    let _c = c.window("C", 300, 200);
+    assert_eq!(rect4(&uwc.state(), "C"), (670, 200, 300, 200));
+    assert_eq!(view(&mut uwc), 0.0, "all on the screen");
+    // No room on the screen for this one. It does not take the keyboard, so the view stays.
+    let _q = c.window("quiet", 400, 250);
+    let (x, y, ..) = rect4(&uwc.state(), "quiet");
+    assert!((x, y) == (300, -70) || (x, y) == (300, 420), "right above or below A: {x},{y}");
+    assert_eq!(uwc.state()["monitors"][0]["viewport"]["y"], 0.0);
+    // This one does: the view goes there.
+    let _big = c.window("big", 900, 500);
+    let s = uwc.state();
+    let (x, y, w, h) = rect4(&s, "big");
+    let v = &s["monitors"][0]["viewport"];
+    assert_eq!((num(&v["x"]) as i64, num(&v["y"]) as i64), (x + w / 2 - 500, y + h / 2 - 300), "in the middle of it");
+    // A dialog still opens over its window, and "center" is what it was.
+    uwc.ok("home");
+    let _d = c.window_with_parent("dialog", 100, 100, Some(&_a));
+    assert_eq!(rect4(&uwc.state(), "dialog"), (450, 250, 100, 100));
+    uwc.ok("set new-window-placement \"center\"");
+    let _e = c.window("E", 100, 100);
+    let off = 6 * 32;
+    assert_eq!(rect4(&uwc.state(), "E"), (450 + off, 250 + off, 100, 100));
+    assert!(uwc.cmd("set new-window-placement \"left\"")["error"].as_str().unwrap().contains("\"free\""));
 }
