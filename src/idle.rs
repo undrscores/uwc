@@ -1,9 +1,9 @@
 //! ext-idle-notify-v1 (idle daemons: swayidle/hypridle lock the screen, run scripts) and
 //! zwp-idle-inhibit-v1 (video players, games: keep the screen on). The notifier's timers run in
-//! smithay and are reset by `user_active` on real input; any inhibitor pauses them all.
+//! smithay and are reset by `user_active` on real input; an inhibitor of something in view pauses them all.
 
 use smithay::{
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     wayland::{
         idle_inhibit::IdleInhibitHandler,
         idle_notify::{IdleNotifierHandler, IdleNotifierState},
@@ -19,6 +19,19 @@ impl IdleNotifierHandler for Uwc {
 }
 
 impl Uwc {
+    /// Pause the idle notifications while something in view asks for that: a client's inhibitor, or a window with
+    /// `inhibit-idle` (rules). Once per event-loop turn, because the view, the tags and the rules all decide it.
+    pub fn idle_update(&mut self) {
+        self.idle_inhibitors.retain(|s| s.is_alive());
+        let on = self.idle_inhibitors.iter().any(|s| self.surface_seen(s))
+            || self.clients.iter().any(|c| self.seen(c) && self.deco_for(c).inhibit_idle);
+        if on != self.idle_inhibited {
+            self.idle_inhibited = on;
+            self.idle_notifier.set_is_inhibited(on);
+            self.ipc.dirty = true;
+        }
+    }
+
     /// Someone is there: they used an input device.
     pub fn user_active(&mut self) {
         self.idle_notifier.notify_activity(&self.seat);
@@ -32,13 +45,14 @@ impl Uwc {
 }
 
 impl IdleInhibitHandler for Uwc {
-    fn inhibit(&mut self, _surface: WlSurface) {
-        self.idle_inhibitors += 1;
-        self.idle_notifier.set_is_inhibited(self.idle_inhibitors > 0);
+    fn inhibit(&mut self, surface: WlSurface) {
+        self.idle_inhibitors.push(surface);
     }
 
-    fn uninhibit(&mut self, _surface: WlSurface) {
-        self.idle_inhibitors = self.idle_inhibitors.saturating_sub(1);
-        self.idle_notifier.set_is_inhibited(self.idle_inhibitors > 0);
+    fn uninhibit(&mut self, surface: WlSurface) {
+        // A surface can have several.
+        if let Some(i) = self.idle_inhibitors.iter().position(|s| *s == surface) {
+            self.idle_inhibitors.swap_remove(i);
+        }
     }
 }

@@ -17,6 +17,7 @@ mod export;
 mod ext_capture;
 mod extras;
 mod focus;
+mod frames;
 mod gamma;
 mod handlers;
 mod held;
@@ -315,6 +316,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.ext_toplevels_refresh();
                 state.ext_capture_flush();
                 state.history_note();
+                state.idle_update();
                 state.ipc_flush();
                 let _ = state.display_handle.flush_clients();
             })

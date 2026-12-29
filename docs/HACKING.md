@@ -57,6 +57,7 @@ src/cursor.rs      the pointer image (xcursor theme, animated cursors, client su
 src/output_management.rs  zwlr-output-management-v1: heads and apply
 src/output_power.rs       zwlr-output-power-management-v1: turning monitors off and on
 src/vrr.rs         when a monitor has a variable refresh rate
+src/frames.rs      which windows are in view, and so get to draw and to keep the screen on
 src/gamma.rs       zwlr-gamma-control-v1: the color ramps night lights set
 src/extras.rs      small protocols: cursor-shape, data-control, virtual keyboard, shortcuts inhibit, xdg-foreign, ...
 src/notice.rs      messages on the screen: config errors, the key mode

@@ -62,6 +62,8 @@ pub struct Deco {
     pub border_spin_ms: f64,
     /// A GLSL file drawing the border ("" = the built-in one).
     pub border_shader: String,
+    /// Not a look, but it follows the same rules: the screen stays on while the window is in view (idle.rs).
+    pub inhibit_idle: bool,
 }
 
 impl Default for Deco {
@@ -93,6 +95,7 @@ impl Default for Deco {
             urgent_gradient: None,
             border_spin_ms: 0.0,
             border_shader: String::new(),
+            inhibit_idle: false,
         }
     }
 }

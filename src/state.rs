@@ -518,8 +518,11 @@ pub struct Uwc {
     pub gamma: Vec<crate::gamma::Control>,
     #[allow(dead_code)] // held so the global stays alive
     pub idle_inhibit: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
-    /// Live zwp-idle-inhibitor-v1 objects; any one pauses the idle notifications.
-    pub idle_inhibitors: u32,
+    /// The surfaces with a live zwp-idle-inhibitor-v1 object (one each); one that is in view pauses the idle
+    /// notifications.
+    pub idle_inhibitors: Vec<WlSurface>,
+    /// The idle notifications are paused now.
+    pub idle_inhibited: bool,
     /// Frames the output has drawn (with damage), for screencopy's copy_with_damage.
     pub frames_drawn: u64,
     /// The layer surface that has the keyboard (a launcher, a lock screen), over any window focus.
@@ -639,7 +642,7 @@ pub struct Uwc {
     pub alpha_modifier: smithay::wayland::alpha_modifier::AlphaModifierState,
     #[allow(dead_code)] // held so the global stays alive
     pub toplevel_icon: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager,
-    pub pace_idle: bool,
+    pub slow_armed: bool,
     /// Counts minimize calls, so the newest minimized window comes back first.
     pub minimize_stamp: u32,
     /// Compiled user shaders by kind and file (None: it failed), and why the failed ones failed
@@ -745,7 +748,8 @@ impl Uwc {
             output_powers: Vec::new(),
             gamma: Vec::new(),
             idle_inhibit: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Uwc>(&dh),
-            idle_inhibitors: 0,
+            idle_inhibitors: Vec::new(),
+            idle_inhibited: false,
             frames_drawn: 0,
             layer_focus: None,
             dmabuf_state: DmabufState::new(),
@@ -821,7 +825,7 @@ impl Uwc {
             next_blur_key: 0x4000_0000,
             alpha_modifier: smithay::wayland::alpha_modifier::AlphaModifierState::new::<Uwc>(&dh),
             toplevel_icon: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager::new::<Uwc>(&dh),
-            pace_idle: false,
+            slow_armed: false,
             fullscreen_bg_id: Id::new(),
             user_shaders: Default::default(),
             shader_errors: Default::default(),

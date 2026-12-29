@@ -567,6 +567,13 @@ impl Client {
     /// Lock the session over `output` (a lock screen client): returns the lock, the surface
     /// covering the output and its buffer.
     fn lock(&mut self, output: &wl_output::WlOutput) -> ext_session_lock_v1::ExtSessionLockV1 {
+        self.lock_with_surface(output).0
+    }
+
+    fn lock_with_surface(
+        &mut self,
+        output: &wl_output::WlOutput,
+    ) -> (ext_session_lock_v1::ExtSessionLockV1, wl_surface::WlSurface) {
         let qh = self.queue.handle();
         let manager = self
             .globals
@@ -591,7 +598,7 @@ impl Client {
         surface.attach(Some(&buf), 0, 0);
         surface.commit();
         self.sync();
-        lock
+        (lock, surface)
     }
 
     /// Roundtrips until the text input got a leave event.
@@ -3445,12 +3452,36 @@ fn idle_notifications_fire_unless_inhibited() {
     c.sync();
     assert!(!c.app.idle_fired.contains(&2), "an inhibitor pauses the notifications");
 
+    // ...unless nobody sees it: on another tag it does not count, and it does again back here.
+    let inhibited = |uwc: &mut Uwc, on: bool| uwc.wait("idle_inhibited", |s| s["idle_inhibited"] == on);
+    inhibited(&mut uwc, true);
+    uwc.ok("view 2");
+    inhibited(&mut uwc, false);
+    uwc.ok("view 1");
+    inhibited(&mut uwc, true);
+    uwc.ok("set view-ms 0");
+    uwc.ok("pan 5000 0");
+    inhibited(&mut uwc, false);
+    uwc.ok("pan -5000 0");
+    inhibited(&mut uwc, true);
+
     // ...and when it goes, they fire again.
     inhibitor.destroy();
     c.sync();
     std::thread::sleep(Duration::from_millis(600));
     c.sync();
     assert!(c.app.idle_fired.contains(&2), "the notification fires once the inhibitor is gone");
+
+    // A rule can ask for it too, for a game played with a gamepad.
+    uwc.ok(r#"rule { match title="A" focused=true; inhibit-idle true }"#);
+    inhibited(&mut uwc, true);
+    uwc.ok("view 2");
+    inhibited(&mut uwc, false);
+    // A surface that is no window at all counts too: small programs exist just for this.
+    let bare = c.app.compositor.create_surface(&qh, ());
+    let _small = manager.create_inhibitor(&bare, &qh, ());
+    c.sync();
+    inhibited(&mut uwc, true);
 }
 
 #[test]
@@ -3916,6 +3947,73 @@ fn commit_and_wait_for_frame(c: &mut Client, w: &Window, name: &str, size: (i32,
         std::thread::sleep(Duration::from_millis(5));
     }
     true
+}
+
+/// How long a commit on `surface` waits for its frame callback.
+fn frame_wait(c: &mut Client, surface: &wl_surface::WlSurface) -> Duration {
+    let qh = c.queue.handle();
+    let before = c.app.frames_done;
+    surface.frame(&qh, ());
+    surface.commit();
+    let start = Instant::now();
+    while c.app.frames_done == before {
+        assert!(start.elapsed() < Duration::from_secs(5), "no frame callback at all");
+        c.dispatch_pending();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    start.elapsed()
+}
+
+#[test]
+fn only_windows_in_view_draw_at_full_speed() {
+    let mut uwc = Uwc::start("frames", Some("options { view-ms 0; open-ms 0; }"));
+    let mut c = uwc.connect();
+    let w = c.window("A", 300, 200);
+    let mut other = uwc.connect();
+    let o = other.window("B", 200, 100);
+    uwc.wait("both", |s| s["windows"].as_array().unwrap().len() == 2);
+    let (a, b) = (win(&uwc.state(), "A")["id"].clone(), win(&uwc.state(), "B")["id"].clone());
+    let (fast, slow) = (Duration::from_millis(500), Duration::from_millis(700));
+    assert!(frame_wait(&mut c, &w.surface) < fast);
+    // The other window keeps the screen busy, which is no reason to draw what is not on it.
+    std::thread::spawn(move || {
+        for _ in 0..1000 {
+            o.surface.commit();
+            other.sync();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    // Each way of not being on a screen: out of view, another tag, under a fullscreen window, the monitor off.
+    for (hide, show) in [
+        ("pan 5000 0".to_string(), "pan -5000 0".to_string()),
+        ("view 2".into(), "view 1".into()),
+        (format!("fullscreen {b}"), format!("unfullscreen {b}")),
+        ("dpms off".into(), "dpms on".into()),
+    ] {
+        uwc.ok(&hide);
+        let t = frame_wait(&mut c, &w.surface);
+        assert!(t > slow, "{hide}: still told after {t:?}");
+        uwc.ok(&show);
+        let t = frame_wait(&mut c, &w.surface);
+        assert!(t < fast, "{show}: only told after {t:?}");
+    }
+    // Partly in view is in view.
+    uwc.ok(&format!("move {a} -299 0"));
+    uwc.ok("panto 0 0");
+    assert!(frame_wait(&mut c, &w.surface) < fast);
+
+    // The lock screen draws, what is behind it does not.
+    let mut l = uwc.connect();
+    let output = l.bind_output();
+    let (lock, surface) = l.lock_with_surface(&output);
+    l.wait_lock("locked");
+    for _ in 0..3 {
+        assert!(frame_wait(&mut l, &surface) < fast, "a lock screen has to be able to move");
+    }
+    assert!(frame_wait(&mut c, &w.surface) > slow);
+    lock.unlock_and_destroy();
+    l.sync();
+    assert!(frame_wait(&mut c, &w.surface) < fast);
 }
 
 #[test]

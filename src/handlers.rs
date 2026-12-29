@@ -126,7 +126,7 @@ impl CompositorHandler for Uwc {
 
         self.dnd_icon_commit(surface);
         self.layer_commit(&root);
-        self.pace_hidden_window(&root);
+        self.pace_unseen(&root);
 
         self.popups.commit(surface);
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) {
