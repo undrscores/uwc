@@ -7,16 +7,12 @@
 //! unlocking leaves the session locked, with a blank screen (the protocol demands it).
 
 use smithay::{
-    backend::renderer::{
-        element::{surface::render_elements_from_surface_tree, Kind},
-        gles::GlesRenderer,
-    },
+    backend::renderer::{element::Kind, gles::GlesRenderer},
     output::Output,
     reexports::wayland_server::{
         protocol::{wl_output::WlOutput, wl_surface::WlSurface},
         DisplayHandle,
     },
-    utils::Scale,
     wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
 };
 
@@ -70,14 +66,7 @@ impl Uwc {
     /// The lock surface of monitor `m` as render elements, at output scale `scale`.
     pub fn lock_surface_elements(&self, renderer: &mut GlesRenderer, m: usize, scale: f64) -> Vec<UwcElement> {
         let Some(s) = self.lock_surface_on(m) else { return vec![] };
-        render_elements_from_surface_tree::<_, UwcElement>(
-            renderer,
-            s.wl_surface(),
-            smithay::utils::Point::<i32, smithay::utils::Physical>::from((0, 0)),
-            Scale::from(scale),
-            1.0,
-            Kind::Unspecified,
-        )
+        self.bare_surface(renderer, m, s.wl_surface(), (0, 0).into(), scale, 1.0, Kind::Unspecified)
     }
 }
 

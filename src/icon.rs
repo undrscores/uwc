@@ -1,9 +1,9 @@
 //! xdg-toplevel-icon-v1: a client can set its toplevel's icon, either a stock icon name or pixel
-//! buffers (wl_buffer, usually shm, at one or more scales). uwc keeps what it can show: the name
+//! buffers (shm, at one or more scales). uwc keeps what it can show: the name
 //! goes into the window's IPC entry, and the largest shm buffer is written to
 //! `$XDG_CACHE_HOME/uwc/icons/<window id>.pam` (RGBA, premultiplied, the way wl_shm carries it),
 //! whose path is the window's `icon` in the IPC state — a bar or an overview strip can display it.
-//! Dmabuf icon buffers are not decoded.
+//! (Pictures in the memory of the video card cannot be icons, by the protocol.)
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};

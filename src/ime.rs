@@ -5,11 +5,7 @@
 //! the text cursor when the app says where that is, and take the pointer by their own rectangle.
 
 use smithay::{
-    backend::renderer::{
-        element::{surface::render_elements_from_surface_tree, Kind},
-        gles::GlesRenderer,
-        utils::with_renderer_surface_state,
-    },
+    backend::renderer::{element::Kind, gles::GlesRenderer, utils::with_renderer_surface_state},
     desktop::{layer_map_for_output, WindowSurfaceType},
     utils::{Logical, Point, Rectangle},
     wayland::input_method::{InputMethodHandler, PopupSurface},
@@ -102,14 +98,8 @@ impl Uwc {
             .filter(|p| p.alive())
             .filter_map(|p| Some((p, self.ime_popup_rect(p)?.loc - o)))
             .flat_map(|(p, at)| {
-                render_elements_from_surface_tree::<_, UwcElement>(
-                    renderer,
-                    p.wl_surface(),
-                    Point::<f64, smithay::utils::Physical>::from((at.x * scale, at.y * scale)).to_i32_round(),
-                    smithay::utils::Scale::from(scale),
-                    1.0,
-                    Kind::Unspecified,
-                )
+                let at = at.to_physical(scale).to_i32_round();
+                self.bare_surface(renderer, m, p.wl_surface(), at, scale, 1.0, Kind::Unspecified)
             })
             .collect()
     }

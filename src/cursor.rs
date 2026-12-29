@@ -13,14 +13,12 @@ use smithay::{
         allocator::Fourcc,
         renderer::element::{
             memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-            surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            utils::RescaleRenderElement,
             Kind,
         },
     },
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     reexports::calloop::timer::{TimeoutAction, Timer},
-    utils::{IsAlive, Logical, Physical, Point, Scale, Transform},
+    utils::{IsAlive, Logical, Physical, Point, Transform},
     wayland::compositor::with_states,
 };
 
@@ -260,11 +258,12 @@ impl Uwc {
         self.pick_cursor().or(self.drag_cursor()).or(own).map(|i| i.name())
     }
 
-    /// The pointer as render elements at output scale `scale` (empty when hidden, and while
+    /// The pointer as render elements for monitor `m`, at output scale `scale` (empty when hidden, and while
     /// a locked pointer holds it still).
     pub fn cursor_elements_at(
         &mut self,
         renderer: &mut GlesRenderer,
+        m: usize,
         scale: f64,
         pos: Point<f64, Logical>,
     ) -> Vec<UwcElement> {
@@ -284,18 +283,7 @@ impl Uwc {
                     s.data_map.get::<CursorImageSurfaceData>().map(|d| d.lock().unwrap().hotspot).unwrap_or_default()
                 });
                 let at = pos - hotspot.to_f64().to_physical(scale);
-                let at: Point<i32, Physical> = at.to_i32_round();
-                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    surface,
-                    at,
-                    Scale::from(scale),
-                    1.0,
-                    Kind::Cursor,
-                )
-                .into_iter()
-                .map(|e| UwcElement::from(RescaleRenderElement::from_element(e, at, 1.0)))
-                .collect()
+                self.bare_surface(renderer, m, surface, at.to_i32_round(), scale, 1.0, Kind::Cursor)
             }
             status => {
                 let icon = match status {
