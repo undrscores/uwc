@@ -512,6 +512,7 @@ pub struct Uwc {
     pub config: Config,
     pub config_path: Option<std::path::PathBuf>,
     pub config_error: Option<String>,
+    pub notices: crate::notice::Notices,
     pub config_rev: u32,
 
     /// Bottom to top.
@@ -736,6 +737,7 @@ impl Uwc {
             config,
             config_path,
             config_error: None,
+            notices: Default::default(),
             config_rev: 1,
             clients: Vec::new(),
             ghosts: Vec::new(),
@@ -2113,7 +2115,7 @@ impl Uwc {
                 let msg = format!("{e:#}");
                 tracing::warn!("config rejected: {msg}");
                 self.config_error = Some(msg.clone());
-                self.ipc.dirty = true;
+                self.damage();
                 Err(msg)
             }
         }

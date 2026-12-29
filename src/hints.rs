@@ -8,7 +8,7 @@
 //!   fuzzy-matches the app-id and title, views the window's tag, restores it if minimized, and
 //!   focuses and reveals it.
 //!
-//! Labels are tiny textures made from a 5x7 pixel font, so uwc needs no font stack.
+//! Labels are tiny textures (text.rs).
 
 use std::collections::HashMap;
 
@@ -23,88 +23,17 @@ use smithay::{
     utils::{Physical, Point, Transform},
 };
 
-use crate::{render::UwcElement, state::Uwc};
+use crate::{render::UwcElement, state::Uwc, text};
 
-/// Rows of 5 bits, most significant bit on the left.
-fn glyph(c: char) -> [u8; 7] {
-    match c.to_ascii_uppercase() {
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        _ => [0; 7],
-    }
-}
-
-/// RGBA pixels of `label` (its first `typed` characters dimmed) on a `bg` badge, each font pixel
+/// RGBA pixels of `label` in capitals (its first `typed` characters dimmed) on a `bg` badge, each font pixel
 /// `px` device pixels square. Returns (pixels, width, height).
 pub fn label_pixels(label: &str, typed: usize, px: i32, bg: [f32; 4], fg: [f32; 4]) -> (Vec<u8>, i32, i32) {
-    let n = label.chars().count() as i32;
-    let pad = 2;
-    // 5 columns per glyph and one between glyphs, `pad` around everything.
-    let (gw, gh) = (n * 6 - 1 + 2 * pad, 7 + 2 * pad);
-    let (w, h) = (gw * px, gh * px);
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    let put = |out: &mut Vec<u8>, x: i32, y: i32, c: [f32; 4], mix: f32| {
-        let i = ((y * w + x) * 4) as usize;
-        // Dimmed text is the text colour mixed towards the badge.
-        let m = |a: f32, b: f32| a * mix + b * (1.0 - mix);
-        out[i..i + 4].copy_from_slice(&[byte(m(c[0], bg[0])), byte(m(c[1], bg[1])), byte(m(c[2], bg[2])), 255]);
-    };
-    for y in 0..h {
-        for x in 0..w {
-            put(&mut out, x, y, bg, 1.0);
-        }
-    }
-    for (k, ch) in label.chars().enumerate() {
-        let mix = if k < typed { 0.35 } else { 1.0 };
-        for (row, bits) in glyph(ch).iter().enumerate() {
-            for col in 0..5 {
-                if bits >> (4 - col) & 1 == 1 {
-                    let (gx, gy) = ((pad + k as i32 * 6 + col) * px, (pad + row as i32) * px);
-                    for dy in 0..px {
-                        for dx in 0..px {
-                            put(&mut out, gx + dx, gy + dy, fg, mix);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    (out, w, h)
+    let label = label.to_ascii_uppercase();
+    let (done, rest) = label.split_at(typed.min(label.len()));
+    // Dimmed text is the text colour mixed towards the badge.
+    let dim = std::array::from_fn(|i| fg[i] * 0.35 + bg[i] * 0.65);
+    let style = text::Style { px, pad: 2, leading: 0, frame: 0, bg, border: bg };
+    text::pixels(&[vec![(done.into(), dim), (rest.into(), fg)]], &style)
 }
 
 /// Labels for `n` windows from `keys`: single characters while they suffice, else all pairs
@@ -196,7 +125,7 @@ impl Uwc {
             return;
         }
         wins.sort_by(|a, b| ((a.2 / 60.0).round(), a.1).partial_cmp(&((b.2 / 60.0).round(), b.1)).unwrap());
-        let keys: Vec<char> = self.config.hint_keys.chars().filter(|c| glyph(*c) != [0; 7]).collect();
+        let keys: Vec<char> = self.config.hint_keys.chars().filter(char::is_ascii_alphanumeric).collect();
         let keys = if keys.is_empty() { "asdfghjkl".chars().collect() } else { keys };
         let labels = make_labels(&keys, wins.len()).into_iter().zip(wins).map(|(l, w)| (w.0, l)).collect();
         self.hints = Some(Hints { entered_overview, labels, typed: String::new(), cache: HashMap::new() });
@@ -269,13 +198,18 @@ impl Uwc {
         });
     }
 
+    /// The colors of uwc's own labels: the focus color, and white or black on it.
+    pub fn label_colors(&self) -> ([f32; 4], [f32; 4]) {
+        let bg = self.config.deco.focus_color;
+        let lum = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2];
+        (bg, if lum > 0.55 { [0.05, 0.05, 0.08, 1.0] } else { [1.0; 4] })
+    }
+
     /// The labels as render elements over their windows (topmost, so drawn first in the list).
     pub fn hint_elements(&mut self, renderer: &mut GlesRenderer, m: usize, scale: f64) -> Vec<UwcElement> {
         let Some(mut h) = self.hints.take() else { return Vec::new() };
         let mut out = Vec::new();
-        let bg = self.config.deco.focus_color;
-        let lum = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2];
-        let fg = if lum > 0.55 { [0.05, 0.05, 0.08, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
+        let (bg, fg) = self.label_colors();
         let px = ((self.config.hint_scale * scale).round() as i32).max(1);
         let (ax, ay, aw, ah) = self.work_area_of(m);
         for (id, label) in &h.labels {

@@ -106,6 +106,9 @@ options {
     hot-zone-delay-ms 250       // the pointer has to rest in one this long, so passing by does nothing
     hint-keys "asdfghjkl"       // jump-hints labels windows with these keys (letters and digits; pairs when there are more windows than keys). Not uwm's option
     hint-scale 3                // size of a hint label, in screen px per font pixel
+    show-config-errors true     // what is wrong with the config (or a shader) in a box at the top of the screen, until it is fixed or clicked away
+    show-key-mode true          // the name of the key mode in use (enter-mode) at the bottom of the screen
+    message-scale 2             // size of those messages, in screen px per font pixel
     edge-pan-size 12            // dragging a window (Mod+drag) with the pointer this many px from a screen edge pans the view that way, the window with it; 0 = off. Not uwm's option
     edge-pan-speed 900          // ... at up to this many screen px per second, at the edge itself
     view-ms 180                 // eased view moves (pan and zoom keys, scroll zoom, center/fit, reveal, bookmarks, home) take about this long; 0 = jump. Dragging is always instant

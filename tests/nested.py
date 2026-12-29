@@ -609,6 +609,31 @@ def ime():
     check("above it when there is no room below", lambda: (px(655, 620), px(655, 700), px(645, 715)), (green, green, (0xd0, 0x30, 0x30)))
 
 
+def notice():
+    """What is wrong with the config is on the screen until it is clicked away or fixed; so is the key mode."""
+    start("nonsense 1\n}\nmode \"resize\" { Escape { leave-mode; } }\nbinds { Alt+R { enter-mode \"resize\"; } }\noptions {")
+    # The box is at the top in the middle, 12 px down, with a red frame of 2 px.
+    frame, bg = (230, 64, 77), lambda p: p[0] > p[1] + 15
+    check("the error is shown", lambda: (px(640, 13), bg(px(640, 16))), (frame, True))
+    move(640, 30)
+    xdo("click", 1)
+    check("a click hides it", at(640, 13), "root")
+    with open(SP + "/scen.kdl") as f:
+        good = f.read().replace("nonsense 1", "border-width 3")
+    write("scen.kdl", good.replace("border-width 3", "rubbish 1"))
+    check("another error is shown again", lambda: px(640, 13), frame)
+    write("scen.kdl", good)
+    check("and it goes when that is fixed", at(640, 13), "root")
+    check("(the fixed config is in use)", lambda: cmd("get border-width")["value"], 3)
+    focus_x_window()
+    cmd("set message-scale 12")  # uwc's window is 800 px high, so only a big label is on the X screen
+    xdo("key", "alt+r")
+    need("the mode", lambda: cmd("state")["key_mode"] == "resize")
+    check("the key mode is shown", lambda: px(640, 680) != ROOT or px(560, 690) != ROOT)
+    xdo("key", "Escape")
+    check("and gone when it is left", lambda: (px(640, 680), px(560, 690)), (ROOT, ROOT))
+
+
 def drag():
     """Dragging with real pointer input: edge pan, client-requested moves, bare canvas; popup grabs."""
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
@@ -679,7 +704,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, dnd, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, dnd, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 
