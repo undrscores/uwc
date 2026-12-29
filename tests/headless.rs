@@ -5362,6 +5362,42 @@ fn marked_binds_work_on_a_locked_screen() {
 }
 
 #[test]
+fn the_pointer_goes_into_the_window_the_keyboard_picked() {
+    let mut uwc = Uwc::start_full(
+        "warp",
+        Some("options { view-ms 200; open-ms 0; move-ms 0; hot-zone-delay-ms 0; }"),
+        &std::env::temp_dir().join(format!("uwc-test-{}-warp/state", std::process::id())),
+        "1000x600,800x600",
+    );
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let id = win(&uwc.state(), "A")["id"].clone();
+    let over = |uwc: &mut Uwc, what: &str| {
+        let s = uwc.wait(what, |s| s["cursor"]["under"] == format!("window:{id}"));
+        let (c, w) = (cursor(&s), &win(&s, "A"));
+        let m = s["monitors"].as_array().unwrap().iter().find(|m| m["name"] == s["selmon"]).unwrap().clone();
+        let (z, v) = (num(&m["viewport"]["zoom"]), &m["viewport"]);
+        // Its middle, on the monitor in use.
+        let mid = |p: &str, l: &str| num(&m[p]) + (num(&w[p]) + num(&w[l]) / 2.0 - num(&v[p])) * z;
+        let off = (c.0 - mid("x", "width")).hypot(c.1 - mid("y", "height"));
+        assert!(off < 2.0, "{what}: {c:?} {w} {m}");
+    };
+    // The view glides there, so the window is not where it will be yet.
+    uwc.ok("panto 5000 3000");
+    uwc.ok(&format!("focus {id}"));
+    over(&mut uwc, "out of view");
+    // The second monitor has a view and a place of its own.
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 1400.0, 300.0);
+    uwc.ok("panto -4000 700");
+    uwc.ok(&format!("move {id} 9000 9000"));
+    uwc.ok(&format!("focus {id}"));
+    over(&mut uwc, "on the second monitor");
+    assert!(cursor(&uwc.state()).0 >= 1000.0);
+}
+
+#[test]
 fn the_pointer_gets_out_of_the_way() {
     let config = "options { cursor-hide-typing true; }\nbinds { Mod+W { view-tag 1; } }";
     let mut uwc = Uwc::start("cursor-hide", Some(config));
