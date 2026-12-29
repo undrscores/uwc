@@ -510,21 +510,21 @@ impl Uwc {
         // GL clients need linux-dmabuf; the feedback tells them which device to allocate on.
         let feedback =
             DmabufFeedbackBuilder::new(node.dev_id(), renderer.dmabuf_formats()).build().context("dmabuf feedback")?;
-        if let Some(old) = self.dmabuf_global.take() {
-            self.dmabuf_state.destroy_global::<Uwc>(&self.display_handle, old);
+        if let Some(old) = self.buffers.dmabuf_global.take() {
+            self.buffers.dmabuf.destroy_global::<Uwc>(&self.display_handle, old);
         }
-        self.dmabuf_global =
-            Some(self.dmabuf_state.create_global_with_default_feedback::<Uwc>(&self.display_handle, &feedback));
+        self.buffers.dmabuf_global =
+            Some(self.buffers.dmabuf.create_global_with_default_feedback::<Uwc>(&self.display_handle, &feedback));
         // Output captures into a client's dmabuf: what the renderer can draw to, on this device (`capture-dmabuf`).
-        self.capture_dmabuf = Some(crate::capture::DmabufOffer::new(
+        self.captures.dmabuf = Some(crate::capture::DmabufOffer::new(
             node.dev_id(),
             renderer.egl_context().dmabuf_render_formats().iter().copied(),
         ));
 
         // Explicit sync, when the kernel driver can do syncobj eventfds (NVIDIA 560+, recent Mesa drivers).
-        if explicit_sync && self.syncobj_state.is_none() {
+        if explicit_sync && self.buffers.syncobj.is_none() {
             if supports_syncobj_eventfd(&fd) {
-                self.syncobj_state = Some(DrmSyncobjState::new::<Uwc>(&self.display_handle, fd));
+                self.buffers.syncobj = Some(DrmSyncobjState::new::<Uwc>(&self.display_handle, fd));
                 tracing::info!("explicit sync (linux-drm-syncobj-v1) enabled");
             } else {
                 tracing::info!("explicit sync not supported by this GPU driver");
@@ -616,7 +616,7 @@ impl Uwc {
             self.display_handle.remove_global::<Uwc>(out.global);
             drop(out.drm_output);
         }
-        self.off_outputs = connected
+        self.away.off = connected
             .iter()
             .filter(|i| monitors.iter().any(|m| m.name == connector_name(i) && m.off))
             .map(new_output)
@@ -730,7 +730,7 @@ impl Uwc {
                     },
                     m.sequence as u64,
                 ),
-                None => (None, self.frames_drawn),
+                None => (None, self.captures.frames_drawn),
             };
             use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
             self.frame_presented(&output, feedback, time, seq, Kind::Vsync | Kind::HwClock | Kind::HwCompletion);
@@ -782,7 +782,7 @@ impl Uwc {
                         Ok(r) if !r.is_empty => match out.drm_output.queue_frame(self.take_feedback(&out.output)) {
                             Ok(()) => {
                                 out.pending = true;
-                                self.frames_drawn += 1;
+                                self.captures.frames_drawn += 1;
                                 true
                             }
                             Err(e) => {

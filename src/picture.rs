@@ -174,12 +174,12 @@ impl Uwc {
         match res {
             Ok(d) => {
                 e.fresh = Some(d);
-                self.shader_errors.remove(&file);
+                self.shaders.errors.remove(&file);
             }
             Err(msg) => {
                 tracing::warn!("background-image {file}: {msg}");
                 e.loaded = None;
-                self.shader_errors.insert(file, msg);
+                self.shaders.errors.insert(file, msg);
             }
         }
         self.damage();

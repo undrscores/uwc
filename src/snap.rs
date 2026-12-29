@@ -107,17 +107,18 @@ impl Uwc {
 
     /// The guide lines while a window is being dragged.
     pub fn guide_elements(&self, m: usize, scale: f64) -> Vec<UwcElement> {
-        if !matches!(self.drag, Some(crate::state::Drag::Move { .. })) || self.guides.list.is_empty() {
+        if !matches!(self.drag.what, Some(crate::drag::Drag::Move { .. })) || self.drag.guides.list.is_empty() {
             return Vec::new();
         }
         let vp = self.viewport_of(m);
         let color = self.config.snap_color;
         let thick = scale.round().max(1.0) as i32;
         let clamp = |v: f64| v.clamp(-1.0e6, 1.0e6).round() as i32;
-        self.guides
+        self.drag
+            .guides
             .list
             .iter()
-            .zip(self.guides.ids.iter())
+            .zip(self.drag.guides.ids.iter())
             .map(|(g, id)| {
                 let (a, b) = if g.vertical {
                     (vp.canvas_to_screen((g.pos, g.from)), vp.canvas_to_screen((g.pos, g.to)))

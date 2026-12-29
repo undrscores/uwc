@@ -4,7 +4,7 @@
 
 use smithay::utils::{Logical, Point, Rectangle};
 
-use crate::state::{Drag, Uwc};
+use crate::{drag::Drag, state::Uwc};
 
 type Rect = Rectangle<f64, Logical>;
 
@@ -53,26 +53,26 @@ impl Uwc {
         self.begin_move(i);
         let along = self.group_of(id);
         let at = |id: u32| self.client_index(id).map(|i| (id, self.clients[i].canvas));
-        self.drag_along = (id, along.into_iter().filter_map(at).collect());
+        self.drag.along = (id, along.into_iter().filter_map(at).collect());
     }
 
     /// Whether window `other` moves along with the drag of window `id`.
     pub fn moves_along(&self, id: u32, other: u32) -> bool {
-        matches!(self.drag, Some(Drag::Move { id: d, .. }) if d == id)
-            && self.drag_along.0 == id
-            && self.drag_along.1.iter().any(|(o, _)| *o == other)
+        matches!(self.drag.what, Some(Drag::Move { id: d, .. }) if d == id)
+            && self.drag.along.0 == id
+            && self.drag.along.1.iter().any(|(o, _)| *o == other)
     }
 
     /// The dragged window `id` is this far from where it began: the others follow.
     pub fn drag_group_to(&mut self, id: u32, dx: f64, dy: f64) {
-        if self.drag_along.0 != id {
+        if self.drag.along.0 != id {
             return;
         }
-        for (o, at) in std::mem::take(&mut self.drag_along.1) {
+        for (o, at) in std::mem::take(&mut self.drag.along.1) {
             // One that was closed, or left the canvas, stays behind.
             if self.client_index(o).is_some_and(|i| self.clients[i].pin.is_none()) {
                 self.move_client(o, at.x + dx, at.y + dy);
-                self.drag_along.1.push((o, at));
+                self.drag.along.1.push((o, at));
             }
         }
     }

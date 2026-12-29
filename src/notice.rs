@@ -99,8 +99,8 @@ fn bind_columns(rows: &[(String, String)], area: (f64, f64), px: i32, ink: [f32;
 impl Uwc {
     /// Everything that is wrong with the config and the shaders and pictures it names.
     fn all_errors(&self) -> Option<String> {
-        let shaders = self.shader_errors.iter().map(|(f, e)| format!("{f}: {e}"));
-        let all: Vec<String> = self.config_error.iter().cloned().chain(shaders).collect();
+        let shaders = self.shaders.errors.iter().map(|(f, e)| format!("{f}: {e}"));
+        let all: Vec<String> = self.config_file.error.iter().cloned().chain(shaders).collect();
         Some(all.join("\n")).filter(|e| !e.is_empty())
     }
 
@@ -146,7 +146,7 @@ impl Uwc {
             let rows = crate::bindlist::rows(&self.config.bind_lines, mode);
             let area = ((aw - 60.0) * scale, (ah - 80.0) * scale);
             let accent = self.config.deco.focus_color;
-            let key = format!("{px} {area:?} {accent:?} {mode:?} {} {}", self.config_rev, rows.len());
+            let key = format!("{px} {area:?} {accent:?} {mode:?} {} {}", self.config_file.rev, rows.len());
             let (buf, w, h) = n.binds.get(key, || {
                 let bright: [f32; 4] = std::array::from_fn(|i| accent[i] * 0.45 + 0.55);
                 let (body, px) = bind_columns(&rows, area, px, bright);

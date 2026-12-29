@@ -59,8 +59,8 @@ impl Uwc {
     /// Terminal `terminal` makes room for its program's window `id`.
     pub fn swallow(&mut self, terminal: u32, id: u32) {
         let Some(t) = self.client_index(terminal) else { return };
-        self.minimize_stamp += 1;
-        self.clients[t].minimized = self.minimize_stamp;
+        self.stamps.minimized += 1;
+        self.clients[t].minimized = self.stamps.minimized;
         self.clients[t].swallowed_by = Some(id);
         self.tile_replace(terminal, id);
         if self.focus == Some(terminal) {

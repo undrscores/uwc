@@ -34,8 +34,43 @@ use std::{os::unix::io::OwnedFd, time::Duration};
 
 use crate::{
     layer::Under,
-    state::{sel_idx, Client, Fx, SelectionOwner, Shell, Uwc},
+    state::{Client, Fx, Shell, Uwc},
 };
+
+#[derive(Default)]
+pub struct X11 {
+    /// The X11 window manager, once Xwayland is up.
+    pub wm: Option<smithay::xwayland::X11Wm>,
+    /// Keeps the Xwayland server source in the loop (dropping it would stop the server).
+    #[allow(dead_code)]
+    server: Option<smithay::reexports::calloop::RegistrationToken>,
+    /// `DISPLAY` for the programs uwc starts, once it has an X server.
+    pub display: Option<String>,
+    /// Override-redirect windows (menus, tooltips): drawn on top, not managed.
+    pub menus: Vec<OrWindow>,
+    /// X11 windows get to know their place on the screen soon (`x11_sync`).
+    sync_armed: bool,
+    /// By `sel_idx`.
+    pub selection_owner: [SelectionOwner; 2],
+}
+
+/// Which side owns a selection target (clipboard, primary): a wayland client, an X11 client
+/// (via the Xwayland bridge), or nobody.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SelectionOwner {
+    #[default]
+    None,
+    Wayland,
+    X11,
+}
+
+/// Index of a selection target in `X11::selection_owner`.
+pub fn sel_idx(ty: smithay::wayland::selection::SelectionTarget) -> usize {
+    match ty {
+        smithay::wayland::selection::SelectionTarget::Clipboard => 0,
+        smithay::wayland::selection::SelectionTarget::Primary => 1,
+    }
+}
 
 /// The smallest and largest size it can have (0: any).
 fn x11_limits(s: &X11Surface) -> crate::tiling::Limits {
@@ -71,8 +106,8 @@ impl Uwc {
         if self.x11_client(&s).is_some() {
             return;
         }
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.stamps.next_id;
+        self.stamps.next_id += 1;
         let mut c = Client::new(id, Shell::X11(Box::new(s.clone())), self.tagset());
         c.limits = x11_limits(&s);
         // What it asked for before it was mapped.
@@ -114,15 +149,15 @@ impl Uwc {
     /// are told again when the view has come to rest somewhere else. (`or_place` goes by what they were told, so
     /// a menu is in the right place on its window whether or not they know.)
     pub fn x11_sync(&mut self) {
-        if self.x11_armed || self.x11_moved().is_empty() {
+        if self.x11.sync_armed || self.x11_moved().is_empty() {
             return;
         }
-        self.x11_armed = true;
+        self.x11.sync_armed = true;
         let _ = self.loop_handle.insert_source(Timer::from_duration(Duration::from_millis(100)), |_, _, state| {
-            state.x11_armed = false;
+            state.x11.sync_armed = false;
             // Still going: the next turn of the event loop looks again.
             state.touched = true;
-            if !state.anim_running() && state.drag.is_none() && state.gesture.is_none() {
+            if !state.anim_running() && state.drag.what.is_none() && state.gesture.is_none() {
                 for (s, to) in state.x11_moved() {
                     let _ = s.configure(Rectangle::new(to, s.geometry().size));
                 }
@@ -136,7 +171,7 @@ impl Uwc {
         let moved = |c: &Client| {
             let (s, to) = (c.x11()?, self.x11_screen_pos(c));
             // A menu that is open was put where it is by what its window was told.
-            let menu = self.or_windows.iter().any(|w| w.owner == Some(c.id));
+            let menu = self.x11.menus.iter().any(|w| w.owner == Some(c.id));
             (s.geometry().loc != to && !menu && self.seen(c)).then(|| (s.clone(), to))
         };
         self.clients.iter().filter_map(moved).collect()
@@ -150,7 +185,7 @@ impl Uwc {
                 return Some(c.id);
             }
             // A submenu.
-            if let Some(w) = self.or_windows.iter().find(|w| w.surface.window_id() == parent) {
+            if let Some(w) = self.x11.menus.iter().find(|w| w.surface.window_id() == parent) {
                 return w.owner;
             }
         }
@@ -187,7 +222,7 @@ impl Uwc {
 
     /// The menu or tooltip at `p` on monitor `m`.
     pub fn or_under(&self, m: usize, p: Point<f64, Logical>) -> Option<Under> {
-        self.or_windows.iter().rev().find_map(|w| {
+        self.x11.menus.iter().rev().find_map(|w| {
             let pl = self.or_place(m, w)?;
             let local = Point::<f64, Logical>::from(((p.x - pl.origin.x) / pl.zoom, (p.y - pl.origin.y) / pl.zoom));
             if !Rectangle::from_size(w.surface.geometry().size.to_f64()).contains(local) {
@@ -226,7 +261,7 @@ impl Uwc {
             |_| (),
         )?;
         // Its sockets are open already: a program that connects before the server is up waits for it.
-        self.x11_display = Some(format!(":{}", xwayland.display_number()));
+        self.x11.display = Some(format!(":{}", xwayland.display_number()));
         let handle: LoopHandle<'static, Uwc> = self.loop_handle.clone();
         let token = self
             .loop_handle
@@ -235,7 +270,7 @@ impl Uwc {
                     match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
                         Ok(wm) => {
                             tracing::info!("xwayland: ready, display :{display_number}");
-                            state.xwm = Some(wm);
+                            state.x11.wm = Some(wm);
                         }
                         Err(e) => tracing::error!("xwayland window manager: {e:#}"),
                     }
@@ -243,14 +278,14 @@ impl Uwc {
                 XWaylandEvent::Error => tracing::error!("xwayland: failed to start"),
             })
             .map_err(|e| std::io::Error::other(e.to_string()))?;
-        self.xwayland = Some(token);
+        self.x11.server = Some(token);
         Ok(())
     }
 }
 
 impl XWaylandShellHandler for Uwc {
     fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
-        &mut self.xwayland_shell
+        &mut self.globals.xwayland_shell
     }
 
     // The window was focused when it mapped, but only now is there a surface to send keys to.
@@ -263,14 +298,14 @@ impl XWaylandShellHandler for Uwc {
 
 impl XwmHandler for Uwc {
     fn xwm_state(&mut self, _: XwmId) -> &mut X11Wm {
-        self.xwm.as_mut().expect("the xwm is running")
+        self.x11.wm.as_mut().expect("the xwm is running")
     }
 
     fn new_window(&mut self, _: XwmId, _: X11Surface) {}
 
     // An X client took a selection: re-publish it to wayland clients as a compositor selection.
     fn new_selection(&mut self, _: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
-        self.selection_owner[sel_idx(selection)] = SelectionOwner::X11;
+        self.x11.selection_owner[sel_idx(selection)] = SelectionOwner::X11;
         let mimes: Vec<String> = mime_types
             .iter()
             .filter_map(|m| match m.as_str() {
@@ -289,10 +324,10 @@ impl XwmHandler for Uwc {
 
     // The X selection owner is gone: clear the wayland side, but only if it was X-backed.
     fn cleared_selection(&mut self, _: XwmId, selection: SelectionTarget) {
-        if self.selection_owner[sel_idx(selection)] != SelectionOwner::X11 {
+        if self.x11.selection_owner[sel_idx(selection)] != SelectionOwner::X11 {
             return;
         }
-        self.selection_owner[sel_idx(selection)] = SelectionOwner::None;
+        self.x11.selection_owner[sel_idx(selection)] = SelectionOwner::None;
         let dh = self.display_handle.clone();
         let seat = self.seat.clone();
         match selection {
@@ -303,7 +338,7 @@ impl XwmHandler for Uwc {
 
     // An X client wants to read the selection: only when a wayland client owns it.
     fn allow_selection_access(&mut self, _: XwmId, selection: SelectionTarget) -> bool {
-        self.selection_owner[sel_idx(selection)] == SelectionOwner::Wayland
+        self.x11.selection_owner[sel_idx(selection)] == SelectionOwner::Wayland
     }
 
     // Forward the X read request to the wayland client that owns the selection.
@@ -322,9 +357,9 @@ impl XwmHandler for Uwc {
     fn new_override_redirect_window(&mut self, _: XwmId, _: X11Surface) {}
 
     fn mapped_override_redirect_window(&mut self, _: XwmId, s: X11Surface) {
-        self.or_windows.retain(|w| w.surface.window_id() != s.window_id());
+        self.x11.menus.retain(|w| w.surface.window_id() != s.window_id());
         let owner = self.or_owner(&s);
-        self.or_windows.push(OrWindow { surface: s, owner });
+        self.x11.menus.push(OrWindow { surface: s, owner });
         self.damage();
     }
 
@@ -337,7 +372,7 @@ impl XwmHandler for Uwc {
             self.remove_client(i);
         }
         // Toolkits keep a menu's window and map it again.
-        self.or_windows.retain(|w| w.surface.window_id() != s.window_id());
+        self.x11.menus.retain(|w| w.surface.window_id() != s.window_id());
         self.refresh_pointer();
         self.damage();
     }
@@ -346,7 +381,7 @@ impl XwmHandler for Uwc {
         if let Some(i) = self.x11_client(&s) {
             self.remove_client(i);
         }
-        self.or_windows.retain(|w| w.surface.window_id() != s.window_id());
+        self.x11.menus.retain(|w| w.surface.window_id() != s.window_id());
         self.damage();
     }
 

@@ -106,8 +106,7 @@ impl OutputManagement {
             let at = m.origin.to_i32_round::<i32>();
             (&m.output, info(&m.output, Some((at.x, at.y))))
         });
-        let outputs: Vec<(&Output, HeadInfo)> =
-            on.chain(state.off_outputs.iter().map(|o| (o, info(o, None)))).collect();
+        let outputs: Vec<(&Output, HeadInfo)> = on.chain(state.away.off.iter().map(|o| (o, info(o, None)))).collect();
         self.managers.retain(|m| m.is_alive());
         self.heads.retain(|h| {
             // The same output with other modes is another display: a new head.
@@ -274,7 +273,7 @@ impl Uwc {
                     o.name() == h.monitor
                         && o.current_mode().is_some_and(|m| m.size == (w, hh).into() && m.refresh == r)
                 };
-                let mut outputs = self.monitors.iter().map(|m| &m.output).chain(&self.off_outputs);
+                let mut outputs = self.monitors.iter().map(|m| &m.output).chain(&self.away.off);
                 if !real && !outputs.any(has) {
                     return false;
                 }
@@ -339,7 +338,7 @@ impl GlobalDispatch<ZwlrOutputManagerV1, (), Uwc> for Uwc {
         data_init: &mut DataInit<'_, Uwc>,
     ) {
         let manager = data_init.init(manager, ());
-        if state.monitors.is_empty() && state.off_outputs.is_empty() {
+        if state.monitors.is_empty() && state.away.off.is_empty() {
             manager.done(state.output_management.serial);
         }
         state.output_management.managers.push(manager);

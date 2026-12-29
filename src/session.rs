@@ -24,6 +24,15 @@ use crate::{
     state::Uwc,
 };
 
+/// What is remembered of an earlier session.
+#[derive(Default)]
+pub struct Remembered {
+    /// Windows no window has claimed yet.
+    pub pool: Vec<SavedWindow>,
+    /// The text last written.
+    written: Option<String>,
+}
+
 const VERSION: u32 = 1;
 /// Unclaimed entries kept at most (oldest dropped).
 const MAX_WINDOWS: usize = 200;
@@ -216,7 +225,7 @@ impl Uwc {
                 (c.id, w)
             })
             .collect();
-        windows.extend(self.session_pool.iter().map(|w| (w.stand_in, w.clone())));
+        windows.extend(self.session.pool.iter().map(|w| (w.stand_in, w.clone())));
         windows.truncate(MAX_WINDOWS);
         let place = |id: &u32| windows.iter().position(|(w, _)| w == id);
         Session {
@@ -262,7 +271,7 @@ impl Uwc {
         }
         let Some(path) = path() else { return Ok(()) };
         let text = serde_json::to_string_pretty(&self.session_snapshot())?;
-        if !force && self.session_written.as_deref() == Some(text.as_str()) {
+        if !force && self.session.written.as_deref() == Some(text.as_str()) {
             return Ok(());
         }
         if let Some(dir) = path.parent() {
@@ -279,7 +288,7 @@ impl Uwc {
             f.write_all(text.as_bytes())?;
         }
         std::fs::rename(&tmp, &path)?;
-        self.session_written = Some(text);
+        self.session.written = Some(text);
         Ok(())
     }
 
@@ -344,11 +353,11 @@ impl Uwc {
             t.state.widths = widths.map(|&(w, s)| (STAND_INS + w as u32, share(s))).collect();
         }
         tracing::info!("session: {} remembered windows from {}", s.windows.len(), path.display());
-        self.session_pool = s.windows;
-        for (i, w) in self.session_pool.iter_mut().enumerate() {
+        self.session.pool = s.windows;
+        for (i, w) in self.session.pool.iter_mut().enumerate() {
             w.stand_in = STAND_INS + i as u32;
         }
-        self.session_written = Some(text);
+        self.session.written = Some(text);
         self.damage();
     }
 
@@ -356,7 +365,7 @@ impl Uwc {
     /// window's now.
     pub fn session_claim(&mut self, i: usize) -> Option<SavedWindow> {
         let c = &self.clients[i];
-        let saved = take(&mut self.session_pool, &c.app_id(), &c.title())?;
+        let saved = take(&mut self.session.pool, &c.app_id(), &c.title())?;
         let id = c.id;
         for t in &mut self.tiling.tags {
             t.state.rename(saved.stand_in, id);
@@ -366,8 +375,8 @@ impl Uwc {
 
     /// Forget everything remembered (IPC `session forget`).
     pub fn session_forget(&mut self) {
-        self.session_pool.clear();
-        self.session_written = None;
+        self.session.pool.clear();
+        self.session.written = None;
         if let Some(p) = path() {
             let _ = std::fs::remove_file(p);
         }

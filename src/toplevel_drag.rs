@@ -16,7 +16,7 @@ use smithay::reexports::{
     },
 };
 
-use crate::state::{Drag, Uwc};
+use crate::{drag::Drag, state::Uwc};
 
 /// A drag-and-drop that may have a window with it.
 pub struct ToplevelDrag {
@@ -65,10 +65,10 @@ impl Uwc {
     pub fn carry_begin(&mut self) {
         let Some((id, _)) = self.dragged_along() else { return };
         let Some(i) = self.client_index(id).filter(|&i| self.clients[i].mapped) else { return };
-        if self.drag.is_none() && !self.buttons_down.is_empty() {
+        if self.drag.what.is_none() && !self.buttons.down.is_empty() {
             self.begin_move(i);
-            self.drag_from_client = self.drag.is_some();
-            self.toplevel_drags.carried = self.drag.map(|_| id);
+            self.drag.from_client = self.drag.what.is_some();
+            self.toplevel_drags.carried = self.drag.what.map(|_| id);
         }
     }
 
@@ -98,8 +98,8 @@ impl Uwc {
         if let Some(id) = t.carried.take() {
             // The seat is still at it, and would wait for itself if it was asked something now.
             self.loop_handle.insert_idle(move |state| {
-                if matches!(state.drag, Some(Drag::Move { id: d, .. }) if d == id) {
-                    (state.drag, state.drag_from_client) = (None, false);
+                if matches!(state.drag.what, Some(Drag::Move { id: d, .. }) if d == id) {
+                    (state.drag.what, state.drag.from_client) = (None, false);
                     state.tile_drop(id);
                 }
                 state.refresh_pointer();
@@ -162,7 +162,7 @@ impl Dispatch<XdgToplevelDragV1, ()> for Uwc {
                 if state.toplevel_drags.all[d].window.is_some_and(|(id, _)| shown(id)) {
                     return resource.post_error(Error::ToplevelAttached, "it has a window already");
                 }
-                let surface = state.xdg_shell_state.get_toplevel(&toplevel).map(|t| t.wl_surface().clone());
+                let surface = state.globals.xdg_shell.get_toplevel(&toplevel).map(|t| t.wl_surface().clone());
                 let window = surface.and_then(|s| state.client_by_surface(&s)).map(|i| state.clients[i].id);
                 state.toplevel_drags.all[d].window = window.map(|id| (id, (x_offset, y_offset)));
                 state.carry_begin();
