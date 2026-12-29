@@ -241,6 +241,11 @@ impl Uwc {
             // The geometry's top-left at 0,0 (the surface may start further out, e.g. client shadows).
             let g = c.geo_loc().to_f64().to_physical(scale);
             let at: Point<i32, Physical> = Point::<f64, Physical>::from((-g.x, -g.y)).to_i32_round();
+            if state.deco_for(c).hide_from_capture {
+                let all = Rectangle::from_size(size).to_f64();
+                let black = crate::render::black_box(None, &c.deco_ids[1], state.deco_commit, all, 0.0);
+                return render_to_shm(r, &[black], size, scale, buffer);
+            }
             let elements = c.render_content(r, at, scale, 1.0);
             render_to_shm(r, &elements, size, scale, buffer)
         });

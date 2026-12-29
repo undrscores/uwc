@@ -13,9 +13,10 @@ use smithay::{
             solid::SolidColorRenderElement,
             surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
             utils::RescaleRenderElement,
-            AsRenderElements, Kind,
+            AsRenderElements, Id, Kind,
         },
         gles::GlesRenderer,
+        utils::CommitCounter,
     },
     utils::{Physical, Point, Rectangle, Scale, Size},
 };
@@ -126,6 +127,23 @@ struct Look {
     dim: f64,
     shadow_size: f64,
     shadow_color: [f32; 4],
+}
+
+/// What a capture shows for a window with `hide-from-capture`.
+pub fn black_box(
+    shaders: Option<&Shaders>,
+    id: &Id,
+    commit: CommitCounter,
+    at: Rectangle<f64, Physical>,
+    radius: f64,
+) -> UwcElement {
+    let black = [0.0, 0.0, 0.0, 1.0];
+    match shaders {
+        Some(s) => {
+            ShaderElement::rounded_box(s, id, commit, at.to_i32_round(), radius, 0.0, &Paint::Solid(black)).into()
+        }
+        None => SolidColorRenderElement::new(id.clone(), at.to_i32_round(), commit, black, Kind::Unspecified).into(),
+    }
 }
 
 impl Uwc {
@@ -424,9 +442,11 @@ impl Uwc {
             let inner_radius = (radius - bw).max(0.0);
             let [dim_id, backdrop_id, border_id, shadow_id] = &c.deco_ids;
 
+            // Nobody who looks at a capture gets to see it, or its menus.
+            let secret = self.capturing && o.hide_from_capture;
             // Popups sit above their toplevel; `Space` does the same placement.
             let g = c.geo_loc();
-            if let Some(surface) = c.surface() {
+            if let Some(surface) = c.surface().filter(|_| !secret) {
                 for (popup, offset) in smithay::desktop::PopupManager::popups_for_surface(&surface) {
                     let rel: Point<i32, smithay::utils::Logical> = g + offset - popup.geometry().loc;
                     let at = origin + rel.to_f64().to_physical(scale).to_i32_round();
@@ -458,10 +478,14 @@ impl Uwc {
                 )));
             }
 
-            let els = c.render_content(renderer, origin, scale, look.alpha);
-            for e in els {
-                let e = RescaleRenderElement::from_element(e, origin, z);
-                out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
+            if secret {
+                out.push(black_box(shaders, backdrop_id, commit, content, inner_radius));
+            } else {
+                let els = c.render_content(renderer, origin, scale, look.alpha);
+                for e in els {
+                    let e = RescaleRenderElement::from_element(e, origin, z);
+                    out.push(RoundedElement::wrap(e, shaders, content, inner_radius, Scale::from(scale)));
+                }
             }
 
             if !decorated {
@@ -471,7 +495,7 @@ impl Uwc {
                 out.extend(self.solid_border(m, c, o, &look, scale));
                 continue;
             };
-            if o.backdrop_color[3] > 0.0 && c.fx.alpha > 0.0 {
+            if o.backdrop_color[3] > 0.0 && c.fx.alpha > 0.0 && !secret {
                 out.push(UwcElement::from(ShaderElement::rounded_box(
                     s,
                     backdrop_id,
@@ -506,7 +530,7 @@ impl Uwc {
             }
             // The blurred backdrop sits under the content, border and backdrop colour, over the shadow;
             // `fill_blurs` makes it once the whole scene is known.
-            if let Some(b) = self.window_blur(c, o).filter(|_| c.fx.alpha > 0.0 && s.blur.is_some()) {
+            if let Some(b) = self.window_blur(c, o).filter(|_| c.fx.alpha > 0.0 && s.blur.is_some() && !secret) {
                 let p = crate::blur::BlurParams::from_deco(o, b.radius * k, inner_radius, c.fx.alpha as f32);
                 out.push(UwcElement::from(crate::blur::BlurElement::of_window(&self.blur, s, &b, content, k, p)));
             }
@@ -556,6 +580,9 @@ impl Uwc {
         };
         for g in self.ghosts.iter().filter(|g| its(g) == pass && g.visible_on(m)) {
             let o = &g.deco;
+            if self.capturing && o.hide_from_capture {
+                continue;
+            }
             let look = self.look_of(g.focused, false, g.alpha, 1.0, o);
             let pl = g.place(vp);
             let size = g.size;

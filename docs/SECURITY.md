@@ -12,6 +12,9 @@ does not. Report problems privately to the repository owner rather than in a pub
   becoming the input method, locking the session (ext-session-lock), changing outputs (output-management, power
   management), and taking the keyboard with a layer surface or a shortcuts inhibitor. This matches the other
   wlroots-style compositors. Treat "can reach the socket" as "is you".
+- **`hide-from-capture` is against accidents, not against programs.** It keeps a window out of what every capture
+  protocol hands out, so it is black in a shared screen or a recording. A program on the normal socket can still read
+  the clipboard, the window's title, or turn the option off over the control socket.
 - **Sandboxed apps get a restricted socket** (`wp_security_context_v1`: Flatpak, bubblewrap setups, anything that
   speaks it). A client that connected through one is not shown the privileged globals at all: layer shell, screencopy,
   both image-capture families and the toplevel lists and export, virtual keyboard and pointer, input methods, data

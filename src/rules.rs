@@ -64,6 +64,8 @@ pub struct Deco {
     pub border_shader: String,
     /// Not a look, but it follows the same rules: the screen stays on while the window is in view (idle.rs).
     pub inhibit_idle: bool,
+    /// Nor is this one: screenshots, recordings and shared screens show a black box in its place.
+    pub hide_from_capture: bool,
 }
 
 impl Default for Deco {
@@ -96,6 +98,7 @@ impl Default for Deco {
             border_spin_ms: 0.0,
             border_shader: String::new(),
             inhibit_idle: false,
+            hide_from_capture: false,
         }
     }
 }
