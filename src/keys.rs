@@ -76,7 +76,16 @@ impl Uwc {
                 state.keys.taken.retain(|c| *c != code);
                 return if taken { FilterResult::Intercept(Take::Swallow) } else { FilterResult::Forward };
             }
-            match state.key_taken(mods_of(mods), &key) {
+            let take = state.key_taken(mods_of(mods), &key);
+            // Any key puts the list of binds away, and still does what it does. Escape only does that.
+            let sym = key.modified_sym();
+            let again = matches!(&take, Some(Take::Run(b)) if b.action == Action::ShowBinds);
+            let hide = !sym.is_modifier_key() && !again && state.notices.hide_binds();
+            if hide {
+                state.damage();
+            }
+            let take = if hide { take.or((sym == Keysym::Escape).then_some(Take::Swallow)) } else { take };
+            match take {
                 Some(take) => {
                     state.keys.taken.push(code);
                     FilterResult::Intercept(take)

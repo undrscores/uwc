@@ -9,7 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::kdl::{self, Node, Val};
+use crate::{
+    bindlist::BindLine,
+    kdl::{self, Node, Val},
+};
 use anyhow::{anyhow, bail, Context, Result};
 use smithay::input::keyboard::{xkb, Keysym};
 
@@ -94,6 +97,8 @@ pub enum Action {
     JumpHints,
     /// Switch to the next keyboard layout.
     NextLayout,
+    /// List the key binds on the screen, or stop doing so.
+    ShowBinds,
     /// Tile the tag in use with a layout (and keep it tiled), tile it once, stop tiling it, or step to
     /// the next layout (tiling.rs).
     Tile(crate::layout::Layout),
@@ -450,6 +455,8 @@ pub struct Config {
     pub mouse: Vec<MouseBind>,
     /// `mode "NAME" { }` sections.
     pub modes: Vec<(String, Vec<KeyBind>)>,
+    /// All of them, to show.
+    pub bind_lines: Vec<BindLine>,
     /// `gestures { }` entries; starts as the defaults and file entries replace per key.
     pub gestures: Vec<GestureEntry>,
     pub hooks: crate::hooks::Hooks,
@@ -626,6 +633,7 @@ impl Config {
             keys: Vec::new(),
             mouse: Vec::new(),
             modes: Vec::new(),
+            bind_lines: Vec::new(),
             gestures: default_gestures(),
             hooks: Default::default(),
             hot_zones: Vec::new(),
@@ -732,10 +740,14 @@ impl Config {
                 continue;
             };
             let mut keys = Vec::new();
+            cfg.bind_lines.retain(|l| l.mode.as_deref() != Some(name));
             for b in &n.kids {
                 let what = || format!("mode \"{name}\", bind `{}` (line {})", b.name, b.line);
                 match wrong.unless(parse_bind(b, cfg.mod_key).with_context(what)) {
-                    Some(Bind::Key(k)) => keys.push(k),
+                    Some(Bind::Key(k)) => {
+                        cfg.bind_lines.extend(BindLine::new(b, Some(name), cfg.mod_key));
+                        keys.push(k);
+                    }
                     Some(Bind::Mouse(_)) => wrong.add(format!("{}: only keys can be bound in a mode", what())),
                     None => {}
                 }
@@ -792,6 +804,7 @@ impl Config {
             Bind::Key(k) => self.keys.push(k),
             Bind::Mouse(m) => self.mouse.push(m),
         }
+        self.bind_lines.extend(BindLine::new(n, None, self.mod_key));
         Ok(())
     }
 
@@ -1232,6 +1245,9 @@ enum Bind {
 fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
     let (mods, key) = parse_combo(&n.name, mod_key)?;
     let act = n.kids.first().ok_or_else(|| anyhow!("needs an action in braces"))?;
+    if n.props.iter().any(|(p, v)| p == "title" && v.as_str().is_none()) {
+        bail!("`title` must be a text in quotes");
+    }
     let action = parse_action(act)?;
     let button = match key {
         "MouseLeft" => Some(BTN_LEFT),
@@ -1243,7 +1259,7 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
         _ => None,
     };
     if let Some(button) = button {
-        if let Some((p, _)) = n.props.first() {
+        if let Some((p, _)) = n.props.iter().find(|(p, _)| p != "title") {
             bail!("`{p}` is for keys, not mouse buttons");
         }
         return Ok(Bind::Mouse(MouseBind { mods, button, action }));
@@ -1253,12 +1269,12 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
         bail!("unknown key `{key}`");
     }
     let mut bind = KeyBind { mods, sym: lower(sym), action, when_locked: false, repeat: None };
-    for (p, v) in &n.props {
+    for (p, v) in n.props.iter().filter(|(p, _)| p != "title") {
         let on = v.as_bool().ok_or_else(|| anyhow!("`{p}` must be true or false"))?;
         match p.as_str() {
             "allow-when-locked" => bind.when_locked = on,
             "repeat" => bind.repeat = Some(on),
-            other => bail!("unknown bind property `{other}`; known: allow-when-locked, repeat"),
+            other => bail!("unknown bind property `{other}`; known: allow-when-locked, repeat, title"),
         }
     }
     // Whoever stands before a locked screen may not be you: nothing that touches your windows.
@@ -1331,6 +1347,7 @@ fn parse_action(n: &Node) -> Result<Action> {
         "toggle-shortcuts-inhibit" => Action::ToggleShortcutsInhibit,
         "jump-hints" => Action::JumpHints,
         "next-layout" => Action::NextLayout,
+        "show-binds" => Action::ShowBinds,
         "enter-mode" => {
             Action::EnterMode(strs()?.into_iter().next().ok_or_else(|| anyhow!("enter-mode needs a mode's name"))?)
         }

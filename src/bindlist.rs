@@ -1,0 +1,249 @@
+//! The key and mouse binds as people read them: for the list on the screen (`show-binds`, drawn by notice.rs) and
+//! for `uwc msg binds`. Binds that belong together (a key for each tag, a key for each direction) share a line.
+
+use crate::{
+    config::ModKey,
+    kdl::{Node, Val},
+};
+
+/// One bind of the config.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct BindLine {
+    /// The key mode it is in; null for the ones that always work.
+    pub mode: Option<String>,
+    /// The keys, with the modifier `Mod` stands for.
+    pub keys: String,
+    /// The action with its arguments, as in the config.
+    pub action: String,
+    /// What the config calls it (`title="..."`); "" keeps it off the screen.
+    pub title: Option<String>,
+}
+
+fn arg(v: &Val) -> String {
+    match v {
+        Val::Str(s) => s.clone(),
+        Val::Num(n) => n.to_string(),
+        Val::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+impl BindLine {
+    pub fn new(n: &Node, mode: Option<&str>, mod_key: ModKey) -> Option<BindLine> {
+        let act = n.kids.first()?;
+        let name = match mod_key {
+            ModKey::Super => "Super",
+            ModKey::Alt => "Alt",
+            ModKey::Ctrl => "Ctrl",
+            ModKey::Shift => "Shift",
+        };
+        let mut keys: Vec<&str> = n.name.split('+').map(|p| if p == "Mod" { name } else { p }).collect();
+        // Mod may be one that is there already.
+        let mut seen: Vec<&str> = Vec::new();
+        keys.retain(|k| {
+            !seen.contains(k) && {
+                seen.push(k);
+                true
+            }
+        });
+        let action: Vec<String> = std::iter::once(act.name.clone()).chain(act.args.iter().map(arg)).collect();
+        Some(BindLine {
+            mode: mode.map(str::to_string),
+            keys: keys.join("+"),
+            action: action.join(" "),
+            title: n.props.iter().find(|(k, _)| k == "title").map(|(_, v)| arg(v)),
+        })
+    }
+
+    /// The modifiers with their `+`, and the key.
+    fn split(&self) -> (&str, &str) {
+        self.keys.split_at(self.keys.rfind('+').map_or(0, |i| i + 1))
+    }
+
+    /// What it does, in words.
+    fn words(&self) -> String {
+        let (name, args) = self.action.split_once(' ').unwrap_or((&self.action, ""));
+        match name {
+            // The command says it all.
+            "spawn" | "spawn-sh" => args.to_string(),
+            _ => format!("{} {args}", name.replace('-', " ")).trim_end().to_string(),
+        }
+    }
+}
+
+/// How a key is called on the keyboard.
+fn key_name(k: &str) -> String {
+    let short = match k.to_ascii_lowercase().as_str() {
+        "slash" => "/",
+        "backslash" => "\\",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "comma" => ",",
+        "period" => ".",
+        "minus" => "-",
+        "equal" => "=",
+        "plus" => "+",
+        "semicolon" => ";",
+        "apostrophe" => "'",
+        "grave" => "`",
+        "return" => "Enter",
+        "escape" => "Esc",
+        "mouseleft" => "left button",
+        "mousemiddle" => "middle button",
+        "mouseright" => "right button",
+        "mouseback" => "back button",
+        "mouseforward" => "forward button",
+        _ => {
+            let k = k.strip_prefix("XF86").unwrap_or(k);
+            return if let Some(n) = k.strip_prefix("Switch_VT_") { format!("F{n}") } else { k.to_string() };
+        }
+    };
+    short.to_string()
+}
+
+/// Which binds share a line: the ones that differ only in a number or a direction, which the key has too.
+#[derive(PartialEq)]
+enum Series {
+    Number(u32),
+    Direction,
+}
+
+fn series(b: &BindLine) -> Option<Series> {
+    let last = b.action.rsplit(' ').next()?;
+    if matches!(last, "left" | "right" | "up" | "down") {
+        return Some(Series::Direction);
+    }
+    let key = b.split().1;
+    let digits = &key[key.rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1)..];
+    let n = digits.parse().ok()?;
+    (last == digits).then_some(Series::Number(n))
+}
+
+/// The lines for one mode (None: the binds that always work): keys and what they do.
+pub fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
+    let mut seen: Vec<&str> = Vec::new();
+    // Of binds with the same keys the first one works.
+    let mine: Vec<&BindLine> = binds
+        .iter()
+        .filter(|b| b.mode.as_deref() == mode)
+        .filter(|b| {
+            !seen.contains(&b.keys.as_str()) && {
+                seen.push(&b.keys);
+                true
+            }
+        })
+        .filter(|b| b.title.as_deref() != Some(""))
+        .collect();
+    let name = |b: &BindLine| b.action.split(' ').next().unwrap_or("").to_string();
+    let same = |a: &BindLine, b: &BindLine| {
+        let kind = |b: &BindLine| if b.title.is_some() { None } else { series(b).map(|s| s == Series::Direction) };
+        kind(a).is_some() && kind(a) == kind(b) && name(a) == name(b) && a.split().0 == b.split().0
+    };
+    let mut out = Vec::new();
+    for (i, b) in mine.iter().enumerate() {
+        if mine[..i].iter().any(|o| same(o, b)) {
+            continue;
+        }
+        let group: Vec<&BindLine> = mine[i..].iter().copied().filter(|o| std::ptr::eq(*o, *b) || same(o, b)).collect();
+        let mods = b.split().0;
+        let keys: Vec<String> = group.iter().map(|o| key_name(o.split().1)).collect();
+        let what = b.title.clone().unwrap_or_else(|| b.words());
+        out.push(match series(b) {
+            Some(Series::Number(first)) if group.len() > 2 && b.title.is_none() => {
+                let last = group.iter().filter_map(|o| series(o)).filter_map(|s| match s {
+                    Series::Number(n) => Some(n),
+                    _ => None,
+                });
+                let last = last.max().unwrap_or(first);
+                (format!("{mods}{}-{last}", keys[0]), format!("{} {first}-{last}", name(b).replace('-', " ")))
+            }
+            Some(Series::Direction) if group.len() > 1 => {
+                let arrows = ["Left", "Right", "Up", "Down"];
+                let (arrow, letters): (Vec<String>, Vec<String>) =
+                    keys.into_iter().partition(|k| arrows.contains(&k.as_str()));
+                let mut all = letters.join("/");
+                if arrow.len() == arrows.len() {
+                    all = format!("{all}{}arrows", if all.is_empty() { "" } else { "/" });
+                } else if !arrow.is_empty() {
+                    all = format!("{all}{}{}", if all.is_empty() { "" } else { "/" }, arrow.join("/"));
+                }
+                (format!("{mods}{all}"), name(b).replace('-', " "))
+            }
+            _ => (format!("{mods}{}", keys[0]), what),
+        });
+        // A pair of numbers is two lines.
+        if matches!(series(b), Some(Series::Number(_))) && group.len() == 2 {
+            out.push((format!("{mods}{}", keys_of(group[1])), group[1].words()));
+        }
+    }
+    out
+}
+
+fn keys_of(b: &BindLine) -> String {
+    key_name(b.split().1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(src: &str, mode: Option<&str>) -> Vec<BindLine> {
+        let nodes = crate::kdl::parse(src).unwrap();
+        nodes.iter().filter_map(|n| BindLine::new(n, mode, ModKey::Super)).collect()
+    }
+
+    #[test]
+    fn binds_that_belong_together_share_a_line() {
+        let binds = list(
+            r#"
+            Mod+T title="Terminal" { spawn "foot"; }
+            Mod+D { spawn "fuzzel" "--show"; }
+            Mod+1 { view-tag 1; }
+            Mod+Shift+1 { send-to-tag 1; }
+            Mod+2 { view-tag 2; }
+            Mod+Shift+2 { send-to-tag 2; }
+            Mod+3 { view-tag 3; }
+            Mod+H { focus-direction "left"; }
+            Mod+L { focus-direction "right"; }
+            Mod+Left { focus-direction "left"; }
+            Mod+Right { focus-direction "right"; }
+            Mod+Up { focus-direction "up"; }
+            Mod+Down { focus-direction "down"; }
+            Mod+bracketleft { view-back; }
+            Mod+T { close-window; }
+            Mod+X title="" { quit; }
+            Mod+0 { zoom-reset; }
+            Ctrl+Alt+XF86Switch_VT_1 { switch-vt 1; }
+            Ctrl+Alt+XF86Switch_VT_2 { switch-vt 2; }
+            Ctrl+Alt+XF86Switch_VT_12 { switch-vt 12; }
+            Mod+equal { zoom 1.25; }
+            Mod+MouseLeft { drag-move; }
+            "#,
+            None,
+        );
+        let got = rows(&binds, None);
+        let got: Vec<(&str, &str)> = got.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("Super+T", "Terminal"),
+                ("Super+D", "fuzzel --show"),
+                ("Super+1-3", "view tag 1-3"),
+                ("Super+Shift+1", "send to tag 1"),
+                ("Super+Shift+2", "send to tag 2"),
+                ("Super+H/L/arrows", "focus direction"),
+                ("Super+[", "view back"),
+                ("Super+0", "zoom reset"),
+                ("Ctrl+Alt+F1-12", "switch vt 1-12"),
+                ("Super+=", "zoom 1.25"),
+                ("Super+left button", "drag move"),
+            ]
+        );
+        assert!(rows(&binds, Some("resize")).is_empty());
+        let mode = list("H { resize-window \"left\"; }\nReturn { leave-mode; }", Some("resize"));
+        assert_eq!(
+            rows(&mode, Some("resize")),
+            [("H".into(), "resize window left".into()), ("Enter".into(), "leave mode".into())]
+        );
+    }
+}

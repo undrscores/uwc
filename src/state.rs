@@ -2066,6 +2066,10 @@ impl Uwc {
             }
             Action::ToggleOverview => self.toggle_overview(),
             Action::ToggleShortcutsInhibit => self.toggle_shortcuts_inhibit(),
+            Action::ShowBinds => {
+                self.notices.binds_shown = !self.notices.binds_shown;
+                self.damage();
+            }
             Action::JumpHints => self.hints_toggle(),
             Action::NextLayout => self.set_layout(None),
             Action::Tile(l) => self.tile_set(Some(*l)),

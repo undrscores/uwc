@@ -5482,6 +5482,29 @@ fn alt_tab_goes_through_the_windows_as_they_were_used() {
 }
 
 #[test]
+fn the_binds_can_be_listed() {
+    let config = r#"options { mod-key "Alt" }
+binds {
+    Mod+T title="Terminal" { spawn "foot" "-e" "htop"; }
+    Mod+MouseLeft title="Drag" { drag-move; }
+    Mod+X { nonsense; }
+}
+mode "resize" { H { resize-window "left"; } }"#;
+    let mut uwc = Uwc::start("binds", Some(config));
+    let got = uwc.cmd("binds")["binds"].clone();
+    let line = |mode: Value, keys: &str, action: &str, title: Value| serde_json::json!({"mode": mode, "keys": keys, "action": action, "title": title});
+    assert_eq!(
+        got,
+        serde_json::json!([
+            line(Value::Null, "Alt+T", "spawn foot -e htop", "Terminal".into()),
+            line(Value::Null, "Alt+MouseLeft", "drag-move", "Drag".into()),
+            line("resize".into(), "H", "resize-window left", Value::Null),
+        ]),
+        "the ones that work"
+    );
+}
+
+#[test]
 fn the_pointer_gets_out_of_the_way() {
     let config = "options { cursor-hide-typing true; }\nbinds { Mod+W { view-tag 1; } }";
     let mut uwc = Uwc::start("cursor-hide", Some(config));

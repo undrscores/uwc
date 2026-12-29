@@ -107,6 +107,8 @@ pub enum Request {
     /// Per-tag canvas bounds and windows (ids for previews, rects, icons) plus each monitor's view
     /// per tag: everything an overview strip / minimap needs, in canvas px.
     Minimap,
+    /// Every key and mouse bind.
+    Binds,
     Reload,
     Quit,
 }
@@ -164,6 +166,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("position OUTPUT X Y", "place an output next to the others (its top-left corner, logical px)"),
     ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
+    ("binds", "every key and mouse bind: its mode, keys, action and title"),
     ("reload | quit", ""),
 ];
 
@@ -341,6 +344,7 @@ impl Request {
             "home" => none(Request::Home)?,
             "back" | "forward" => none(Request::History { back: cmd == "back" })?,
             "minimap" => none(Request::Minimap)?,
+            "binds" => none(Request::Binds)?,
             "dpms" => {
                 let on = match args.first().copied() {
                     Some("on") => true,
@@ -593,6 +597,9 @@ pub enum Event {
         id: u32,
         options: Map<String, Value>,
     },
+    Binds {
+        binds: Vec<crate::bindlist::BindLine>,
+    },
     Rules {
         file: usize,
         ipc: usize,
@@ -747,6 +754,7 @@ mod tests {
             "position",
             "vrr",
             "minimap",
+            "binds",
             "reload",
             "quit",
         ] {
