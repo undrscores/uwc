@@ -3,8 +3,8 @@
 // parts it changes. It lives at -c FILE, else $UWC_CONFIG, else ~/.config/uwc/config.kdl.
 //
 // A config with a `binds` section replaces the whole default one, so copy this file to start from.
-// Theming: `include "colors.kdl"` splices in another file's nodes; `vars { accent "#00aaff" }` names
-// colors, used as "$accent" anywhere a color goes.
+// Theming: `include "colors.kdl"` splices in another file's nodes (with optional=true it need not be there);
+// `vars { accent "#00aaff" }` names colors, used as "$accent" anywhere a color goes.
 
 options {
     // mod-key "Super"          // what `Mod` means in binds: Super (default), Alt, Ctrl, Shift
@@ -113,7 +113,7 @@ options {
     // Maximizing (toggle-maximize, or an app's own button): the window fills what the screen shows of the canvas at
     // that moment, minus bars, and goes back to where it was afterwards. It stays on the canvas when the view moves on.
     maximize-gap 0              // canvas px around a maximized window
-    // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns, row) lays the
+    // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns, row, monocle) lays the
     // tag's windows out over what the screen shows now and keeps doing it as windows open and close; the area is fixed
     // on the canvas, so panning moves and resizes nothing (run `tile` again to re-anchor it where you are). A window
     // float (toggle-float, `open { float }` in a rule), or move or resize with the keys, leaves the layout; so does a
@@ -123,6 +123,7 @@ options {
     // `tile "row"` is an endless strip: windows side by side at full height, on past the edge of the screen, and the view
     // goes along with the keyboard focus. A new window opens right of the one in use. move-window left / right steps
     // a window along the row, resize-window, tile-ratio and the mouse make it wider or narrower.
+    // `tile "monocle"` gives every window the whole area, on top of each other: focus-direction steps through them.
     // `tile-once` arranges once and leaves the windows floating. `uwc msg tile ...` does the same from a
     // script. Not uwm's.
     tile-gap 12                 // px between the windows and the edge of the tile area
@@ -286,7 +287,7 @@ options {
 // }
 
 // What a tag has of its own: a name (for bars that show workspaces), the layout it starts with (master-stack, dwindle,
-// spiral, columns, row; see tile-gap above), the colour behind the canvas and the background shader.
+// spiral, columns, row, monocle; see tile-gap above), the colour behind the canvas and the background shader.
 // tag 2 {
 //     name "web"
 //     layout "row"
@@ -366,7 +367,7 @@ binds {
     Mod+E { toggle-fullscreen; }
     Mod+Shift+E { toggle-windowed-fullscreen; } // the program thinks it is fullscreen, its window stays as it is
     Mod+Shift+M { toggle-maximize; }    // fill what the screen shows, under the bar; again: back to where it was
-    // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns, row and off for the tag in
+    // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns, row, monocle and off for the tag in
     // use; windows tile over what the screen shows now. Mod+Shift+G floats or re-tiles the focused window.
     Mod+G { tile-cycle; }
     Mod+Alt+G { tile-once "master-stack"; }     // arrange once, then leave the windows floating

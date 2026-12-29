@@ -485,6 +485,18 @@ impl Uwc {
         row.get(at + 1).or_else(|| row.get(at.checked_sub(1)?)).copied()
     }
 
+    /// `focus-direction` where every window is in the same place: the one before or after it in the layout.
+    pub fn monocle_step(&self, id: u32, dir: Dir) -> Option<u32> {
+        let r = self.tile_region(self.client_index(id)?)?;
+        if self.tile_state(r)?.layout != Some(Layout::Monocle) {
+            return None;
+        }
+        let row = self.row(r);
+        let at = row.iter().position(|&x| x == id)?;
+        let next = if matches!(dir, Dir::Left | Dir::Up) { at.checked_sub(1) } else { Some(at + 1) };
+        row.get(next?).copied()
+    }
+
     /// `move-window` for a window in a row: past its neighbour. False if it is not in one, or the way is up or down.
     pub fn row_step(&mut self, id: u32, dir: Dir) -> bool {
         let by = match dir {

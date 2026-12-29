@@ -1681,6 +1681,9 @@ impl Uwc {
         let Some(cur) = self.focus.and_then(|id| self.client_index(id)) else {
             return self.focus_visible_cycle(true);
         };
+        if let Some(id) = self.monocle_step(self.clients[cur].id, dir) {
+            return self.focus_and_reveal(id);
+        }
         let r = self.clients[cur].rect();
         let from = (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
         let d = dir.vec();

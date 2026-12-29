@@ -137,7 +137,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("pan DX DY", "move the view by canvas px"),
     (
         "tile LAYOUT|off|cycle|once LAYOUT|ratio R|masters N",
-        "tile the tag in use: LAYOUT is master-stack, dwindle, spiral, columns or row; once arranges one time; ratio (0.1-0.9; in a row the width of the focused window, up to 1) and masters (1-16) change the layout",
+        "tile the tag in use: LAYOUT is master-stack, dwindle, spiral, columns, row or monocle; once arranges one time; ratio (0.1-0.9; in a row the width of the focused window, up to 1) and masters (1-16) change the layout",
     ),
     ("float ID | unfloat ID", "keep a window out of the tiling layouts / let it be tiled"),
     ("layout next|N", "switch the keyboard layout (0 is the first of input { keyboard { xkb-layout \"us,de\" } })"),
