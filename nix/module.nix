@@ -36,6 +36,7 @@ in
 
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ] ++ cfg.extraPackages;
+    environment.pathsToLink = [ "/share/uwc" ]; # config.def.kdl, the themes and shaders
     services.displayManager.sessionPackages = [ cfg.package ];
     systemd.packages = [ cfg.package ]; # uwc-session.service
 

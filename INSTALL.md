@@ -128,8 +128,8 @@ it exits non-zero if something would stop a session from starting.
 1. Switch to a free TTY (Ctrl+Alt+F3), log in and run `uwc-session`, or choose "uwc" in your display manager.
 2. You get an empty canvas with no bar. Mod is the Super key; Mod+Return (or Mod+T) opens `foot`, so have a terminal
    installed or change the bind. Mod+F1 shows the other binds; they are in `config.def.kdl` (installed as
-   `share/uwc/config.def.kdl`, e.g. `/usr/share/uwc/config.def.kdl`). Ctrl+Alt+Backspace quits, Ctrl+Alt+F1..F12
-   switch VTs.
+   `share/uwc/config.def.kdl`, e.g. in `/usr`, on NixOS in `/run/current-system/sw`). Ctrl+Alt+Backspace quits,
+   Ctrl+Alt+F1..F12 switch VTs.
 3. If the screen stays black or it exits at once, the reason is in `~/.local/state/uwc.log` (the run before is in
    `uwc.log.old`).
 

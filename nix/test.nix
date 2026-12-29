@@ -60,6 +60,7 @@ testers.runNixOSTest {
     print(machine.wait_until_succeeds(alice(f"busctl --user get-property {portal} AvailableSourceTypes")))
     # Without it swaylock takes no password.
     machine.succeed("test -e /etc/pam.d/swaylock")
+    machine.succeed("uwc -t -c /run/current-system/sw/share/uwc/config.def.kdl")
 
     # And when it is over, systemd knows that too.
     machine.succeed(alice("systemctl --user is-active graphical-session.target"))
