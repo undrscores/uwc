@@ -121,7 +121,7 @@ impl Uwc {
         if let smithay::input::pointer::CursorImageStatus::Surface(s) = &self.pointer_look.status {
             self.surface_frame(s, output);
         }
-        if let Some(icon) = &self.dnd_icon {
+        if let Some(icon) = &self.dnd.icon {
             self.surface_frame(&icon.surface, output);
         }
         for s in self.x11.menus.iter().filter_map(|w| w.surface.wl_surface()) {
