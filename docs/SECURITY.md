@@ -20,7 +20,7 @@ does not. Report problems privately to the repository owner rather than in a pub
   both image-capture families and the toplevel lists and export, virtual keyboard and pointer, input methods, data
   control, session lock, output, power and gamma management, workspaces, and security-context itself. It keeps what an
   ordinary app needs (xdg-shell, seat, clipboard and drag and drop through the data device, dmabuf, ...).
-  `tests/headless.rs` checks the list. A **new privileged global must hide itself from sandboxed clients** (a
+  `tests/headless/` checks the list. A **new privileged global must hide itself from sandboxed clients** (a
   smithay filter, or `can_view` on the `GlobalDispatch`, with `sandbox::is_sandboxed`). Not hidden, because
   they are not dangerous enough to break apps for: idle-notify, xdg-activation, pointer constraints, shortcuts
   inhibit. Screen sharing for a sandboxed app goes through the portal, which runs outside the sandbox.
@@ -40,7 +40,7 @@ does not. Report problems privately to the repository owner rather than in a pub
 
 - A client that sends hostile numbers (huge sizes, margins, offsets, strides) must not crash or corrupt uwc.
   Layer surface numbers are clamped; capture buffers are checked with overflow-safe arithmetic; X11 requests are
-  clamped; IPC numbers are bounded; IPC lines are capped; configs nest at most 32 blocks deep. `tests/headless.rs`
+  clamped; IPC numbers are bounded; IPC lines are capped; configs nest at most 32 blocks deep. `tests/headless/`
   runs hostile clients and IPC input, and every test fails if uwc logged a panic.
 - A lock screen cannot trap you: VT switching (Ctrl+Alt+F1..F12) works while the session is locked and while a
   client holds the shortcuts; every other bind is off.

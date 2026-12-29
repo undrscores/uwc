@@ -10,7 +10,7 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
 ## Build and test
 
 - `cargo build` must stay warning-free (`cargo clippy --all-targets` too). `cargo fmt` (rustfmt.toml: width 120).
-- `cargo test` runs the unit tests (canvas maths, KDL parser, config) and `tests/headless.rs`: each test spawns
+- `cargo test` runs the unit tests (canvas maths, KDL parser, config) and `tests/headless/` (a file per subject): each test spawns
   `uwc --headless` in its own `XDG_RUNTIME_DIR`, connects real Wayland clients (wayland-client) and reads state
   through the IPC socket. Add a check when fixing a bug. Never `pkill` by name; kill test processes by PID.
 - Tests must not touch the user's files: headless tests and `tests/nested.py` point `XDG_RUNTIME_DIR` and
@@ -33,7 +33,7 @@ uwm is awkward (the user said it need not be 1:1); `docs/STATUS.md` has the stat
   backend-independent logic (input, cursor, rendering, frame callbacks) out of it so the nested and headless runs
   exercise it.
 - `Uwc.backend` is taken out with `std::mem::take` when its renderer and the state are needed together. Check the
-  variant *before* taking it (`matches!`), or a mismatch silently leaves `Backend::None` behind; `tests/headless.rs`
+  variant *before* taking it (`matches!`), or a mismatch silently leaves `Backend::None` behind; `tests/headless/`
   checks `"backend"` in the IPC state for this.
 
 ## Conventions

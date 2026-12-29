@@ -194,6 +194,18 @@ pub const COMMANDS: &[(&str, &str)] = &[
 ];
 
 impl Request {
+    /// The window it is about, which must be there.
+    pub fn window(&self) -> Option<u32> {
+        use Request as R;
+        match self {
+            R::GetWindow(w) | R::Focus(w) | R::Summon(w) | R::Send(w, _) | R::Close(w) => Some(*w),
+            R::Move(w, ..) | R::Resize(w, ..) | R::Float(w, _) | R::Pin(w, _) | R::Above(w, _) => Some(*w),
+            R::Minimize(w, _) | R::Fullscreen(w, _) | R::WindowedFullscreen(w) | R::Maximize(w, _) => Some(*w),
+            R::Urgent(w, _) | R::WindowScale(w, _) => Some(*w),
+            _ => None,
+        }
+    }
+
     pub fn parse(line: &str) -> Result<Request, String> {
         let line = line.trim();
         let mut it = line.split_whitespace();
@@ -221,7 +233,7 @@ impl Request {
         let flag = |i: usize| -> Result<bool, String> {
             match args.get(i).copied() {
                 None | Some("0" | "false") => Ok(false),
-                Some("1") | Some("true") => Ok(true),
+                Some("1" | "true") => Ok(true),
                 Some(a) => Err(format!("`{cmd}` takes 0 or 1 here, got `{a}`")),
             }
         };

@@ -3,7 +3,7 @@
 
 Runs uwc's winit backend inside Xvfb with Mesa's software renderer, opens windows and layer surfaces with
 examples/paint, moves the X pointer with xdotool (winit delivers it as real input) and reads what was drawn
-from screenshots. Covers what tests/headless.rs cannot: drawing, zoom, pinned windows, fullscreen stacking,
+from screenshots. Covers what tests/headless/ cannot: drawing, zoom, pinned windows, fullscreen stacking,
 and pointer hit-testing (sloppy focus shows what is under the pointer).
 
     cargo build --examples --bins

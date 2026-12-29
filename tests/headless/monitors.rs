@@ -1,0 +1,345 @@
+//! Several monitors: where they are, off and on, night lights, refresh rates.
+
+use super::*;
+
+#[test]
+fn multiple_monitors_share_the_canvas() {
+    let mut uwc = Uwc::start_screens("multi", "1000x600,1000x600");
+    let mut c = uwc.connect();
+    let _a = c.window("A", 300, 200);
+    let s = uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+
+    // Two outputs tiled left to right; the pointer's monitor is the focused one.
+    let ms = s["monitors"].as_array().unwrap();
+    assert_eq!(ms.len(), 2);
+    assert_eq!((num(&ms[0]["width"]), num(&ms[1]["x"])), (1000.0, 1000.0));
+    assert_eq!(ms[0]["focused"], true);
+    assert_eq!(ms[1]["focused"], false);
+
+    // A pan moves only the pointer's monitor's view; the window follows the monitor that
+    // shows it.
+    uwc.ok("pan 700 0");
+    let s = uwc.wait("monitor 1 panned", |s| s["monitors"][0]["viewport"]["x"] == 700.0);
+    assert_eq!(s["monitors"][1]["viewport"]["x"], 0.0, "the other monitor keeps its view");
+    uwc.wait("the pan to settle", |s| s["monitors"][0]["view_moving"] == false);
+    assert_eq!(win(&uwc.state(), "A")["monitor"], "HEADLESS-2");
+}
+
+fn focused_monitor(s: &Value) -> String {
+    s["selmon"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn monitors_go_where_the_config_puts_them() {
+    let mut uwc = Uwc::start_full(
+        "mon-config",
+        Some("options { hot-zone-delay-ms 0 }\nmonitor \"HEADLESS-1\" { position 0 600 }\nmonitor \"HEADLESS-2\" { position 200 0; scale 2 }"),
+        &std::env::temp_dir().join(format!("uwc-test-{}-mon-config/state", std::process::id())),
+        "1000x600,1600x1200,500x400",
+    );
+    let s = uwc.state();
+    // The third has no position: right of the rightmost, level with it.
+    assert_eq!(
+        places(&s),
+        [
+            ("HEADLESS-1".into(), 0, 600, 1000, 600),
+            ("HEADLESS-2".into(), 200, 0, 800, 600),
+            ("HEADLESS-3".into(), 1000, 600, 500, 400)
+        ]
+    );
+    // Clients that stitch outputs together (grim, portals) are told the same.
+    let a = Arranger::new(&uwc);
+    let mut at: Vec<_> = a.state.logical.values().copied().collect();
+    at.sort();
+    assert_eq!(at, [(0, 600, 1000, 600), (200, 0, 800, 600), (1000, 600, 500, 400)]);
+    let mut at: Vec<_> = a.state.geometry.values().copied().collect();
+    at.sort();
+    assert_eq!(at, [(0, 600), (200, 0), (1000, 600)]);
+
+    // The pointer starts in the middle of the first one, crosses up into the second where there is one,
+    // and stops at the edge where there is none.
+    let mut p = Pointer::new(&uwc);
+    assert_eq!(cursor(&uwc.state()), (500.0, 900.0));
+    assert_eq!(p.by(&mut uwc, 0.0, -400.0), (500.0, 500.0));
+    assert_eq!(focused_monitor(&uwc.state()), "HEADLESS-2");
+    assert_eq!(p.by(&mut uwc, -400.0, 0.0), (200.0, 500.0), "the left edge of the second");
+    p.by(&mut uwc, 0.0, 200.0);
+    assert_eq!(p.by(&mut uwc, -150.0, 0.0), (50.0, 700.0));
+    assert_eq!(p.by(&mut uwc, 0.0, -300.0), (50.0, 600.0), "nothing above the first here");
+    assert_eq!(p.by(&mut uwc, 1200.0, 0.0), (1250.0, 600.0));
+    assert_eq!(focused_monitor(&uwc.state()), "HEADLESS-3");
+    // An absolute device never lands beside the screens.
+    p.p.motion_absolute(1, 0, 0, 1000, 1000);
+    p.p.frame();
+    p.c.sync();
+    let c = cursor(&uwc.state());
+    assert_eq!(c, (200.0, 0.0), "the top-left corner of the box is on no monitor");
+}
+
+#[test]
+fn a_client_can_arrange_the_monitors() {
+    let mut uwc = Uwc::start_screens("arrange", "1000x600,800x600");
+    let mut a = Arranger::new(&uwc);
+    assert_eq!((a.head("HEADLESS-1").position, a.head("HEADLESS-2").position), ((0, 0), (1000, 0)));
+    let one = Want { name: "HEADLESS-1", ..Want::default() };
+    let two = Want { name: "HEADLESS-2", ..Want::default() };
+
+    // The second above the first. The pointer stays where it was on its monitor.
+    let mut p = Pointer::new(&uwc);
+    p.by(&mut uwc, 100.0, 0.0);
+    let heads = a.state.heads.len();
+    assert!(a.configure(true, &[Want { at: Some((0, 600)), ..one }, Want { at: Some((0, 0)), ..two }]));
+    assert_eq!(places(&uwc.state())[1].1, 1000, "a test changes nothing");
+    assert!(a.configure(false, &[Want { at: Some((0, 600)), ..one }, Want { at: Some((0, 0)), ..two }]));
+    a.sync();
+    let s = uwc.state();
+    assert_eq!(places(&s), [("HEADLESS-1".into(), 0, 600, 1000, 600), ("HEADLESS-2".into(), 0, 0, 800, 600)]);
+    assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-1", (600.0, 900.0)));
+    assert_eq!((a.head("HEADLESS-1").position, a.head("HEADLESS-2").position), ((0, 600), (0, 0)));
+    assert_eq!(a.state.heads.len(), heads, "the same heads, updated");
+
+    // Applying what is there already is no news (kanshi applies again on every `done`).
+    let dones = a.state.dones;
+    assert!(a.configure(false, &[Want { at: Some((0, 600)), ..one }, Want { at: Some((0, 0)), ..two }]));
+    a.sync();
+    assert_eq!(a.state.dones, dones);
+
+    // Monitors that would overlap are pushed right, also when it is a scale that makes one grow.
+    uwc.ok("position HEADLESS-1 0 0");
+    uwc.ok("position HEADLESS-2 500 100");
+    assert_eq!(places(&uwc.state())[1].1, 1000);
+    uwc.ok("scale HEADLESS-1 2");
+    let at = places(&uwc.state());
+    assert_eq!((at[0].3, at[0].4, at[1].1, at[1].2), (500, 300, 500, 100), "half the size, so there is room");
+    // Nonsense is refused.
+    assert!(!a.configure(false, &[Want { at: Some((i32::MAX, 0)), ..one }]));
+    assert!(uwc.cmd("position HEADLESS-9 0 0")["error"].as_str().is_some());
+    assert!(uwc.cmd("mode HEADLESS-1 640 480")["error"].as_str().is_some());
+}
+
+#[test]
+fn a_monitor_can_be_turned_off_and_on_again() {
+    use zwlr_layer_shell_v1::Layer as L;
+    use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity as K};
+    let mut uwc = Uwc::start_screens("mon-off", "1000x600,800x600");
+    let mut a = Arranger::new(&uwc);
+    let (one, two) = (Want { name: "HEADLESS-1", ..Want::default() }, Want { name: "HEADLESS-2", ..Want::default() });
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+
+    // On the second monitor: the pointer, a view that was panned, a pinned window and a bar.
+    let mut p = Pointer::new(&uwc);
+    p.by(&mut uwc, 800.0, 0.0);
+    assert_eq!(focused_monitor(&uwc.state()), "HEADLESS-2");
+    uwc.ok("set view-ms 0");
+    uwc.ok("pan 250 40");
+    c.layer("bar", L::Top, Anchor::Top | Anchor::Left | Anchor::Right, (0, 30), 30, K::None);
+    assert_eq!(num(&uwc.state()["monitors"][1]["work_area"]["y"]), 30.0);
+
+    // Off: its bar is closed, the pointer comes back to a screen, its head stays (disabled).
+    assert!(a.configure(false, &[one.clone(), Want { off: true, ..two }]));
+    a.sync();
+    c.sync();
+    let s = uwc.state();
+    assert_eq!(places(&s), [("HEADLESS-1".into(), 0, 0, 1000, 600)]);
+    assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-1", (999.0, 300.0)));
+    assert_eq!(c.app.layers_closed, 1);
+    assert!(!a.head("HEADLESS-2").enabled && a.head("HEADLESS-1").enabled);
+    // The last one cannot be turned off.
+    assert!(!a.configure(false, &[Want { off: true, ..one }, Want { off: true, ..two }]));
+    assert!(!a.configure(false, &[Want { off: true, ..one }]));
+
+    // On again: its view is as it was.
+    assert!(a.configure(false, &[one.clone(), two.clone()]));
+    a.sync();
+    let s = uwc.state();
+    assert_eq!(places(&s)[1], ("HEADLESS-2".into(), 1000, 0, 800, 600));
+    let vp = &s["monitors"][1]["viewport"];
+    assert_eq!((num(&vp["x"]), num(&vp["y"])), (250.0, 40.0));
+    assert!(a.head("HEADLESS-2").enabled);
+    // Turning off the one before the pointer's keeps the pointer's monitor right.
+    p.by(&mut uwc, 100.0, 0.0);
+    let s = uwc.state();
+    assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-2", (1099.0, 300.0)));
+    assert!(a.configure(false, &[Want { off: true, ..one }, two]));
+    let s = uwc.state();
+    assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-2", (99.0, 300.0)));
+}
+
+#[test]
+fn losing_the_only_monitor_is_survived() {
+    let on = "options { view-ms 0 }";
+    let mut uwc = Uwc::start("mon-none", Some(on));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let mut p = Pointer::new(&uwc);
+    uwc.ok("pan 120 0");
+    let config = uwc.dir.join("config.kdl");
+
+    // All gone (a monitor that is switched off or unplugged): nothing to show, but everything goes on.
+    std::fs::write(&config, format!("{on}\nmonitor \"HEADLESS-1\" {{ off }}")).unwrap();
+    uwc.wait("no monitor", |s| s["monitors"].as_array().unwrap().is_empty());
+    p.by(&mut uwc, 30.0, 30.0);
+    p.p.button(1, 0x110, wl_pointer::ButtonState::Pressed);
+    p.p.button(1, 0x110, wl_pointer::ButtonState::Released);
+    p.p.frame();
+    p.c.sync();
+    for cmd in ["pan 10 0", "zoom 1.5", "overview", "home", "view 2", "view 1", "tile master-stack", "tile off"] {
+        uwc.cmd(cmd);
+    }
+    let mut c2 = uwc.connect();
+    let _b = c2.window("B", 200, 100);
+    uwc.wait("B", |s| s["windows"].as_array().unwrap().len() == 2);
+
+    // And back, with its view.
+    std::fs::write(&config, on).unwrap();
+    let s = uwc.wait("the monitor", |s| s["monitors"].as_array().unwrap().len() == 1);
+    assert_eq!(num(&s["monitors"][0]["viewport"]["x"]), 120.0);
+    assert_eq!(cursor(&s), (500.0, 300.0));
+    assert_eq!(s["windows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_night_light_sets_the_color_ramps_of_a_monitor() {
+    let mut uwc = Uwc::start_screens("gamma", "1000x600,800x600");
+    let white = |uwc: &mut Uwc| -> Vec<Option<Vec<i64>>> {
+        let s = uwc.state();
+        let percent = |v: &Value| v.as_array().unwrap().iter().map(|x| (num(x) * 100.0).round() as i64).collect();
+        let of = |m: &Value| m["white_point"].is_array().then(|| percent(&m["white_point"]));
+        s["monitors"].as_array().unwrap().iter().map(of).collect()
+    };
+    let mut l = Lights::new(&uwc);
+    let one = l.gamma(0);
+    assert_eq!((l.state.size, l.state.failed), (Some(256), 0));
+    assert_eq!(white(&mut uwc), [None, None], "nothing set yet");
+    one.set_gamma(lights::file(&uwc, &lights::ramps([1.0, 0.8, 0.6])).as_fd());
+    l.sync();
+    assert_eq!(white(&mut uwc), [Some(vec![100, 80, 60]), None]);
+    // One at a time.
+    let mut other = Lights::new(&uwc);
+    let second = other.gamma(0);
+    assert_eq!((other.state.size, other.state.failed), (None, 1));
+    second.set_gamma(lights::file(&uwc, &lights::ramps([0.1, 0.1, 0.1])).as_fd());
+    other.sync();
+    assert_eq!(white(&mut uwc), [Some(vec![100, 80, 60]), None], "the one that failed changes nothing");
+    // It stays when the monitor is set up differently, and is over when the client goes.
+    uwc.ok("scale HEADLESS-1 2");
+    assert_eq!(white(&mut uwc)[0], Some(vec![100, 80, 60]));
+    one.destroy();
+    l.sync();
+    assert_eq!(white(&mut uwc), [None, None]);
+    let again = other.gamma(1);
+    again.set_gamma(lights::file(&uwc, &lights::ramps([1.0, 0.5, 0.2])).as_fd());
+    other.sync();
+    assert_eq!(white(&mut uwc), [None, Some(vec![100, 50, 20])]);
+    drop(other);
+    uwc.wait("normal colors when the client died", |s| s["monitors"][1]["white_point"].is_null());
+    // What is not three ramps is an error, a pipe too (reading one could take forever).
+    let bad = l.gamma(0);
+    bad.set_gamma(lights::file(&uwc, &[0; 100]).as_fd());
+    assert!(l.queue.roundtrip(&mut l.state).is_err());
+    let mut l = Lights::new(&uwc);
+    let (pipe, _keep) = std::io::pipe().unwrap();
+    l.gamma(0).set_gamma(pipe.as_fd());
+    assert!(l.queue.roundtrip(&mut l.state).is_err());
+    uwc.state();
+}
+
+#[test]
+fn clients_can_turn_a_monitor_off_and_on() {
+    let mut uwc = Uwc::start_screens("power", "1000x600,800x600");
+    let powered = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        (s["monitors"][0]["powered"].as_bool().unwrap(), s["monitors"][1]["powered"].as_bool().unwrap())
+    };
+    let mut l = Lights::new(&uwc);
+    let second = l.power(1);
+    assert_eq!(l.state.power, [true], "it is told how things are");
+    second.set_mode(lights::Mode::Off);
+    l.sync();
+    assert_eq!((powered(&mut uwc), l.state.power.clone()), ((true, false), vec![true, false]));
+    // Another client, and IPC, change it: everyone who asked hears of it, once.
+    let mut other = Lights::new(&uwc);
+    let same = other.power(1);
+    assert_eq!(other.state.power, [false]);
+    same.set_mode(lights::Mode::On);
+    other.sync();
+    uwc.ok("dpms off");
+    uwc.ok("dpms off");
+    l.sync();
+    other.sync();
+    assert_eq!(l.state.power, [true, false, true, false]);
+    assert_eq!(other.state.power, [false, true, false]);
+    assert_eq!(powered(&mut uwc), (false, false));
+    // Input wakes them, but not letting go of a key.
+    uwc.ok("key up 30");
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (true, true));
+    // One that is off next to one that is on is meant to be.
+    uwc.ok("dpms off HEADLESS-2");
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (true, false));
+    // By a key, on the lock screen too; the key's own release does not wake them.
+    uwc.ok("key down 125");
+    uwc.ok("key down 42");
+    uwc.tap(25);
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("key up 42");
+    uwc.ok("key up 125");
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("set wake-on-input false");
+    uwc.tap(30);
+    assert_eq!(powered(&mut uwc), (false, false));
+    uwc.ok("dpms on");
+    // The output goes away.
+    let mut a = Arranger::new(&uwc);
+    assert!(a.configure(
+        false,
+        &[Want { name: "HEADLESS-1", ..Want::default() }, Want { name: "HEADLESS-2", off: true, ..Want::default() }]
+    ));
+    l.sync();
+    assert_eq!(l.state.power_failed, 1);
+    let _third = l.power(1);
+    assert_eq!(l.state.power_failed, 2, "an output that is not there any more");
+}
+
+#[test]
+fn a_monitor_has_a_variable_refresh_rate_when_asked() {
+    let mut uwc = Uwc::start_full(
+        "vrr",
+        Some("monitor \"HEADLESS-1\" { vrr \"fullscreen\" }"),
+        &std::env::temp_dir().join(format!("uwc-test-{}-vrr/state", std::process::id())),
+        "1000x600,800x600",
+    );
+    let vrr = |uwc: &mut Uwc| -> Vec<(String, bool)> {
+        let s = uwc.state();
+        let of = |m: &Value| (m["vrr"].as_str().unwrap().to_string(), m["vrr_active"].as_bool().unwrap());
+        s["monitors"].as_array().unwrap().iter().map(of).collect()
+    };
+    let (fullscreen, on, off) = ("fullscreen".to_string(), "on".to_string(), "off".to_string());
+    let mut c = uwc.connect();
+    let _w = c.window("game", 300, 200);
+    let id = win(&uwc.wait("game", |s| s["windows"][0]["title"] == "game"), "game")["id"].clone();
+    assert_eq!(vrr(&mut uwc), [(fullscreen.clone(), false), (off.clone(), false)]);
+    uwc.ok(&format!("fullscreen {id}"));
+    uwc.wait("on with a fullscreen window", |s| s["monitors"][0]["vrr_active"] == true);
+    uwc.ok("view 2");
+    uwc.wait("off when it is not in view", |s| s["monitors"][0]["vrr_active"] == false);
+    uwc.ok("vrr HEADLESS-2 on");
+    uwc.wait("always on", |s| s["monitors"][1]["vrr_active"] == true);
+    // Monitor settings programs see "on" and can change it; "fullscreen" is not theirs to lose.
+    let mut a = Arranger::new(&uwc);
+    assert_eq!((a.head("HEADLESS-1").adaptive_sync, a.head("HEADLESS-2").adaptive_sync), (false, true));
+    let want = |name, vrr| Want { name, vrr: Some(vrr), ..Want::default() };
+    assert!(a.configure(false, &[want("HEADLESS-1", false), want("HEADLESS-2", false)]));
+    uwc.wait("off again", |s| s["monitors"][1]["vrr_active"] == false);
+    assert_eq!(vrr(&mut uwc), [(fullscreen, false), (off, false)]);
+    a.sync();
+    assert!(!a.head("HEADLESS-2").adaptive_sync);
+    assert!(a.configure(false, &[want("HEADLESS-1", true)]));
+    uwc.wait("on", |s| s["monitors"][0]["vrr_active"] == true);
+    assert_eq!(vrr(&mut uwc)[0].0, on);
+}

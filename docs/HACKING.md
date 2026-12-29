@@ -25,7 +25,7 @@ cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
 src/main.rs        CLI, event loop, signals, config watching
 src/canvas.rs      Viewport maths (pure, unit-tested), tag constants
-src/config.rs      config model, includes/vars, binds, validation
+src/config/        the config: reading a file and its includes (mod.rs), actions, binds, gestures, devices and monitors
 src/options.rs     every option once: name, field, range -> parsing, set, get
 src/kdl.rs         the KDL subset parser (a port of uwm's kdl.h)
 src/state.rs       Uwc state: windows, tags, viewport, focus, actions
@@ -109,7 +109,10 @@ src/titles.rs      titles over windows when zoomed far out
 src/toplevel_drag.rs  xdg-toplevel-drag: torn-off browser tabs
 src/widgets.rs     windows that are part of the canvas (`open { widget }`)
 src/backend/       udev (real session), winit (nested), headless (tests)
-tests/headless.rs  end-to-end: spawn uwc --headless, connect real wayland clients, drive over IPC
+tests/headless/    end-to-end, a file per subject: spawn uwc --headless, connect real wayland clients, drive over IPC
+                   (server.rs is the uwc under test, client.rs the client, events.rs what the client hears)
+tests/nested.py    drawing and real pointer input: uwc nested in Xvfb, pixels read back
+tests/real.py      the same with real programs
 ```
 
 ## Window previews in a shell
