@@ -6,15 +6,10 @@ use std::{ffi::OsString, sync::Arc, time::Instant};
 use smithay::{
     backend::renderer::element::Id,
     desktop::{PopupManager, Window},
-    input::{
-        keyboard::{KeyboardHandle, XkbConfig},
-        pointer::{CursorImageStatus, PointerHandle},
-        Seat, SeatState,
-    },
+    input::{keyboard::KeyboardHandle, pointer::PointerHandle, Seat, SeatState},
     output::Output,
     reexports::{
         calloop::{LoopHandle, LoopSignal},
-        wayland_protocols_wlr::output_power_management::v1::server::zwlr_output_power_v1::ZwlrOutputPowerV1,
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -22,24 +17,14 @@ use smithay::{
         },
     },
     utils::{Logical, Point, Rectangle, Size},
-    wayland::{
-        compositor::{CompositorClientState, CompositorState},
-        dmabuf::{DmabufGlobal, DmabufState},
-        output::OutputManagerState,
-        selection::data_device::DataDeviceState,
-        shell::{
-            wlr_layer::WlrLayerShellState,
-            xdg::{decoration::XdgDecorationState, XdgShellState},
-        },
-        shm::ShmState,
-        socket::ListeningSocketSource,
-    },
+    wayland::{compositor::CompositorClientState, socket::ListeningSocketSource},
 };
 
 use crate::{
     backend::Backend,
     canvas::{lowest_tag, Viewport, ALLTAGS, TAGCOUNT},
     config::{Action, Config, Dir},
+    drag::Drag,
     ipc::Ipc,
 };
 
@@ -93,72 +78,6 @@ impl Fx {
     }
 }
 
-/// A window that closed, kept while it fades out (`close-ms`): its content captured at close (a
-/// memory buffer, `k` px per window px), drawn where the window would be now with the decoration it
-/// closed with. Visual only: never hit-tested, focused, saved or reported over IPC.
-pub struct Ghost {
-    pub buffer: smithay::backend::renderer::element::memory::MemoryRenderBuffer,
-    /// The buffer's pixel density: buffer px per window px.
-    pub k: f64,
-    /// The window's geometry size (window px) and place on the canvas (or its pinned screen spot).
-    pub size: Size<i32, Logical>,
-    pub canvas: Point<f64, Logical>,
-    pub pin: Option<Point<f64, Logical>>,
-    pub pin_mon: usize,
-    /// The window's own scale on the canvas.
-    pub scale: f64,
-    pub fullscreen: bool,
-    pub fs_mon: usize,
-    /// Between what it is drawn.
-    pub plane: Plane,
-    /// The options with its rules applied, and whether it had focus, when it closed.
-    pub deco: crate::rules::Deco,
-    pub focused: bool,
-    /// Fade-out state: opacity heads to 0, size to `shrink_to` (a window's `open_scale`, the open animation reversed).
-    pub alpha: f64,
-    pub scale_fx: f64,
-    pub shrink_to: f64,
-    pub fade_ms: f64,
-    /// Ids for the dim, backdrop, border and shadow shader elements.
-    pub deco_ids: [Id; 4],
-    /// What was blurred behind it.
-    pub blur: Option<crate::blur::WindowBlur>,
-}
-
-impl Ghost {
-    /// Whether the ghost is drawn on monitor `m` (like `Uwc::visible_on` for the window).
-    pub fn visible_on(&self, m: usize) -> bool {
-        if self.fullscreen {
-            return m == self.fs_mon;
-        }
-        if self.pin.is_some() {
-            return m == self.pin_mon;
-        }
-        true
-    }
-
-    /// Where it is drawn now, like `Uwc::place` for a window: canvas windows follow the viewport
-    /// and the view's zoom; pinned and fullscreen ones are fixed to the screen. The fade shrinks
-    /// it about the centre, as the open animation's grow does.
-    pub fn place(&self, vp: Viewport) -> Place {
-        if self.fullscreen {
-            return Place { origin: (0.0, 0.0).into(), zoom: 1.0, on_canvas: false };
-        }
-        let (mut origin, mut zoom) = match self.pin {
-            Some(p) => (p, self.scale),
-            None => (vp.canvas_to_screen((self.canvas.x, self.canvas.y)).into(), vp.zoom * self.scale),
-        };
-        origin = (
-            origin.x + self.size.w as f64 * zoom * (1.0 - self.scale_fx) / 2.0,
-            origin.y + self.size.h as f64 * zoom * (1.0 - self.scale_fx) / 2.0,
-        )
-            .into();
-        zoom *= self.scale_fx;
-        Place { origin, zoom, on_canvas: self.pin.is_none() }
-    }
-}
-
-/// A toplevel window and where it sits on the canvas.
 /// What a client is: a Wayland xdg-shell toplevel, or an X11 window through Xwayland.
 #[derive(Clone)]
 pub enum Shell {
@@ -167,6 +86,7 @@ pub enum Shell {
     X11(Box<smithay::xwayland::xwm::X11Surface>),
 }
 
+/// A toplevel window and where it sits on the canvas.
 pub struct Client {
     pub id: u32,
     pub shell: Shell,
@@ -362,61 +282,6 @@ pub enum Gesture {
     Zoom { last: f64 },
 }
 
-/// A touchpad or touch pan that was let go while moving: the view keeps gliding, slowing down
-/// (`pan-momentum-ms`). Screen px per second, on monitor `mon`.
-#[derive(Debug, Clone, Copy)]
-pub struct Fling {
-    pub mon: usize,
-    pub vx: f64,
-    pub vy: f64,
-}
-
-/// Which side owns a selection target (clipboard, primary): a wayland client, an X11 client
-/// (via the Xwayland bridge), or nobody.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelectionOwner {
-    None,
-    Wayland,
-    X11,
-}
-
-/// Index of a selection target in `Uwc::selection_owner`.
-pub fn sel_idx(ty: smithay::wayland::selection::SelectionTarget) -> usize {
-    match ty {
-        smithay::wayland::selection::SelectionTarget::Clipboard => 0,
-        smithay::wayland::selection::SelectionTarget::Primary => 1,
-    }
-}
-
-/// What a pointer drag with Mod held is doing.
-#[derive(Debug, Clone, Copy)]
-pub enum Drag {
-    /// `start` is the pointer's screen position when the drag began, `orig` the window's position
-    /// then (canvas px, or screen px for a pinned window).
-    Move {
-        id: u32,
-        start: Point<f64, Logical>,
-        orig: Point<f64, Logical>,
-    },
-    Resize {
-        id: u32,
-        start: Point<f64, Logical>,
-        orig: Size<i32, Logical>,
-        edges: crate::resize::Edges,
-    },
-    Pan,
-    /// Resizing a tile moves its region's main split, or changes its own share of a row: `ratio0` is what that was
-    /// when the drag began.
-    TileResize {
-        id: u32,
-        region: crate::tiling::Region,
-        start: Point<f64, Logical>,
-        ratio0: f64,
-        /// Screen px per canvas px of the window being dragged.
-        zoom: f64,
-    },
-}
-
 /// Where a window is drawn: its geometry's top-left on the screen (logical px), and screen px per
 /// window px. Canvas windows follow the viewport; pinned and fullscreen ones are fixed to the screen
 /// and never zoomed.
@@ -436,9 +301,6 @@ pub struct WindowHit {
     pub origin: Point<f64, Logical>,
     pub location: Point<f64, Logical>,
 }
-
-/// Screen px the pointer moves before it is dragging: less is a shaky click.
-pub const DRAG_THRESHOLD: f64 = 8.0;
 
 /// When windows are drawn, front to back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -549,121 +411,75 @@ impl Monitor {
     }
 }
 
+/// Ids of the drawn elements there is only one of.
+pub struct Ids {
+    pub background: Id,
+    /// The rect behind a fullscreen window (`fullscreen-bg`).
+    pub fullscreen_bg: Id,
+}
+
+/// Numbers that only go up.
+pub struct Stamps {
+    pub next_id: u32,
+    /// How often a window got the keyboard.
+    pub uses: u64,
+    /// Counts minimize calls, so the newest minimized window comes back first.
+    pub minimized: u32,
+}
+
 pub struct Uwc {
+    /// smithay's state for the protocols it speaks for us.
+    pub globals: crate::globals::Globals,
+    pub x11: crate::xwayland::X11,
+    pub idle: crate::idle::Idle,
+    pub captures: crate::capture::Captures,
+    pub buffers: crate::sync::Buffers,
+    pub session: crate::session::Remembered,
+    pub config_file: crate::config::ConfigFile,
+    pub pointer_look: crate::cursor::Look,
+    pub drag: crate::drag::Dragging,
+    pub buttons: crate::held::Buttons,
+    pub coast: crate::coast::Coast,
+    pub kb: crate::kblayout::KbLayout,
+    pub ghosts: crate::ghosts::Ghosts,
+    pub shaders: crate::deco::UserShaders,
+    pub blur: crate::blur::Blur,
+    pub pacing: crate::presentation::Pacing,
+    pub away: crate::monitors::Away,
+    pub outputs: crate::output_management::Outputs,
+    pub dnd: crate::dnd::Dnd,
+    pub ids: Ids,
+    pub stamps: Stamps,
+
     pub start_time: Instant,
     pub extras: crate::extras::Extras,
-    pub ext_capture: crate::ext_capture::ExtCapture,
     pub display_handle: DisplayHandle,
     pub loop_handle: LoopHandle<'static, Uwc>,
     pub loop_signal: LoopSignal,
     pub socket_name: OsString,
 
-    pub compositor_state: CompositorState,
-    pub xdg_shell_state: XdgShellState,
-    pub shm_state: ShmState,
-    #[allow(dead_code)] // held so the global stays alive
-    pub xdg_decoration_state: XdgDecorationState,
-    #[allow(dead_code)]
-    pub output_manager_state: OutputManagerState,
-    pub seat_state: SeatState<Uwc>,
-    pub data_device_state: DataDeviceState,
     pub popups: PopupManager,
     pub seat: Seat<Uwc>,
-    pub layer_shell_state: WlrLayerShellState,
-    /// Rules added over IPC (`rule { ... }`), until the next reload.
-    pub ipc_rules: Vec<crate::rules::Rule>,
     pub workspaces: crate::workspace::WorkspaceState,
     pub toplevels: crate::toplevels::ForeignToplevels,
-    pub export: crate::export::ToplevelExport,
-    pub screencopy: crate::screencopy::Screencopy,
-    /// xdg-activation-v1 (apps asking for focus).
-    pub activation_state: smithay::wayland::xdg_activation::XdgActivationState,
-    /// ext-idle-notify-v1 (idle daemons); its timers are reset by real input.
-    pub idle_notifier: smithay::wayland::idle_notify::IdleNotifierState<Uwc>,
     /// ext-session-lock-v1 (lock screen clients).
     pub session_lock: crate::sessionlock::SessionLock,
-    /// zwp-pointer-constraints-v1 (games, 3D apps); held so the global stays alive.
-    #[allow(dead_code)]
-    pub pointer_constraints: smithay::wayland::pointer_constraints::PointerConstraintsState,
-    /// zwp-relative-pointer-manager-v1 (the deltas a locked pointer hands over); held so the
-    /// global stays alive.
-    #[allow(dead_code)]
-    pub relative_pointer: smithay::wayland::relative_pointer::RelativePointerManagerState,
-    /// xwayland-shell-v1, so X11 windows can associate a wl_surface.
-    pub xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState,
-    /// The X11 window manager, once Xwayland is up.
-    pub xwm: Option<smithay::xwayland::X11Wm>,
-    /// Keeps the Xwayland server source in the loop (dropping it would stop the server).
-    #[allow(dead_code)]
-    pub xwayland: Option<smithay::reexports::calloop::RegistrationToken>,
-    /// `DISPLAY` for the programs uwc starts, once it has an X server.
-    pub x11_display: Option<String>,
-    /// Override-redirect X11 windows (menus, tooltips): drawn on top, not managed.
-    pub or_windows: Vec<crate::xwayland::OrWindow>,
-    /// X11 windows get to know their place on the screen soon (`x11_sync`).
-    pub x11_armed: bool,
-    /// zwp-pointer-gestures-v1 (clients that want touchpad gestures); held so the global stays
-    /// alive.
-    #[allow(dead_code)]
-    pub pointer_gestures: smithay::wayland::pointer_gestures::PointerGesturesState,
-    /// zwp-text-input-v3 (clients that accept IME input); held so the global stays alive.
-    #[allow(dead_code)]
-    pub text_input: smithay::wayland::text_input::TextInputManagerState,
-    /// zwp-input-method-v2 (the IME itself); held so the global stays alive.
-    #[allow(dead_code)]
-    pub input_method: smithay::wayland::input_method::InputMethodManagerState,
     /// The IME's popups (candidate lists), drawn on top.
     pub ime_popups: Vec<smithay::wayland::input_method::PopupSurface>,
-    /// zwlr-output-management-v1 (kanshi, wdisplays).
-    pub output_management: crate::output_management::OutputManagement,
-    /// zwlr-output-power-management-v1 (swayidle): held so the global stays alive.
-    #[allow(dead_code)]
-    /// The `zwlr_output_power_v1`s there are, with the name of the output each is about.
-    pub output_powers: Vec<(ZwlrOutputPowerV1, String)>,
-    /// The color ramps clients set (gamma.rs).
-    pub gamma: Vec<crate::gamma::Control>,
-    #[allow(dead_code)] // held so the global stays alive
-    pub idle_inhibit: smithay::wayland::idle_inhibit::IdleInhibitManagerState,
-    /// The surfaces with a live zwp-idle-inhibitor-v1 object (one each); one that is in view pauses the idle
-    /// notifications.
-    pub idle_inhibitors: Vec<WlSurface>,
-    /// The idle notifications are paused now.
-    pub idle_inhibited: bool,
-    /// Frames the output has drawn (with damage), for screencopy's copy_with_damage.
-    pub frames_drawn: u64,
     /// The layer surface that has the keyboard (a launcher, a lock screen), over any window focus.
     pub layer_focus: Option<WlSurface>,
-    pub dmabuf_state: DmabufState,
-    /// linux-drm-syncobj-v1 (explicit sync), when the GPU supports it.
-    pub syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
-    pub dmabuf_global: Option<DmabufGlobal>,
-    /// The render node and formats output captures can be written to as dmabufs; set by the udev backend.
-    pub capture_dmabuf: Option<crate::capture::DmabufOffer>,
     pub backend: Backend,
 
     pub config: Config,
-    pub config_path: Option<std::path::PathBuf>,
-    pub config_error: Option<String>,
     pub notices: crate::notice::Notices,
     pub marks: crate::marks::Marks,
-    pub config_rev: u32,
 
     /// Bottom to top.
     pub clients: Vec<Client>,
-    /// Windows that closed, fading out (`close-ms`).
-    pub ghosts: Vec<Ghost>,
-    /// Last frames captured when a close was asked for (the client may destroy its surface before
-    /// its toplevel, leaving nothing to capture then), used when the window goes.
-    pub pending_ghosts: std::collections::HashMap<u32, Ghost>,
     pub focus: Option<u32>,
-    pub next_id: u32,
     /// The monitors. Each is another camera onto the one canvas, with its own view of every tag, somewhere
     /// in the global input space (monitors.rs).
     pub monitors: Vec<Monitor>,
-    /// Monitors that went away, for their views when they come back.
-    pub gone_monitors: Vec<Monitor>,
-    /// Connected outputs that are turned off: not monitors, but heads a client can turn on again.
-    pub off_outputs: Vec<Output>,
     /// The monitor the pointer is on: where view actions (pan, zoom, overview, bookmarks) apply.
     pub cur: usize,
     /// The tags in use (shared by all monitors) and the ones shown before.
@@ -671,122 +487,34 @@ pub struct Uwc {
     pub prev_tagset: u32,
     /// Pointer position in the global input space (logical px).
     pub cursor: Point<f64, Logical>,
-    /// What the client under the pointer asked the pointer to look like.
-    pub cursor_status: CursorImageStatus,
-    /// The xcursor theme, loaded lazily per image.
-    pub cursor_theme: crate::cursor::CursorTheme,
-    pub cursor_presence: crate::cursor::Presence,
     /// The window switcher, while it is up.
     pub switcher: Option<crate::switcher::Switcher>,
     /// The app-id `toggle-app` last started a program for.
     pub app_started: Option<(String, std::time::Instant)>,
-    /// The windows that move along with the one being dragged.
-    pub drag_along: crate::group::Along,
-    /// The picture being drawn is for a capture, not for the screen.
-    pub capturing: bool,
     /// Scrolling that has not come to a whole notch yet (wheel.rs).
     pub scrolled: crate::wheel::Scrolled,
     /// See `turn_changed`.
     pub touched: bool,
-    /// How often a window got the keyboard.
-    pub uses: u64,
-    pub drag: Option<Drag>,
     /// The touchpad gesture in progress, when it is ours.
     pub gesture: Option<Gesture>,
-    pub fling: Option<Fling>,
-    /// The keyboard layout each window last had (`per-window-layout`).
-    pub window_layouts: std::collections::HashMap<u32, usize>,
-    /// The active keyboard layout: (index, name, count).
-    pub layout: (usize, String, usize),
-    /// Caps Lock and Num Lock as IPC last heard, and the keyboard lights as they were last set.
-    pub locks: smithay::input::keyboard::ModifiersState,
-    leds: smithay::input::keyboard::LedState,
     pub hot: crate::hotzones::HotState,
     /// Each tag's tiling layout (tiling.rs).
     pub tiling: crate::tiling::Tiling,
-    /// Alignment lines drawn while a window is dragged (snap.rs).
-    pub guides: crate::snap::Guides,
     /// Hint mode (`jump-hints`) while it is up.
     pub hints: Option<crate::hints::Hints>,
-    /// `drag_motion` is running (see `pointer_motion_to`).
-    pub in_drag_motion: bool,
-    /// The recent speed of a pan gesture (screen px/s) and when it was last sampled.
-    pub pan_vel: (f64, f64),
-    pub pan_sampled: Instant,
     pub touch: crate::touch::TouchState,
-    /// What the pointer's pressed button holds (held.rs), and the pen near a tablet (tablet.rs).
-    pub press: Option<crate::held::Held>,
     pub pen: Option<crate::tablet::Pen>,
-    /// What a drag-and-drop shows under the pointer.
-    pub dnd_icon: Option<crate::dnd::DndIcon>,
-    /// Windows that go along with a drag-and-drop (toplevel_drag.rs).
-    pub toplevel_drags: crate::toplevel_drag::ToplevelDrags,
     /// Which keys uwc took, what repeats, and the key mode (keys.rs).
     pub keys: crate::keys::Keys,
-    pub selection_owner: [SelectionOwner; 2],
-    pub primary_selection: smithay::wayland::selection::primary_selection::PrimarySelectionState,
-    /// Pointer position at the previous step of a pan drag.
-    pub drag_last: Point<f64, Logical>,
-    /// A mouse bind took the press, so the matching release is swallowed too.
-    pub consumed_press: bool,
     /// Whoever waits for `pick-window`: an IPC connection (pick.rs).
     pub picking: Option<u32>,
-    /// The running drag was asked for by a client (xdg move/resize request): its press already reached
-    /// the client, so the release must too, or the client's implicit grab never ends.
-    pub drag_from_client: bool,
-    /// Pointer buttons currently held (as the compositor saw them).
-    pub buttons_down: Vec<u32>,
     /// Bumped on anything that changes how decorations look, so the damage tracker redraws them.
     pub deco_commit: smithay::backend::renderer::utils::CommitCounter,
     /// Set by anything that needs a new frame.
     pub redraw: bool,
     /// Counts zoom changes, so only the last of a burst settles.
     pub scale_gen: u64,
-    #[allow(dead_code)] // held so the globals stay alive
-    pub fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState,
-    #[allow(dead_code)]
-    pub viewporter_state: smithay::wayland::viewporter::ViewporterState,
-    /// wp_presentation, wp_fifo_v1 and wp_commit_timing_v1 (presentation.rs); held so the globals stay alive.
-    #[allow(dead_code)]
-    pub presentation_state: smithay::wayland::presentation::PresentationState,
-    #[allow(dead_code)]
-    pub fifo_state: smithay::wayland::fifo::FifoManagerState,
-    #[allow(dead_code)]
-    pub commit_timing_state: smithay::wayland::commit_timing::CommitTimingManagerState,
-    /// wp_security_context_v1 (sandbox.rs); held so the global stays alive.
-    #[allow(dead_code)]
-    pub security_context_state: smithay::wayland::security_context::SecurityContextState,
-    /// CLOCK_MONOTONIC, the clock presentation timestamps are given on.
-    pub present_clock: crate::presentation::PresentClock,
-    /// A timer for a commit that waits for a time is pending / a hidden window's fifo barrier is queued.
-    pub commit_timer_armed: bool,
-    /// Textures the background blur keeps between frames (blur.rs).
-    pub blur: crate::blur::BlurCache,
-    /// ext-background-effect-v1: the surfaces that asked for blur behind them (background_effect.rs).
-    pub bg_effect: std::collections::HashMap<WlSurface, crate::background_effect::BgEffect>,
-    /// Texture keys for blur.rs beyond window ids (layer surfaces, ghosts).
-    pub next_blur_key: u32,
-    #[allow(dead_code)] // held so the global stays alive
-    pub alpha_modifier: smithay::wayland::alpha_modifier::AlphaModifierState,
-    #[allow(dead_code)] // held so the global stays alive
-    pub toplevel_icon: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager,
-    pub slow_armed: bool,
-    /// Counts minimize calls, so the newest minimized window comes back first.
-    pub minimize_stamp: u32,
-    /// Compiled user shaders by kind and file (None: it failed), and why the failed ones failed
-    /// (by the path as written in the config). Cleared when the config is applied.
-    pub user_shaders: std::collections::HashMap<
-        (crate::deco::UserShader, std::path::PathBuf),
-        Option<(smithay::backend::renderer::gles::GlesPixelProgram, bool)>,
-    >,
-    pub shader_errors: std::collections::BTreeMap<String, String>,
-    pub background_id: Id,
     pub pictures: crate::picture::Pictures,
-    /// Remembered windows no window has claimed yet (session restore), and the last text written.
-    pub session_pool: Vec<crate::session::SavedWindow>,
-    pub session_written: Option<String>,
-    /// The rect behind a fullscreen window (`fullscreen-bg`).
-    pub fullscreen_bg_id: Id,
     /// Set while drawing a frame that is part of an animation: the backend asks for the next one.
     pub animating: bool,
     /// When the eased view move last stepped.
@@ -835,148 +563,74 @@ impl Uwc {
         Uwc::output_power_new(&dh);
         Uwc::pointer_warp_new(&dh);
         Uwc::toplevel_drag_new(&dh);
-        let primary_selection = smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Uwc>(&dh);
-        let extras = crate::extras::Extras::new(&dh, &primary_selection);
+        let globals = crate::globals::Globals::new(&dh, seat_state);
+        let extras = crate::extras::Extras::new(&dh, &globals.primary_selection);
 
         // zwlr-output-management-v1 (kanshi, wdisplays): the manager global.
         dh.create_global::<Uwc, smithay::reexports::wayland_protocols_wlr::output_management::v1::server::zwlr_output_manager_v1::ZwlrOutputManagerV1, ()>(4, ());
 
         Ok(Uwc {
+            x11: Default::default(),
+            idle: crate::idle::Idle::new(&dh, loop_handle.clone()),
+            captures: crate::capture::Captures::new(&dh),
+            buffers: Default::default(),
+            session: Default::default(),
+            config_file: crate::config::ConfigFile { path: config_path, error: None, rev: 1, ipc_rules: Vec::new() },
+            pointer_look: crate::cursor::Look::new(&config),
+            drag: Default::default(),
+            buttons: Default::default(),
+            coast: Default::default(),
+            kb: Default::default(),
+            ghosts: Default::default(),
+            shaders: Default::default(),
+            blur: Default::default(),
+            pacing: Default::default(),
+            away: Default::default(),
+            outputs: Default::default(),
+            dnd: Default::default(),
+            ids: Ids { background: Id::new(), fullscreen_bg: Id::new() },
+            stamps: Stamps { next_id: 1, uses: 0, minimized: 0 },
+            globals,
             start_time: Instant::now(),
             extras,
-            ext_capture: crate::ext_capture::ExtCapture::new(&dh),
-            compositor_state: CompositorState::new_v6::<Uwc>(&dh),
-            xdg_shell_state: XdgShellState::new::<Uwc>(&dh),
-            shm_state: ShmState::new::<Uwc>(&dh, vec![]),
-            xdg_decoration_state: XdgDecorationState::new::<Uwc>(&dh),
-            output_manager_state: OutputManagerState::new_with_xdg_output::<Uwc>(&dh),
-            data_device_state: DataDeviceState::new::<Uwc>(&dh),
-            primary_selection,
             popups: PopupManager::default(),
-            layer_shell_state: WlrLayerShellState::new_with_filter::<Uwc, _>(&dh, |c| !crate::sandbox::is_sandboxed(c)),
-            ipc_rules: Vec::new(),
             workspaces: crate::workspace::WorkspaceState::new(&dh),
             toplevels: crate::toplevels::ForeignToplevels::new(&dh),
-            export: crate::export::ToplevelExport::new(&dh),
-            screencopy: crate::screencopy::Screencopy::new(&dh),
-            activation_state: smithay::wayland::xdg_activation::XdgActivationState::new::<Uwc>(&dh),
-            idle_notifier: smithay::wayland::idle_notify::IdleNotifierState::new(&dh, loop_handle.clone()),
             session_lock: crate::sessionlock::SessionLock::new(&dh),
-            pointer_constraints: smithay::wayland::pointer_constraints::PointerConstraintsState::new::<Uwc>(&dh),
-            relative_pointer: smithay::wayland::relative_pointer::RelativePointerManagerState::new::<Uwc>(&dh),
-            xwayland_shell: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Uwc>(&dh),
-            xwm: None,
-            xwayland: None,
-            x11_display: None,
-            or_windows: Vec::new(),
-            x11_armed: false,
-            pointer_gestures: smithay::wayland::pointer_gestures::PointerGesturesState::new::<Uwc>(&dh),
-            text_input: smithay::wayland::text_input::TextInputManagerState::new::<Uwc>(&dh),
-            input_method: smithay::wayland::input_method::InputMethodManagerState::new::<Uwc, _>(&dh, |c| {
-                !crate::sandbox::is_sandboxed(c)
-            }),
             ime_popups: Vec::new(),
-            output_management: Default::default(),
-            output_powers: Vec::new(),
-            gamma: Vec::new(),
-            idle_inhibit: smithay::wayland::idle_inhibit::IdleInhibitManagerState::new::<Uwc>(&dh),
-            idle_inhibitors: Vec::new(),
-            idle_inhibited: false,
-            frames_drawn: 0,
             layer_focus: None,
-            dmabuf_state: DmabufState::new(),
-            syncobj_state: None,
-            dmabuf_global: None,
-            capture_dmabuf: None,
             backend: Backend::None,
-            cursor_status: CursorImageStatus::default_named(),
-            cursor_theme: crate::cursor::CursorTheme::new(&config.cursor_theme, config.cursor_size),
-            cursor_presence: Default::default(),
             switcher: None,
-            uses: 0,
             app_started: None,
             touched: true,
             scrolled: Default::default(),
-            capturing: false,
-            drag_along: Default::default(),
-            seat_state,
             seat,
             display_handle: dh.clone(),
             loop_handle,
             loop_signal,
             socket_name,
             config,
-            config_path,
-            config_error: None,
             notices: Default::default(),
             marks: Default::default(),
-            config_rev: 1,
             clients: Vec::new(),
-            ghosts: Vec::new(),
-            pending_ghosts: Default::default(),
             focus: None,
-            next_id: 1,
             monitors: Vec::new(),
-            gone_monitors: Vec::new(),
-            off_outputs: Vec::new(),
             cur: 0,
             tagset: 1,
             prev_tagset: 1,
             cursor: (0.0, 0.0).into(),
-            drag: None,
             gesture: None,
-            fling: None,
-            window_layouts: Default::default(),
-            layout: (0, String::new(), 1),
-            locks: Default::default(),
-            leds: Default::default(),
             hot: Default::default(),
             tiling: Default::default(),
-            guides: Default::default(),
             hints: None,
-            in_drag_motion: false,
-            pan_vel: (0.0, 0.0),
-            pan_sampled: Instant::now(),
             touch: Default::default(),
-            press: None,
             pen: None,
-            dnd_icon: None,
-            toplevel_drags: Default::default(),
             keys: Default::default(),
-            selection_owner: [SelectionOwner::None; 2],
-            drag_last: (0.0, 0.0).into(),
-            consumed_press: false,
             picking: None,
-            drag_from_client: false,
-            buttons_down: Vec::new(),
             deco_commit: Default::default(),
             redraw: true,
-            minimize_stamp: 0,
             scale_gen: 0,
-            fractional_scale_state: smithay::wayland::fractional_scale::FractionalScaleManagerState::new::<Uwc>(&dh),
-            viewporter_state: smithay::wayland::viewporter::ViewporterState::new::<Uwc>(&dh),
-            presentation_state: smithay::wayland::presentation::PresentationState::new::<Uwc>(
-                &dh,
-                smithay::reexports::rustix::time::ClockId::Monotonic as u32,
-            ),
-            fifo_state: smithay::wayland::fifo::FifoManagerState::new::<Uwc>(&dh),
-            commit_timing_state: smithay::wayland::commit_timing::CommitTimingManagerState::new::<Uwc>(&dh),
-            security_context_state: crate::sandbox::create_state(&dh),
-            present_clock: crate::presentation::PresentClock::new(),
-            commit_timer_armed: false,
-            blur: Default::default(),
-            bg_effect: Default::default(),
-            next_blur_key: 0x4000_0000,
-            alpha_modifier: smithay::wayland::alpha_modifier::AlphaModifierState::new::<Uwc>(&dh),
-            toplevel_icon: smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager::new::<Uwc>(&dh),
-            slow_armed: false,
-            fullscreen_bg_id: Id::new(),
-            user_shaders: Default::default(),
-            shader_errors: Default::default(),
-            background_id: Id::new(),
             pictures: Default::default(),
-            session_pool: Vec::new(),
-            session_written: None,
             animating: false,
             anim_stepped: Instant::now(),
             ipc,
@@ -1076,7 +730,7 @@ impl Uwc {
     /// Whether the window is drawn anywhere at all.
     /// What output captures may be written into besides shm: only with `capture-dmabuf` on and a udev backend.
     pub fn dmabuf_offer(&self) -> Option<&crate::capture::DmabufOffer> {
-        self.config.capture_dmabuf.then_some(self.capture_dmabuf.as_ref()).flatten()
+        self.config.capture_dmabuf.then_some(self.captures.dmabuf.as_ref()).flatten()
     }
 
     pub fn visible(&self, c: &Client) -> bool {
@@ -1237,7 +891,7 @@ impl Uwc {
 
     /// `with_viewport`, on monitor `m`.
     pub fn with_viewport_on(&mut self, m: usize, f: impl FnOnce(&mut Viewport, crate::canvas::Area)) {
-        self.fling = None;
+        self.coast.fling = None;
         let area = self.work_area_of(m);
         let tagset = self.tagset;
         if let Some(mon) = self.monitors.get_mut(m) {
@@ -1256,7 +910,7 @@ impl Uwc {
 
     /// `with_viewport_eased`, on monitor `m`.
     pub fn with_viewport_eased_on(&mut self, m: usize, f: impl FnOnce(&mut Viewport, crate::canvas::Area)) {
-        self.fling = None;
+        self.coast.fling = None;
         if self.config.view_ms <= 0.0 {
             return self.with_viewport_on(m, f);
         }
@@ -1324,11 +978,11 @@ impl Uwc {
 
     /// Something is easing (a view, a window, or a closing window fading out).
     pub fn anim_running(&self) -> bool {
-        self.fling.is_some()
+        self.coast.fling.is_some()
             || self.edge_pan_velocity().is_some()
             || self.monitors.iter().any(|m| m.target.is_some())
             || self.clients.iter().any(|c| !c.fx.at_rest())
-            || !self.ghosts.is_empty()
+            || !self.ghosts.fading.is_empty()
             || self.layers_fading()
             || self.picture_fading()
     }
@@ -1350,92 +1004,6 @@ impl Uwc {
         let layers = self.step_layers(dt);
         let picture = self.step_picture(dt);
         view || fx || ghosts || layers || picture
-    }
-
-    /// While a canvas window is dragged with the pointer against a screen edge: the view's velocity.
-    fn edge_pan_velocity(&self) -> Option<(f64, f64)> {
-        let Some(Drag::Move { id, start, .. }) = self.drag else { return None };
-        let i = self.client_index(id)?;
-        let c = &self.clients[i];
-        // Taking hold of a window by its title bar at the edge is not pushing against it yet.
-        let moved = self.cursor - start;
-        if c.pin.is_some() || c.fullscreen || c.maximized.is_some() || moved.x.hypot(moved.y) < DRAG_THRESHOLD {
-            return None;
-        }
-        let v = crate::canvas::edge_pan_velocity(
-            {
-                let p = self.cursor - self.origin_of(self.cur);
-                (p.x, p.y)
-            },
-            self.screen_size(),
-            self.config.edge_pan_size,
-            self.config.edge_pan_speed,
-        );
-        // An edge with another monitor beyond it is for crossing, not for pushing against.
-        let o = self.outer_edges();
-        let v = (
-            if (v.0 < 0.0 && !o.left) || (v.0 > 0.0 && !o.right) { 0.0 } else { v.0 },
-            if (v.1 < 0.0 && !o.top) || (v.1 > 0.0 && !o.bottom) { 0.0 } else { v.1 },
-        );
-        (v != (0.0, 0.0)).then_some(v)
-    }
-
-    /// Dragging a window against a screen edge carries the view along: the view pans towards the
-    /// edge and the window stays under the pointer.
-    fn step_edge_pan(&mut self, dt: f64) -> bool {
-        let Some((vx, vy)) = self.edge_pan_velocity() else { return false };
-        let z = self.viewport().zoom;
-        let (dx, dy) = (vx * dt / z, vy * dt / z);
-        self.with_viewport(|v, _| v.pan_canvas(dx, dy));
-        if let Some(Drag::Move { orig, .. }) = &mut self.drag {
-            orig.x += dx;
-            orig.y += dy;
-        }
-        // Re-apply the drag at the unchanged pointer position: the window follows the view.
-        self.pointer_motion_to(self.cursor, 0);
-        true
-    }
-
-    /// A pan gesture moved the view by `(dx, dy)` screen px: remember how fast.
-    pub fn pan_sample(&mut self, dx: f64, dy: f64) {
-        let now = Instant::now();
-        let dt = now.duration_since(self.pan_sampled).as_secs_f64().clamp(0.001, 0.1);
-        self.pan_sampled = now;
-        let (ix, iy) = (dx / dt, dy / dt);
-        self.pan_vel = (self.pan_vel.0 * 0.6 + ix * 0.4, self.pan_vel.1 * 0.6 + iy * 0.4);
-    }
-
-    /// A pan gesture ended: if the fingers were still moving, the view carries on.
-    pub fn pan_release(&mut self) {
-        let (vx, vy) = std::mem::take(&mut self.pan_vel);
-        let fresh = self.pan_sampled.elapsed().as_secs_f64() < 0.08;
-        if self.config.pan_momentum_ms > 0.0 && fresh && vx.hypot(vy) > 150.0 {
-            if !self.anim_running() {
-                self.begin_anim();
-            }
-            self.fling = Some(Fling { mon: self.cur, vx, vy });
-            self.damage();
-        }
-    }
-
-    /// The view glides on after a fling, losing speed by the same fraction per time.
-    fn step_fling(&mut self, dt: f64) -> bool {
-        let Some(mut f) = self.fling else { return false };
-        let tau = (self.config.pan_momentum_ms / 1000.0 / 4.0).max(1e-3);
-        let k = (-dt / tau).exp();
-        f.vx *= k;
-        f.vy *= k;
-        if f.vx.hypot(f.vy) < 8.0 || f.mon >= self.monitors.len() {
-            self.fling = None;
-            return false;
-        }
-        let tagset = self.tagset;
-        self.monitors[f.mon].overview = None;
-        self.monitors[f.mon].viewport_mut(tagset).pan_screen(f.vx * dt, f.vy * dt);
-        self.fling = Some(f);
-        self.refresh_pointer();
-        self.damage();
-        true
     }
 
     /// Windows' open, move and tag fades close in on rest, each by the same fraction per time, or (`bounce`) as if
@@ -1483,33 +1051,6 @@ impl Uwc {
             self.redraw = true;
         }
         if finished && !moving {
-            self.ipc.dirty = true;
-        }
-        moving
-    }
-
-    /// Closing windows and layer surfaces fade out, each by the same fraction per time as the other eases, windows
-    /// shrinking towards `open_scale` (the open animation reversed). Gone once fully transparent.
-    fn step_ghosts(&mut self, dt: f64) -> bool {
-        if self.ghosts.is_empty() {
-            return false;
-        }
-        let mut moving = false;
-        for g in &mut self.ghosts {
-            let k = 1.0 - (-dt / (g.fade_ms / 1000.0 / 4.0).max(1e-4)).exp();
-            g.alpha -= g.alpha * k;
-            g.scale_fx += (g.shrink_to - g.scale_fx) * k;
-            if g.alpha < 0.01 {
-                g.alpha = 0.0;
-            } else {
-                moving = true;
-            }
-        }
-        self.ghosts.retain(|g| g.alpha > 0.0);
-        // The fade changes how the shader elements look without changing their geometry.
-        self.deco_commit.increment();
-        self.redraw = true;
-        if !moving {
             self.ipc.dirty = true;
         }
         moving
@@ -1579,41 +1120,6 @@ impl Uwc {
         self.set_focus(id, true);
     }
 
-    /// Read the keyboard layout in use from xkb into the cache IPC reports: (index, name, how many).
-    /// Called after anything that can change it (a key, `set_layout`, a new keymap).
-    pub fn refresh_layout(&mut self) {
-        let kb = self.keyboard();
-        let info = kb.with_xkb_state(self, |ctx| {
-            let xkb = ctx.xkb().lock().unwrap();
-            let i = xkb.active_layout();
-            (i.0 as usize, xkb.layout_name(i).to_string(), xkb.layouts().count())
-        });
-        if info != self.layout {
-            self.layout = info;
-            self.ipc.dirty = true;
-        }
-        let locks = kb.modifier_state();
-        if (locks.caps_lock, locks.num_lock) != (self.locks.caps_lock, self.locks.num_lock) {
-            self.ipc.dirty = true;
-        }
-        self.locks = locks;
-        let leds = kb.led_state();
-        if leds != self.leds {
-            self.leds = leds;
-            self.backend.set_leds(leds);
-        }
-    }
-
-    /// Switch to layout `n`, or the next one.
-    pub fn set_layout(&mut self, n: Option<usize>) {
-        let kb = self.keyboard();
-        kb.with_xkb_state(self, |mut ctx| match n {
-            Some(n) => ctx.set_layout(smithay::input::keyboard::Layout(n as u32)),
-            None => ctx.cycle_next_layout(),
-        });
-        self.refresh_layout();
-    }
-
     /// Give a client keyboard focus, optionally raising it (sloppy focus does not).
     pub fn set_focus(&mut self, id: Option<u32>, raise: bool) {
         if id.and_then(|id| self.client_index(id)).is_some_and(|i| self.clients[i].widget) {
@@ -1623,12 +1129,12 @@ impl Uwc {
         let old = self.focus;
         if changed && self.config.per_window_layout {
             // Each window keeps the layout it was typed in.
-            let (cur, _, count) = self.layout.clone();
+            let (cur, _, count) = self.kb.layout.clone();
             if let Some(o) = old {
-                self.window_layouts.insert(o, cur);
+                self.kb.of_windows.insert(o, cur);
             }
             if let Some(n) = id {
-                let want = self.window_layouts.get(&n).copied().unwrap_or(0).min(count.saturating_sub(1));
+                let want = self.kb.of_windows.get(&n).copied().unwrap_or(0).min(count.saturating_sub(1));
                 if want != cur {
                     self.set_layout(Some(want));
                 }
@@ -1649,8 +1155,8 @@ impl Uwc {
             self.clients.push(c);
         }
         if let Some(i) = id.and_then(|id| self.client_index(id)).filter(|_| changed) {
-            self.uses += 1;
-            self.clients[i].used = self.uses;
+            self.stamps.uses += 1;
+            self.clients[i].used = self.stamps.uses;
         }
         if changed && id.is_some() {
             self.run_hook(crate::hooks::Hook::Focus, id.and_then(|id| self.client_index(id)));
@@ -1774,7 +1280,7 @@ impl Uwc {
             // The last frame for the fade-out: the client may destroy its surface before its
             // toplevel, leaving nothing to capture when the destroy arrives.
             if let Some(g) = self.closing_ghost(i) {
-                self.pending_ghosts.insert(id, g);
+                self.ghosts.pending.insert(id, g);
             }
             match &self.clients[i].shell {
                 Shell::Wayland(w) => {
@@ -1799,9 +1305,9 @@ impl Uwc {
         // asked for, else one captured now if the surface is still alive (skipped without a
         // renderer, so closing stays instant headless).
         let idle = !self.anim_running();
-        let g = self.pending_ghosts.remove(&self.clients[i].id).or_else(|| self.closing_ghost(i));
+        let g = self.ghosts.pending.remove(&self.clients[i].id).or_else(|| self.closing_ghost(i));
         if let Some(g) = g {
-            self.ghosts.push(g);
+            self.ghosts.fading.push(g);
             if idle {
                 self.begin_anim();
             }
@@ -1829,12 +1335,13 @@ impl Uwc {
             self.focus = None;
             self.focus_client(next);
         }
-        if let Some(Drag::Move { id: d, .. } | Drag::Resize { id: d, .. } | Drag::TileResize { id: d, .. }) = self.drag
+        if let Some(Drag::Move { id: d, .. } | Drag::Resize { id: d, .. } | Drag::TileResize { id: d, .. }) =
+            self.drag.what
         {
             if d == id {
-                self.drag = None;
+                self.drag.what = None;
                 // Whoever got the press gets the release: the program, or nobody.
-                self.consumed_press = !std::mem::take(&mut self.drag_from_client);
+                self.buttons.consumed = !std::mem::take(&mut self.drag.from_client);
             }
         }
         self.carry_forget(id);
@@ -1912,18 +1419,18 @@ impl Uwc {
     /// After a panic in a handler: drop what was half done (drags, gestures, hint mode, held
     /// touches) so the next event starts clean, and redraw.
     pub fn recover_after_panic(&mut self) {
-        self.drag = None;
+        self.drag.what = None;
         self.gesture = None;
-        self.fling = None;
-        self.in_drag_motion = false;
-        self.capturing = false;
+        self.coast.fling = None;
+        self.drag.in_motion = false;
+        self.captures.drawing = false;
         self.carry_reset();
-        self.consumed_press = false;
-        self.drag_from_client = false;
+        self.buttons.consumed = false;
+        self.drag.from_client = false;
         self.hints_cancel();
         self.keys_reset();
         self.touch_cancel();
-        self.press = None;
+        self.buttons.held = None;
         self.pen_away(self.start_time.elapsed().as_millis() as u32);
         self.damage();
     }
@@ -2033,8 +1540,8 @@ impl Uwc {
             if self.clients[i].fullscreen {
                 self.set_fullscreen(id, false);
             }
-            self.minimize_stamp += 1;
-            self.clients[i].minimized = self.minimize_stamp;
+            self.stamps.minimized += 1;
+            self.clients[i].minimized = self.stamps.minimized;
             if self.focus == Some(id) {
                 let top = self.topmost(None);
                 self.focus_client(top);
@@ -2376,7 +1883,7 @@ impl Uwc {
     pub fn deco_for(&self, c: &Client) -> crate::rules::Deco {
         let (app_id, title) = (c.app_id(), c.title());
         let f = self.facts(c, &app_id, &title);
-        let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.ipc_rules).collect();
+        let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.config_file.ipc_rules).collect();
         crate::rules::resolve_deco(&self.config.deco, &rules, &f, &self.config.vars)
     }
 
@@ -2395,42 +1902,6 @@ impl Uwc {
         }
     }
 
-    /// Keyboard layout and repeat from the config (all backends); pointer settings are libinput's (udev).
-    /// `before` is the keyboard section as it was, if this is not the start.
-    pub fn apply_input_config(&mut self, before: Option<crate::config::Keyboard>) {
-        let k = self.config.keyboard.clone();
-        if before.as_ref() == Some(&k) {
-            // A new keymap lets go of what is held and goes back to the first layout: not for nothing.
-            return;
-        }
-        let kb = self.keyboard();
-        use smithay::input::keyboard::ModifiersState;
-        let was = kb.modifier_state();
-        let xkb = XkbConfig {
-            rules: &k.rules,
-            model: &k.model,
-            layout: &k.layout,
-            variant: &k.variant,
-            options: k.options.clone(),
-        };
-        // The config was only accepted if this keymap compiles, so this does not fail in practice.
-        if let Err(e) = kb.set_xkb_config(self, xkb) {
-            tracing::warn!("keymap: {e:?}");
-        }
-        let numlock = k.numlock && !before.is_some_and(|b| b.numlock);
-        let locks =
-            ModifiersState { caps_lock: was.caps_lock, num_lock: was.num_lock || numlock, ..Default::default() };
-        if locks != ModifiersState::default() {
-            kb.set_modifier_state(locks);
-            // The app with the keyboard hears of it by getting the keyboard anew.
-            kb.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
-            self.update_keyboard_focus();
-        }
-        kb.change_repeat_info(k.repeat_rate, k.repeat_delay);
-        self.window_layouts.clear();
-        self.refresh_layout();
-    }
-
     pub fn spawn(&self, cmd: &str, args: &[String]) {
         let mut c = self.command(cmd);
         c.args(args);
@@ -2440,24 +1911,24 @@ impl Uwc {
     // ---- config -------------------------------------------------------------------------
 
     pub fn reload_config(&mut self) -> Result<(), String> {
-        match Config::load(self.config_path.as_deref()) {
+        match Config::load(self.config_file.path.as_deref()) {
             Ok(c) => {
                 let before = std::mem::replace(&mut self.config, c);
                 // A mode that is gone could not be left with the keys it had.
                 self.keys_reset();
-                self.ipc_rules.clear();
+                self.config_file.ipc_rules.clear();
                 // Shader files may have changed (saving one is what reloaded the config).
-                self.user_shaders.clear();
-                self.shader_errors.clear();
+                self.shaders.programs.clear();
+                self.shaders.errors.clear();
                 self.pictures_refresh();
                 self.apply_input_config(Some(before.keyboard.clone()));
-                self.cursor_theme.configure(&self.config.cursor_theme, self.config.cursor_size);
+                self.pointer_look.theme.configure(&self.config.cursor_theme, self.config.cursor_size);
                 self.backend.config_changed(&self.config);
                 self.udev_scan_connectors();
                 self.headless_outputs();
                 self.monitors_changed();
-                self.config_error = None;
-                self.config_rev += 1;
+                self.config_file.error = None;
+                self.config_file.rev += 1;
                 self.deco_commit.increment();
                 self.tile_begin_again(&before.tag_looks);
                 self.retile_all();
@@ -2467,7 +1938,7 @@ impl Uwc {
             Err(e) => {
                 let msg = format!("{e:#}");
                 tracing::warn!("config rejected: {msg}");
-                self.config_error = Some(msg.clone());
+                self.config_file.error = Some(msg.clone());
                 self.damage();
                 Err(msg)
             }
@@ -2508,72 +1979,4 @@ fn dispatch_surviving_panics(display: &mut Display<Uwc>, state: &mut Uwc) {
         }
     }
     resume_unwind(first);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A ghost with a 1x1 frame at canvas position (0, 0), its own scale 1.
-    fn ghost(scale_fx: f64) -> Ghost {
-        Ghost {
-            buffer: smithay::backend::renderer::element::memory::MemoryRenderBuffer::from_slice(
-                &[0u8; 4],
-                smithay::backend::allocator::Fourcc::Abgr8888,
-                (1, 1),
-                1,
-                smithay::utils::Transform::Normal,
-                None,
-            ),
-            k: 1.0,
-            size: (100, 50).into(),
-            canvas: (0.0, 0.0).into(),
-            pin: None,
-            pin_mon: 0,
-            scale: 1.0,
-            fullscreen: false,
-            fs_mon: 0,
-            plane: Plane::Pass(Pass::Canvas),
-            deco: Default::default(),
-            focused: false,
-            alpha: 1.0,
-            scale_fx,
-            shrink_to: 1.0,
-            fade_ms: 160.0,
-            deco_ids: std::array::from_fn(|_| Id::new()),
-            blur: None,
-        }
-    }
-
-    #[test]
-    fn a_ghost_follows_the_view_and_shrinks_about_its_centre() {
-        // The view looks at canvas (5, 10) zoomed 2x, so canvas (0, 0) is at screen (-10, -20).
-        let vp = Viewport { x: 5.0, y: 10.0, zoom: 2.0 };
-        let pl = ghost(1.0).place(vp);
-        assert_eq!((pl.origin.x, pl.origin.y), (-10.0, -20.0));
-        assert_eq!(pl.zoom, 2.0);
-        assert!(pl.on_canvas);
-
-        // Shrunk to half: half the size, about the centre, so the centre stays put.
-        let pl = ghost(0.5).place(vp);
-        assert_eq!((pl.origin.x, pl.origin.y), (40.0, 5.0));
-        assert_eq!(pl.zoom, 1.0);
-
-        // Pinned: a screen position, unzoomed but for its own scale, like a pinned window.
-        let mut g = ghost(1.0);
-        g.pin = Some((30.0, 40.0).into());
-        g.scale = 2.0;
-        let pl = g.place(vp);
-        assert_eq!((pl.origin.x, pl.origin.y), (30.0, 40.0));
-        assert_eq!(pl.zoom, 2.0);
-        assert!(!pl.on_canvas);
-
-        // Fullscreen: the screen, whatever the view.
-        let mut g = ghost(1.0);
-        g.fullscreen = true;
-        let pl = g.place(vp);
-        assert_eq!((pl.origin.x, pl.origin.y), (0.0, 0.0));
-        assert_eq!(pl.zoom, 1.0);
-        assert!(!pl.on_canvas);
-    }
 }

@@ -8,6 +8,7 @@ mod bindlist;
 mod blur;
 mod canvas;
 mod capture;
+mod coast;
 mod completions;
 mod config;
 mod constraints;
@@ -15,12 +16,15 @@ mod cursor;
 mod deco;
 mod dnd;
 mod doctor;
+mod drag;
 mod export;
 mod ext_capture;
 mod extras;
 mod focus;
 mod frames;
 mod gamma;
+mod ghosts;
+mod globals;
 mod group;
 mod handlers;
 mod held;
@@ -33,6 +37,7 @@ mod idle;
 mod ime;
 mod input;
 mod ipc;
+mod kblayout;
 mod kdl;
 mod keys;
 mod layer;
@@ -229,7 +234,7 @@ fn run() -> Result<()> {
     let mut state = Uwc::new(display, event_loop.handle(), event_loop.get_signal(), cfg, path)?;
     let handle = event_loop.handle();
 
-    state.config_error = Some(wrong.join("\n")).filter(|e| !e.is_empty());
+    state.config_file.error = Some(wrong.join("\n")).filter(|e| !e.is_empty());
     state.apply_input_config(None);
 
     let nested = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
@@ -271,7 +276,7 @@ fn run() -> Result<()> {
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
     // Without Xwayland a nested uwc leaves the X server it runs in to its programs.
-    if let Some(d) = &state.x11_display {
+    if let Some(d) = &state.x11.display {
         std::env::set_var("DISPLAY", d);
     }
     std::env::set_var("UWC_SOCKET", &state.ipc.path);

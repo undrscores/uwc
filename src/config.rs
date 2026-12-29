@@ -16,6 +16,17 @@ use crate::{
 use anyhow::{anyhow, bail, Context, Result};
 use smithay::input::keyboard::{xkb, Keysym};
 
+/// The config as a file, and what was added to it since it was read.
+pub struct ConfigFile {
+    pub path: Option<PathBuf>,
+    /// What is wrong with the file as it is now, if it was not taken.
+    pub error: Option<String>,
+    /// How often a config was applied.
+    pub rev: u32,
+    /// Rules added over IPC (`rule { ... }`), until the next reload.
+    pub ipc_rules: Vec<crate::rules::Rule>,
+}
+
 pub const DEFAULT_CONFIG: &str = include_str!("../config.def.kdl");
 
 pub type Color = [f32; 4];

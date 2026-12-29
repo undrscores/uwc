@@ -29,7 +29,7 @@ impl Uwc {
         let its = self.pointer().current_focus().is_some_and(|f| f.same_client_as(&surface.id()));
         let size = with_renderer_surface_state(surface, |s| s.surface_size()).flatten().unwrap_or_default();
         let inside = at.x >= 0.0 && at.y >= 0.0 && at.x < size.w as f64 && at.y < size.h as f64;
-        if entered != Some(serial) || !its || !inside || self.drag.is_some() || self.is_locked() {
+        if entered != Some(serial) || !its || !inside || self.drag.what.is_some() || self.is_locked() {
             return;
         }
         let to = self.hold_surface(surface).and_then(|h| self.held_on_screen(&h, at));

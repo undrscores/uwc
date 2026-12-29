@@ -11,6 +11,17 @@ use smithay::{
 
 use crate::{layer::Under, state::Uwc};
 
+/// The buttons of the pointer.
+#[derive(Default)]
+pub struct Buttons {
+    /// The ones that are down (as the compositor saw them).
+    pub down: Vec<u32>,
+    /// What the pressed button holds.
+    pub held: Option<Held>,
+    /// A mouse bind took the press, so the matching release is swallowed too.
+    pub consumed: bool,
+}
+
 type P = Point<f64, Logical>;
 
 /// A surface that something went down on.
@@ -54,7 +65,7 @@ impl Uwc {
 
     /// The same for a surface its client named: the one the pointer is on or held by, or a window's main surface.
     pub fn hold_surface(&self, surface: &WlSurface) -> Option<Held> {
-        let here = self.press.clone().filter(|h| h.surface == *surface);
+        let here = self.buttons.held.clone().filter(|h| h.surface == *surface);
         here.or_else(|| self.hold(self.cursor).filter(|h| h.surface == *surface)).or_else(|| {
             let c = self.clients.iter().find(|c| c.surface().as_ref() == Some(surface) && self.visible(c))?;
             let mon = self.mon_of(c);

@@ -166,9 +166,9 @@ impl Uwc {
             }
         } else {
             if self.touch.pinch.is_empty() {
-                self.fling = None;
-                self.pan_vel = (0.0, 0.0);
-                self.pan_sampled = std::time::Instant::now();
+                self.coast.fling = None;
+                self.coast.vel = (0.0, 0.0);
+                self.coast.sampled = std::time::Instant::now();
             }
             self.touch.pinch.down(slot, (local.x, local.y));
         }

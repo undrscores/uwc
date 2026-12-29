@@ -37,8 +37,9 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 use crate::{
     canvas::{lowest_tag, Area, Viewport, TAGCOUNT},
     config::Dir,
+    drag::Drag,
     layout::{self, Layout},
-    state::{neighbour, Drag, Shell, Uwc},
+    state::{neighbour, Shell, Uwc},
 };
 
 /// Something that has a layout: a tag's tile area.
@@ -256,7 +257,7 @@ impl Uwc {
         // The remembered order keeps a window's place while it is floating or minimized for a while
         // and drops the ones that are gone; newcomers go last, in the order they opened.
         let known = self.tile_state(region).map(|s| s.order.clone()).unwrap_or_default();
-        let expected = |id| self.client_index(id).is_some() || self.session_pool.iter().any(|w| w.stand_in == id);
+        let expected = |id| self.client_index(id).is_some() || self.session.pool.iter().any(|w| w.stand_in == id);
         let mut stored: Vec<u32> = known.into_iter().filter(|&id| expected(id)).collect();
         let newcomers: Vec<u32> = ids.iter().copied().filter(|id| !stored.contains(id)).collect();
         let mut at = stored.len();
@@ -289,7 +290,7 @@ impl Uwc {
             _ => layout::arrange(layout, area, ordered.len(), opts, &mins),
         };
         // The window being carried by the mouse keeps its slot but is not put into it.
-        let lifted = match self.drag {
+        let lifted = match self.drag.what {
             Some(Drag::Move { id, .. }) => Some(id),
             _ => None,
         };

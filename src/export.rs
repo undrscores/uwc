@@ -80,11 +80,11 @@ impl Uwc {
             frame.failed();
             return;
         };
-        let seen = self.export.seen.iter().find(|(c, w, _)| *c == client.id() && *w == window).map(|s| s.2);
+        let seen = self.captures.export.seen.iter().find(|(c, w, _)| *c == client.id() && *w == window).map(|s| s.2);
         if ignore_damage || seen != Some(commits) {
             self.export_now(&frame, window, &buffer, &client.id());
         } else {
-            self.export.pending.push(Pending { frame, window, buffer });
+            self.captures.export.pending.push(Pending { frame, window, buffer });
         }
     }
 
@@ -97,8 +97,8 @@ impl Uwc {
                 let (secs, nsec) = capture::now();
                 frame.ready((secs >> 32) as u32, secs as u32, nsec);
                 let commits = self.client_index(window).map(|i| self.clients[i].commits).unwrap_or(0);
-                self.export.seen.retain(|(c, w, _)| !(c == client && *w == window));
-                self.export.seen.push((client.clone(), window, commits));
+                self.captures.export.seen.retain(|(c, w, _)| !(c == client && *w == window));
+                self.captures.export.seen.push((client.clone(), window, commits));
             }
             Err(e) => {
                 tracing::debug!("window capture failed: {e}");
@@ -109,12 +109,12 @@ impl Uwc {
 
     /// Window `id` committed: answer the copies that were waiting for new content.
     pub fn export_on_commit(&mut self, id: u32) {
-        if !self.export.pending.iter().any(|p| p.window == id) {
+        if !self.captures.export.pending.iter().any(|p| p.window == id) {
             return;
         }
         let (now, rest): (Vec<Pending>, Vec<Pending>) =
-            std::mem::take(&mut self.export.pending).into_iter().partition(|p| p.window == id);
-        self.export.pending = rest;
+            std::mem::take(&mut self.captures.export.pending).into_iter().partition(|p| p.window == id);
+        self.captures.export.pending = rest;
         for p in now {
             if let Ok(client) = self.display_handle.get_client(p.frame.id()) {
                 self.export_now(&p.frame, p.window, &p.buffer, &client.id());
@@ -124,13 +124,13 @@ impl Uwc {
 
     /// Window `id` is gone: its waiting copies fail.
     pub fn export_on_close(&mut self, id: u32) {
-        self.export.pending.retain(|p| {
+        self.captures.export.pending.retain(|p| {
             if p.window == id {
                 p.frame.failed();
             }
             p.window != id
         });
-        self.export.seen.retain(|(_, w, _)| *w != id);
+        self.captures.export.seen.retain(|(_, w, _)| *w != id);
     }
 }
 
@@ -210,6 +210,6 @@ impl Dispatch<HyprlandToplevelExportFrameV1, FrameData> for Uwc {
     }
 
     fn destroyed(state: &mut Uwc, _: ClientId, frame: &HyprlandToplevelExportFrameV1, _: &FrameData) {
-        state.export.pending.retain(|p| &p.frame != frame);
+        state.captures.export.pending.retain(|p| &p.frame != frame);
     }
 }

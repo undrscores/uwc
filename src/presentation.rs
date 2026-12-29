@@ -35,6 +35,21 @@ use smithay::{
 
 use crate::state::Uwc;
 
+pub struct Pacing {
+    /// CLOCK_MONOTONIC, the clock presentation timestamps are given on.
+    clock: PresentClock,
+    /// A timer for a commit that waits for a time is pending.
+    timer_armed: bool,
+    /// Windows no screen shows get a frame callback now and then (frames.rs): the timer for it is pending.
+    pub slow_armed: bool,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Pacing { clock: PresentClock::new(), timer_armed: false, slow_armed: false }
+    }
+}
+
 /// The clock `wp_presentation` advertises and every timestamp here is on: CLOCK_MONOTONIC.
 pub type PresentClock = Clock<Monotonic>;
 
@@ -93,7 +108,7 @@ impl Uwc {
         flags: wp_presentation_feedback::Kind,
     ) {
         let period = refresh_period(output);
-        let time: Time<Monotonic> = time.map(Time::from).unwrap_or_else(|| self.present_clock.now());
+        let time: Time<Monotonic> = time.map(Time::from).unwrap_or_else(|| self.pacing.clock.now());
         feedback.presented(time, Refresh::fixed(period), seq, flags);
         self.release_pacing(&self.paced_roots(output), true, period);
     }
@@ -101,7 +116,7 @@ impl Uwc {
     /// Signal fifo barriers and commit timers that this presentation satisfies; tell the clients whose commits
     /// were waiting. `period` is how far ahead of now the next frame is: commits timed for before then go.
     fn release_pacing(&mut self, roots: &[WlSurface], barriers: bool, period: Duration) {
-        let deadline: Timestamp = (self.present_clock.now() + period).into();
+        let deadline: Timestamp = (self.pacing.clock.now() + period).into();
         let mut cleared: Vec<Client> = Vec::new();
         for root in roots {
             let mut signalled = false;
@@ -132,7 +147,7 @@ impl Uwc {
 
     /// A timer for the earliest commit that waits for a time, so it is applied even when nothing else draws.
     fn arm_commit_timer(&mut self) {
-        if self.commit_timer_armed {
+        if self.pacing.timer_armed {
             return;
         }
         let mut next: Option<Timestamp> = None;
@@ -147,10 +162,10 @@ impl Uwc {
         }
         let Some(next) = next else { return };
         let at: Time<Monotonic> = next.into();
-        let wait = Duration::from(at).saturating_sub(Duration::from(self.present_clock.now()));
-        self.commit_timer_armed = true;
+        let wait = Duration::from(at).saturating_sub(Duration::from(self.pacing.clock.now()));
+        self.pacing.timer_armed = true;
         let _ = self.loop_handle.insert_source(Timer::from_duration(wait), |_, _, state| {
-            state.commit_timer_armed = false;
+            state.pacing.timer_armed = false;
             state.damage();
             state.release_pacing(&state.all_roots(), false, Duration::from_millis(1));
             TimeoutAction::Drop

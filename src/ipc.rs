@@ -393,7 +393,7 @@ impl Uwc {
                             .collect()
                     },
                     viewport: view(&m.target_viewport(ts)),
-                    view_moving: m.target.is_some() || self.fling.is_some_and(|f| f.mon == mi),
+                    view_moving: m.target.is_some() || self.coast.fling.is_some_and(|f| f.mon == mi),
                     animating: self.anim_running(),
                     work_area: P::Rect { x: wa.0 as i64, y: wa.1 as i64, width: wa.2 as i64, height: wa.3 as i64 },
                     layers: self.layer_info(),
@@ -434,23 +434,23 @@ impl Uwc {
         let selmon = self.monitors.get(self.cur).map(|m| m.output.name()).unwrap_or_default();
         P::Event::State {
             selmon,
-            config_error: self.config_error.clone(),
-            config_rev: self.config_rev,
-            shader_errors: self.shader_errors.clone(),
+            config_error: self.config_file.error.clone(),
+            config_rev: self.config_file.rev,
+            shader_errors: self.shaders.errors.clone(),
             backend: self.backend.name(),
-            x11_display: self.x11_display.clone(),
+            x11_display: self.x11.display.clone(),
             keyboard_focus: self.keyboard_focus(),
             keyboard_layout: P::KeyboardLayout {
-                index: self.layout.0,
-                name: self.layout.1.clone(),
-                count: self.layout.2,
-                caps_lock: self.locks.caps_lock,
-                num_lock: self.locks.num_lock,
+                index: self.kb.layout.0,
+                name: self.kb.layout.1.clone(),
+                count: self.kb.layout.2,
+                caps_lock: self.kb.locks.caps_lock,
+                num_lock: self.kb.locks.num_lock,
             },
             hints: self.hints_active(),
             key_mode: self.keys.mode.clone(),
             switcher: self.switcher.as_ref().map(|s| P::Switcher { windows: s.ids.clone(), selected: s.ids[s.at] }),
-            idle_inhibited: self.idle_inhibited,
+            idle_inhibited: self.idle.inhibited,
             monitors,
             cursor: P::Cursor {
                 x: self.cursor.x.round() as i64,
@@ -555,12 +555,12 @@ impl Uwc {
             R::Set(line) => {
                 let c = self.config.set_line(&line).map_err(|e| format!("{e:#}"))?;
                 self.config = c;
-                self.user_shaders.clear();
-                self.shader_errors.clear();
+                self.shaders.programs.clear();
+                self.shaders.errors.clear();
                 self.pictures_refresh();
                 // Like a reload for whoever follows config_rev, without re-reading the file.
-                self.config_rev += 1;
-                self.cursor_theme.configure(&self.config.cursor_theme, self.config.cursor_size);
+                self.config_file.rev += 1;
+                self.pointer_look.theme.configure(&self.config.cursor_theme, self.config.cursor_size);
                 self.deco_commit.increment();
                 self.retile_all();
                 self.damage();
@@ -570,13 +570,13 @@ impl Uwc {
                 let nodes = crate::kdl::parse(&line).map_err(|e| e.to_string())?;
                 let [n] = nodes.as_slice() else { return Err("expected one rule".into()) };
                 if n.arg_str(0) == Some("clear") && n.kids.is_empty() {
-                    self.ipc_rules.clear();
+                    self.config_file.ipc_rules.clear();
                 } else {
                     if !n.args.is_empty() {
                         return Err("expected `rule { ... }` or `rule clear`".into());
                     }
                     let r = crate::rules::Rule::parse(n, &self.config.vars).map_err(|e| format!("{e:#}"))?;
-                    self.ipc_rules.push(r);
+                    self.config_file.ipc_rules.push(r);
                 }
                 self.deco_commit.increment();
                 self.damage();
@@ -585,7 +585,10 @@ impl Uwc {
             R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),
             R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
             R::Rules => {
-                return Self::event(P::Event::Rules { file: self.config.rules.len(), ipc: self.ipc_rules.len() })
+                return Self::event(P::Event::Rules {
+                    file: self.config.rules.len(),
+                    ipc: self.config_file.ipc_rules.len(),
+                })
             }
             R::GetWindow(w) => {
                 // A window's decoration as its rules make it right now.
@@ -601,8 +604,8 @@ impl Uwc {
             }
             R::Pan(dx, dy) => self.pan_canvas(dx, dy),
             R::Layout(n) => {
-                if n.is_some_and(|n| n >= self.layout.2) {
-                    return Err(format!("there are {} layouts (0 to {})", self.layout.2, self.layout.2 - 1));
+                if n.is_some_and(|n| n >= self.kb.layout.2) {
+                    return Err(format!("there are {} layouts (0 to {})", self.kb.layout.2, self.kb.layout.2 - 1));
                 }
                 self.set_layout(n);
             }
@@ -616,8 +619,8 @@ impl Uwc {
                 self.jump_to(&q)?;
             }
             R::Fling(vx, vy) => {
-                self.pan_vel = (vx, vy);
-                self.pan_sampled = std::time::Instant::now();
+                self.coast.vel = (vx, vy);
+                self.coast.sampled = std::time::Instant::now();
                 self.pan_release();
             }
             R::SwipeBegin(n) => self.gesture_swipe_begin(n, 0),
