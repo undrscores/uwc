@@ -92,10 +92,19 @@ impl Uwc {
     }
 
     /// `output` drew a frame: tell everything on it, so it can produce the next one.
-    pub fn send_frame_callbacks(&self, output: &Output) {
+    pub fn send_frame_callbacks(&mut self, output: &Output) {
         let Some(m) = self.mon_by_output(output) else { return };
-        for c in self.clients.iter().filter(|c| self.paced_by(c) == Some(m)) {
-            self.window_frame(c, output);
+        // What was drawn may have moved: see `turn_changed`.
+        self.touched = true;
+        for i in 0..self.clients.len() {
+            let by = self.paced_by(&self.clients[i]);
+            if by == Some(m) {
+                self.window_frame(&self.clients[i], output);
+                self.clients[i].waiting = false;
+            } else if by.is_none() && std::mem::take(&mut self.clients[i].waiting) {
+                // It asked for a frame and then went out of view: it may not commit again before it gets that.
+                self.pace_slowly();
+            }
         }
         let map = layer_map_for_output(output);
         let layers: Vec<WlSurface> = map.layers().map(|l| l.wl_surface().clone()).collect();
@@ -138,8 +147,16 @@ impl Uwc {
 
     /// `root` committed: when it is a window no monitor draws for, let it go on in a second.
     pub fn pace_unseen(&mut self, root: &WlSurface) {
-        let unseen = self.client_by_surface(root).is_some_and(|i| self.paced_by(&self.clients[i]).is_none());
-        if unseen && !self.slow_armed {
+        let Some(i) = self.client_by_surface(root) else { return };
+        self.clients[i].waiting = true;
+        if !self.slow_armed && self.paced_by(&self.clients[i]).is_none() {
+            self.pace_slowly();
+        }
+    }
+
+    /// Windows that no monitor draws for may be waiting: they get a turn in a second.
+    pub fn pace_slowly(&mut self) {
+        if !self.slow_armed {
             self.slow_armed = true;
             let _ = self.loop_handle.insert_source(Timer::from_duration(SLOW), |_, _, state| {
                 state.slow_armed = false;

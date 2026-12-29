@@ -373,6 +373,13 @@ impl Rule {
     }
 }
 
+impl Rule {
+    /// Whether it changes this option.
+    pub fn sets(&self, option: &str) -> bool {
+        self.deco.iter().any(|n| n.name == option)
+    }
+}
+
 /// The decoration for a window: the options, then every fitting rule's settings in order.
 pub fn resolve_deco(base: &Deco, rules: &[&Rule], f: &Facts, vars: &HashMap<String, String>) -> Deco {
     let mut d = base.clone();

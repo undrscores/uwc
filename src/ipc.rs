@@ -7,10 +7,15 @@ use std::{
     io::{ErrorKind, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Map, Value};
-use smithay::reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction};
+use smithay::reexports::calloop::{
+    generic::Generic,
+    timer::{TimeoutAction, Timer},
+    Interest, LoopHandle, Mode, PostAction,
+};
 
 use crate::{
     canvas::{Viewport, TAGCOUNT},
@@ -30,9 +35,29 @@ pub struct Ipc {
     pub path: PathBuf,
     conns: Vec<Conn>,
     next: u32,
-    /// Something a subscriber would see changed; flushed once per event-loop turn.
+    /// Something a subscriber would see changed (this turn of the event loop).
     pub dirty: bool,
+    /// Only the pointer moved.
+    pub pointer: bool,
+    news: News,
 }
+
+/// What the subscribers were told, and still have to be.
+#[derive(Debug, Default)]
+struct News {
+    /// When they last got a snapshot.
+    sent: Option<Instant>,
+    /// They are to get one, not before the gap is over.
+    due: bool,
+    /// A timer will see to it.
+    armed: bool,
+}
+
+/// A snapshot lists every window, so while something moves (a thousand times a second with some mice) subscribers get
+/// one per frame or so instead of one per event. The first change is told at once, and the last one always is.
+const GAP: Duration = Duration::from_millis(15);
+/// For the pointer alone.
+const POINTER_GAP: Duration = Duration::from_millis(100);
 
 impl Drop for Ipc {
     fn drop(&mut self) {
@@ -95,7 +120,7 @@ impl Ipc {
                 Ok(PostAction::Continue)
             })
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(Ipc { path, conns: Vec::new(), next: 1, dirty: false })
+        Ok(Ipc { path, conns: Vec::new(), next: 1, dirty: false, pointer: false, news: News::default() })
     }
 }
 
@@ -179,13 +204,31 @@ impl Uwc {
 
     /// Send the snapshot to subscribers if anything changed since the last turn.
     pub fn ipc_flush(&mut self) {
-        if !std::mem::take(&mut self.ipc.dirty) {
+        let news = &mut self.ipc.news;
+        news.due |= std::mem::take(&mut self.ipc.dirty);
+        if !news.due && !self.ipc.pointer {
             return;
         }
+        let gap = if news.due { GAP } else { POINTER_GAP };
+        let left = news.sent.map_or(Duration::ZERO, |t| gap.saturating_sub(t.elapsed()));
+        if !left.is_zero() {
+            // The pointer may have armed a longer one; a second timer costs nothing then.
+            if news.due || !news.armed {
+                news.armed = true;
+                // The timer only wakes the loop, which ends in here again.
+                let _ = self.loop_handle.insert_source(Timer::from_duration(left), |_, _, state| {
+                    state.ipc.news.armed = false;
+                    TimeoutAction::Drop
+                });
+            }
+            return;
+        }
+        (news.due, self.ipc.pointer) = (false, false);
         let ids: Vec<u32> = self.ipc.conns.iter().filter(|c| c.subscribed).map(|c| c.id).collect();
         if ids.is_empty() {
             return;
         }
+        self.ipc.news.sent = Some(Instant::now());
         let snap = self.ipc_state();
         for id in ids {
             self.ipc_send(id, &snap);
@@ -423,6 +466,7 @@ impl Uwc {
     }
 
     fn ipc_line(&mut self, id: u32, line: &str) {
+        self.touched = true;
         let reply = match P::Request::parse(line).and_then(|r| self.ipc_exec(id, r)) {
             Ok(Some(v)) => v,
             Ok(None) => serde_json::to_value(P::Ok { ok: true }).unwrap(),

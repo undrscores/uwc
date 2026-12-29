@@ -179,6 +179,8 @@ pub struct Client {
     pub minimized: u32,
     /// Minimized because this window, of a program started from it, has its place (swallow.rs).
     pub swallowed_by: Option<u32>,
+    /// It drew something and was not told yet that it was shown (frames.rs).
+    pub waiting: bool,
     /// Kept out of the tiling layouts (tiling.rs): by a rule, `toggle-float`, or being moved by hand.
     pub floating: bool,
     /// Its announced (min, max) size, 0 = none; read at every commit.
@@ -579,6 +581,8 @@ pub struct Uwc {
     pub capturing: bool,
     /// Scrolling that has not come to a whole notch yet (wheel.rs).
     pub scrolled: crate::wheel::Scrolled,
+    /// See `turn_changed`.
+    pub touched: bool,
     /// How often a window got the keyboard.
     pub uses: u64,
     pub drag: Option<Drag>,
@@ -775,6 +779,7 @@ impl Uwc {
             switcher: None,
             uses: 0,
             app_started: None,
+            touched: true,
             scrolled: Default::default(),
             capturing: false,
             drag_along: Default::default(),
@@ -881,6 +886,13 @@ impl Uwc {
     pub fn damage(&mut self) {
         self.redraw = true;
         self.ipc.dirty = true;
+    }
+
+    /// Whether anything happened this turn of the event loop that the lists other programs keep, the scales and the
+    /// idle state could follow from: a request, a change, a frame. A pointer that only moves is not worth going
+    /// through every window for, a thousand times a second.
+    pub fn turn_changed(&mut self) -> bool {
+        std::mem::take(&mut self.touched) || self.ipc.dirty
     }
 
     // ---- monitor / viewport -------------------------------------------------------------
@@ -2244,6 +2256,7 @@ impl Uwc {
 /// goes on to `serve` (main.rs), which counts it and drops the half-done state.
 fn dispatch_surviving_panics(display: &mut Display<Uwc>, state: &mut Uwc) {
     use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+    state.touched = true;
     let Err(first) = catch_unwind(AssertUnwindSafe(|| display.dispatch_clients(state).unwrap())) else {
         return;
     };

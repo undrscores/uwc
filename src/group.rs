@@ -32,12 +32,13 @@ pub fn together(rects: &[Rect], first: usize, gap: f64) -> Vec<usize> {
 }
 
 impl Uwc {
-    /// The other windows that hang together with window `id`. Pinned, fullscreen and tiled ones have a place of
-    /// their own and are in no group.
+    /// The other windows that hang together with window `id`. Pinned, fullscreen, maximized and tiled ones have a
+    /// place of their own and do not come along.
     pub fn group_of(&self, id: u32) -> Vec<u32> {
         let free = |i: usize| {
             let c = &self.clients[i];
-            self.visible(c) && c.pin.is_none() && !c.fullscreen && self.tile_region(i).is_none()
+            let placed = c.pin.is_some() || c.fullscreen || self.tile_region(i).is_some();
+            self.visible(c) && !placed && (c.maximized.is_none() || c.id == id)
         };
         let all: Vec<usize> = (0..self.clients.len()).filter(|&i| free(i)).collect();
         let Some(first) = all.iter().position(|&i| self.clients[i].id == id) else { return Vec::new() };

@@ -16,7 +16,7 @@ use smithay::{
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
     },
     xwayland::{
-        xwm::{Reorder, ResizeEdge, XwmId},
+        xwm::{Reorder, ResizeEdge, WmWindowProperty, XwmId},
         X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
     },
 };
@@ -26,6 +26,12 @@ use crate::{
     canvas::ALLTAGS,
     state::{sel_idx, Client, Fx, SelectionOwner, Shell, Uwc},
 };
+
+/// The smallest and largest size it can have (0: any).
+fn x11_limits(s: &X11Surface) -> crate::tiling::Limits {
+    let size = |s: Option<Size<i32, Logical>>| s.map_or((0, 0), |s| (s.w.max(0), s.h.max(0)));
+    (size(s.min_size()), size(s.max_size()))
+}
 
 impl Uwc {
     /// The client that is this X11 window, if any, by its X window id.
@@ -60,7 +66,7 @@ impl Uwc {
             mapped: true,
             ever_mapped: true,
             floating: false,
-            limits: ((0, 0), (0, 0)),
+            limits: x11_limits(&s),
             anchor: None,
             maximized: None,
             tile_min: (0, 0),
@@ -73,6 +79,7 @@ impl Uwc {
             prev_size: None,
             minimized: 0,
             swallowed_by: None,
+            waiting: false,
             open: Default::default(),
             scale: 1.0,
             fx: Fx::REST,
@@ -277,6 +284,27 @@ impl XwmHandler for Uwc {
 
     fn configure_notify(&mut self, _: XwmId, _: X11Surface, _: Rectangle<i32, Logical>, _: Option<u32>) {
         self.damage();
+    }
+
+    /// Its title or class, that it wants attention, or the sizes it can have.
+    fn property_notify(&mut self, _: XwmId, s: X11Surface, property: WmWindowProperty) {
+        let Some(i) = self.x11_client(&s) else { return };
+        match property {
+            WmWindowProperty::Title | WmWindowProperty::Class => {
+                // Rules may go by these, so its look can change.
+                self.deco_commit.increment();
+                self.damage();
+            }
+            WmWindowProperty::Hints => {
+                let on = s.hints().is_some_and(|h| h.urgent);
+                self.set_urgent(self.clients[i].id, on);
+            }
+            WmWindowProperty::NormalHints => {
+                self.clients[i].limits = x11_limits(&s);
+                self.retile_all();
+            }
+            _ => {}
+        }
     }
 
     fn maximize_request(&mut self, _: XwmId, s: X11Surface) {
