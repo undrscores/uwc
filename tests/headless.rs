@@ -3447,6 +3447,45 @@ fn a_row_of_windows_goes_on_and_the_view_goes_along() {
 }
 
 #[test]
+fn a_window_kept_above_stays_there_with_its_dialogs() {
+    let config = "options { open-ms 0; move-ms 0; view-ms 0 }\nbinds { W { toggle-above; } }\n\
+                  rule { match title=\"Note\"; open { above; position 100 100 } }\n\
+                  rule { match above=true; opacity 0.5 }";
+    let mut uwc = Uwc::start("above", Some(config));
+    let mut c = uwc.connect();
+    let note = c.window("Note", 300, 200);
+    let _big = c.window("Big", 800, 500);
+    let s = uwc.state();
+    assert_eq!((win(&s, "Note")["above"].clone(), win(&s, "Big")["above"].clone()), (true.into(), false.into()));
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let (note_id, big_id) = (id(&s, "Note"), id(&s, "Big"));
+    assert_eq!(uwc.cmd(&format!("get-window {note_id}"))["options"]["opacity"], 0.5, "a rule sees it");
+    // The one in use is under it: the pointer (which the keyboard follows, without raising) finds the note.
+    uwc.ok(&format!("move {big_id} 0 0"));
+    uwc.ok(&format!("focus {big_id}"));
+    let mut p = Pointer::new(&uwc);
+    let mut over = |uwc: &mut Uwc, x: f64, y: f64| {
+        uwc.ok("home");
+        p.to(uwc, 900.0, 550.0);
+        p.to(uwc, x, y);
+        uwc.state()["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true).unwrap()["title"].clone()
+    };
+    assert_eq!((over(&mut uwc, 200.0, 150.0), over(&mut uwc, 600.0, 400.0)), ("Note".into(), "Big".into()));
+    // So does a dialog of it, over the note itself.
+    let _ask = c.window_with_parent("Ask", 200, 100, Some(&note));
+    let ask_id = id(&uwc.state(), "Ask");
+    uwc.ok(&format!("move {ask_id} 150 120"));
+    uwc.ok(&format!("focus {big_id}"));
+    assert_eq!((over(&mut uwc, 200.0, 150.0), over(&mut uwc, 110.0, 110.0)), ("Ask".into(), "Note".into()));
+    // Off again with the key: then the one used last is on top.
+    uwc.ok(&format!("focus {note_id}"));
+    uwc.tap(K_W);
+    assert_eq!(win(&uwc.state(), "Note")["above"], false);
+    uwc.ok(&format!("focus {big_id}"));
+    assert_eq!(over(&mut uwc, 200.0, 150.0), "Big");
+}
+
+#[test]
 fn a_tag_has_a_name_and_a_layout_it_starts_with() {
     let head = "options { tile-gap 10; tile-inner-gap 10; tile-ratio 0.5; view-ms 0; move-ms 0 }\n";
     let config = format!("{head}tag 1 {{ layout \"columns\" }}\ntag 3 {{ name \"web\"; layout \"row\" }}");

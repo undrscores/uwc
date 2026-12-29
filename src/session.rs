@@ -52,6 +52,8 @@ pub struct SavedWindow {
     /// Kept out of the tiling layouts. Absent in sessions written before it was saved (a rule decides then).
     #[serde(default)]
     pub floating: Option<bool>,
+    #[serde(default)]
+    pub above: bool,
     /// Maximized: what it goes back to (`x` to `height` above are its maximized ones).
     #[serde(default)]
     pub maximized: Option<SavedBefore>,
@@ -167,6 +169,7 @@ impl SavedWindow {
         open.pin_mon = self.pin_mon;
         open.fs_mon = self.fs_mon;
         open.float = self.floating.unwrap_or(open.float);
+        open.above = self.above;
     }
 }
 
@@ -201,6 +204,7 @@ impl Uwc {
                     pin_mon: c.pin_mon,
                     fs_mon: c.fs_mon,
                     floating: Some(c.floating),
+                    above: c.above,
                     maximized: c.maximized.map(|m| SavedBefore {
                         x: m.at.x,
                         y: m.at.y,
@@ -390,6 +394,7 @@ mod tests {
             fs_mon: 0,
             maximized: None,
             floating: Some(false),
+            above: false,
             stand_in: 0,
         }
     }

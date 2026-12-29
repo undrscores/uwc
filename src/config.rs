@@ -139,6 +139,7 @@ pub enum Action {
     ToggleWindowedFullscreen,
     ToggleMaximize,
     TogglePin,
+    ToggleAbove,
     MinimizeWindow,
     RestoreWindow,
     /// Multiply the focused window's own scale.
@@ -1507,6 +1508,7 @@ fn parse_action(n: &Node) -> Result<Action> {
         "toggle-windowed-fullscreen" => Action::ToggleWindowedFullscreen,
         "toggle-maximize" => Action::ToggleMaximize,
         "toggle-pin" => Action::TogglePin,
+        "toggle-above" => Action::ToggleAbove,
         "minimize-window" => Action::MinimizeWindow,
         "restore-window" => Action::RestoreWindow,
         "scale-window" => {

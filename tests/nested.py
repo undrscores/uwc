@@ -760,6 +760,12 @@ def cover():
     cmd(f"close {A}")
     need("A gone", lambda: all(w["id"] != A for w in cmd("state")["windows"])); settled()
     check("and is there when that is gone", lambda: px(200, 500), (0x30, 0xa0, 0x30))
+    # One kept above stays over the one in use, for the eye and for the pointer.
+    cmd(f"above {B}"); cmd(f"focus {C}"); cmd(f"move {C} 5350 5350"); settled()
+    check("a window kept above is over the one in use", lambda: (px(620, 450), px(400, 450)), ((0x30, 0x50, 0xd0), (0x30, 0xa0, 0x30)))
+    check("and takes the pointer there", move(620, 450), {"window": B})
+    cmd(f"unabove {B}")
+    check("until it is not kept there", lambda: px(600, 480), (0x30, 0xa0, 0x30))
 
 
 def binds():
