@@ -10,9 +10,9 @@ what programs really do. It runs like nested.py (uwc in Xvfb, one per section, i
 On Ubuntu: apt install foot waybar swaylock swayidle swaybg grim slurp wl-clipboard fuzzel mako-notifier libnotify-bin
 mpv fcitx5 fcitx5-chinese-addons zenity gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm
 xclip ffmpeg dbus-x11 fonts-dejavu-core (and xvfb, xwayland, xdotool, python3-pil); for `java`: default-jdk; for `browser`: Chromium
-or Chrome; for `portal`: what tests/share.py says.
+or Chrome; for `flatpak`: flatpak 1.16; for `portal`: what tests/share.py says.
 """
-import os, shutil, signal, subprocess, sys
+import os, re, shutil, signal, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nested as n
@@ -631,6 +631,62 @@ def portal():
         check("and what is around it", colours.get((0x20, 0x30, 0x40), 0) > 900000)
 
 
+def flatpak():
+    """An app in a real Flatpak sandbox: it gets a socket of its own, on which it cannot look at or type into others."""
+    version = tuple(int(v) for v in run("flatpak", "--version").stdout.split()[1].split(".")[:2])
+    if version < (1, 16):
+        print("SKIP flatpak before 1.16 gives its apps the ordinary socket", flush=True)
+        return
+    start(QUICK)
+    # No store is asked for anything: the runtime is a handful of this machine's own programs.
+    n.wenv.update(HOME=n.SP + "/home", XDG_DATA_HOME=n.SP + "/home/data")
+    usr, files, arch = n.SP + "/rt/usr", n.SP + "/app/files", os.uname().machine
+    for d in (usr + "/bin", n.SP + "/rt/files", files, n.SP + "/app/export", n.SP + "/home"):
+        os.makedirs(d)
+    for program in [*map(shutil.which, ("sh", "ls", "grim", "wl-copy", "wl-paste", "wtype")), n.PAINT]:
+        shutil.copy(program, usr + "/bin")
+        for lib in re.findall(r"(/\S+\.so\S*)", run("ldd", program).stdout):
+            to = usr + "/" + lib.removeprefix("/usr").lstrip("/")
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            shutil.copy(lib, to)
+    ref = f"org.uwc.Platform/{arch}/1"
+    n.write("rt/metadata", f"[Runtime]\nname=org.uwc.Platform\nruntime={ref}\nsdk={ref}\n")
+    n.write("app/metadata", f"[Application]\nname=org.uwc.Test\nruntime={ref}\nsdk={ref}\ncommand=sh\n"
+                            "[Context]\nsockets=wayland;\n")
+    for made in (["build-export", "--runtime", n.SP + "/repo", n.SP + "/rt", "1"],
+                 ["build-export", n.SP + "/repo", n.SP + "/app", "1"],
+                 ["--user", "remote-add", "--no-gpg-verify", "here", n.SP + "/repo"],
+                 ["--user", "install", "-y", "--noninteractive", "here", "org.uwc.Test//1"]):
+        r = run("flatpak", *made)
+        if r.returncode:
+            check("flatpak " + made[0], r.stderr[-500:], "")
+            return
+
+    def inside(*args):
+        return ["dbus-run-session", "--", "flatpak", "--user", "run", f"--command={args[0]}", "org.uwc.Test//1", *args[1:]]
+
+    run("wtype", "x")   # (uwc keeps the keyboard map of the last one)
+    open_files = lambda: len(os.listdir(f"/proc/{n.uwc_proc.pid}/fd"))
+    before = open_files()
+    prog(*inside("paint", "F", "300", "200", "ff0000"))
+    w = n.win("F")
+    cmd(f"move {w['id']} 100 100")
+    check("its window shows", n.at(250, 200), "red")
+    check("and has the keyboard", lambda: n.win("F")["focused"])
+    seen = run(*inside("ls", "-R", "/run", "/tmp", n.SP)).stdout.split()
+    check("it sees a Wayland socket", any(f.startswith("wayland-") for f in seen))
+    check("but not the control socket", [f for f in seen if f.endswith(".sock")], [])
+    for tool, asks in (("grim", ["/tmp/x.png"]), ("wtype", ["leak"])):
+        r = run(*inside(tool, *asks))
+        check(f"{tool} works outside it", run(tool, *[a.replace("/tmp", n.SP) for a in asks]).returncode, 0)
+        check(f"and not inside: {r.stderr.strip().splitlines()[-1]}", r.returncode != 0)
+    prog(*inside("wl-copy", "-f", "from inside"))
+    check("it can copy", lambda: run("wl-paste", "-n").stdout, "from inside")
+    cmd(f"close {w['id']}")
+    subprocess.run(["wl-copy", "--clear"], env=n.wenv, timeout=20)
+    check("nothing of them is left behind", open_files, before)
+
+
 NEEDS = {
     terminal: "foot wtype", lock: "swaylock foot grim", bar: "waybar foot dbus-run-session", launcher: "fuzzel foot",
     clipboard: "wl-copy wl-paste xclip xterm Xwayland", pictures: "grim slurp wf-recorder ffprobe",
@@ -638,6 +694,7 @@ NEEDS = {
     java: "java Xwayland",
     video: "mpv ffmpeg swayidle", notes: "mako notify-send foot dbus-run-session", outputs: "wlr-randr kanshi swaybg", turned: "wlr-randr grim", chinese: "fcitx5 zenity dbus-run-session grim",
     browser: CHROME + " wl-copy wl-paste",
+    flatpak: "flatpak dbus-run-session grim wtype wl-copy wl-paste",
     portal: "dbus-run-session pipewire wireplumber gst-launch-1.0",
 }
 

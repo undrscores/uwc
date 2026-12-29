@@ -53,4 +53,6 @@ does not. Report problems privately to the repository owner rather than in a pub
 - `cargo audit` is not part of CI: run it after touching Cargo.lock and before a release. (December 2026: nothing known
   to be vulnerable; `cgmath`, which smithay uses, is no longer maintained and has an unsound `swap_columns`, which
   nothing here calls.)
-- Sandboxing is tested with a hand-made socket, not with a real Flatpak.
+- Flatpak gives its apps the restricted socket since 1.16 only; before that (Ubuntu 24.04 has 1.14) they are on the
+  ordinary one. An app that uses X11 (`--socket=x11`) is on Xwayland's, where programs can read each other.
+  `tests/real.py flatpak` checks a real sandbox, with an app of our own: no app of Flathub was tried.
