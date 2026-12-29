@@ -28,9 +28,10 @@
 //! include the window's own shadow inside its box (the shadow shader cuts that out) but does include it in the
 //! margin.
 
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::{
+    collections::{hash_map::DefaultHasher, HashMap},
+    hash::{Hash, Hasher},
+};
 
 use smithay::{
     backend::{
@@ -51,10 +52,11 @@ use smithay::{
 };
 
 use crate::{
+    client::Client,
     deco::{u1, u4, Shaders},
     render::UwcElement,
     rules::Deco,
-    state::{Client, Uwc},
+    state::Uwc,
 };
 
 pub struct Blur {

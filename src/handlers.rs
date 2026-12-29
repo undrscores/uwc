@@ -49,7 +49,8 @@ use smithay::{
 
 use crate::{
     canvas::ALLTAGS,
-    state::{Client as UClient, ClientState, Shell, Uwc},
+    client::{Client as UClient, Shell},
+    state::{ClientState, Uwc},
 };
 
 impl CompositorHandler for Uwc {
@@ -280,11 +281,11 @@ impl Uwc {
                     self.begin_anim();
                 }
                 let c = &mut self.clients[i];
-                c.fx = crate::state::Fx {
+                c.fx = crate::client::Fx {
                     alpha: 0.0,
                     scale: self.config.open_scale,
                     fade_ms: self.config.open_ms,
-                    ..crate::state::Fx::REST
+                    ..crate::client::Fx::REST
                 };
             }
             if open.minimized {

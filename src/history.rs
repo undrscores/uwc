@@ -4,10 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{
-    canvas::Viewport,
-    state::{Monitor, Uwc},
-};
+use crate::{canvas::Viewport, monitors::Monitor, state::Uwc};
 
 const MAX: usize = 50;
 

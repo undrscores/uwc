@@ -4,7 +4,7 @@
 
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 
-use crate::state::{Shell, Uwc};
+use crate::{client::Shell, state::Uwc};
 
 impl Uwc {
     /// The program itself asks to be fullscreen: over the monitor, or in its window where a rule says so.

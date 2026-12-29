@@ -1,6 +1,7 @@
 //! uwc: a Wayland compositor with an infinite 2D canvas and dwm-style tags, in Rust on smithay.
 //! The successor to uwm (the same ideas, the same config and IPC), see README.md.
 
+mod actions;
 mod activation;
 mod backend;
 mod background_effect;
@@ -8,6 +9,7 @@ mod bindlist;
 mod blur;
 mod canvas;
 mod capture;
+mod client;
 mod coast;
 mod completions;
 mod config;
@@ -22,6 +24,7 @@ mod ext_capture;
 mod extras;
 mod focus;
 mod frames;
+mod fullscreen;
 mod gamma;
 mod ghosts;
 mod globals;
@@ -66,18 +69,21 @@ mod screencopy;
 mod session;
 mod sessionlock;
 mod snap;
+mod stack;
 mod state;
 mod summon;
 mod swallow;
 mod switcher;
 mod sync;
 mod tablet;
+mod tags;
 mod text;
 mod tiling;
 mod titles;
 mod toplevel_drag;
 mod toplevels;
 mod touch;
+mod view;
 mod virtual_pointer;
 mod vrr;
 mod wheel;

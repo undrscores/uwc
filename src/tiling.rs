@@ -36,10 +36,12 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::{
     canvas::{lowest_tag, Area, Viewport, TAGCOUNT},
+    client::Shell,
     config::Dir,
     drag::Drag,
+    focus::neighbour,
     layout::{self, Layout},
-    state::{neighbour, Shell, Uwc},
+    state::Uwc,
 };
 
 /// Something that has a layout: a tag's tile area.

@@ -33,12 +33,7 @@ fn the_canvas_comes_back_after_a_restart() {
         }
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(saved["windows"].as_array().unwrap().len(), 2);
-        uwc.ok("quit");
-        let start = Instant::now();
-        while uwc.child.try_wait().unwrap().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        uwc.quit();
     }
 
     let mut uwc = Uwc::start_with_state("session2", None, &state);
@@ -80,12 +75,7 @@ fn a_tags_tiling_layout_comes_back_after_a_restart() {
         uwc.ok("tile dwindle");
         uwc.ok("tile ratio 0.6");
         uwc.ok("session save");
-        uwc.ok("quit");
-        let start = Instant::now();
-        while uwc.child.try_wait().unwrap().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        uwc.quit();
     }
     let mut uwc = Uwc::start_with_state("tile-session2", None, &state);
     let s = uwc.state();
@@ -115,12 +105,7 @@ fn a_tags_tiling_layout_comes_back_after_a_restart() {
 fn tiles_and_floats_come_back_in_place_whatever_order_the_apps_start_in() {
     let state = std::env::temp_dir().join(format!("uwc-test-{}-tile-order-state", std::process::id()));
     let quit = |mut uwc: Uwc| {
-        uwc.ok("quit");
-        let start = Instant::now();
-        while uwc.child.try_wait().unwrap().is_none() {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        uwc.quit();
     };
     {
         let mut uwc = Uwc::start_with_state("tile-order1", Some(tiling_pointer_config()), &state);

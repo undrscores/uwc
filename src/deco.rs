@@ -611,10 +611,7 @@ impl ShaderElement {
         width: f64,
         paint: &Paint,
     ) -> ShaderElement {
-        let (colors, angle) = match paint {
-            Paint::Solid(c) => (vec![*c], 0.0),
-            Paint::Gradient(g, extra) => (g.colors.clone(), (g.angle + extra).to_radians()),
-        };
+        let (colors, angle) = paint.stops();
         let uniforms = box_uniforms(geo, radius, width, &colors, angle);
         ShaderElement { id: id.clone(), commit, geo, program: shaders.boxes.clone(), uniforms }
     }
@@ -632,10 +629,7 @@ impl ShaderElement {
         time: f64,
         focused: bool,
     ) -> ShaderElement {
-        let (colors, angle) = match paint {
-            Paint::Solid(c) => (vec![*c], 0.0),
-            Paint::Gradient(g, extra) => (g.colors.clone(), (g.angle + extra).to_radians()),
-        };
+        let (colors, angle) = paint.stops();
         let mut uniforms = box_uniforms(geo, radius, width, &colors, angle);
         uniforms.push(u1("u_time", time as f32));
         uniforms.push(u1("u_focused", if focused { 1.0 } else { 0.0 }));
@@ -731,6 +725,16 @@ impl ShaderElement {
 pub enum Paint {
     Solid(Color),
     Gradient(Gradient, f64),
+}
+
+impl Paint {
+    /// Its colours, and the angle they run at in radians.
+    fn stops(&self) -> (Vec<Color>, f64) {
+        match self {
+            Paint::Solid(c) => (vec![*c], 0.0),
+            Paint::Gradient(g, extra) => (g.colors.clone(), (g.angle + extra).to_radians()),
+        }
+    }
 }
 
 impl Element for ShaderElement {

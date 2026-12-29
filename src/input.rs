@@ -19,12 +19,13 @@ use smithay::{
 };
 
 use crate::{
+    config::Gesture,
     config::{Action, ModKey, BTN_LEFT},
     drag::{Drag, DRAG_THRESHOLD},
     hooks::Switch,
     keys::mods_of,
     layer::Under,
-    state::{Gesture, Uwc},
+    state::Uwc,
     tablet::{Act, Part},
 };
 

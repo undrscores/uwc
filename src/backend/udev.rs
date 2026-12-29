@@ -46,7 +46,7 @@ use smithay::{
             AccelProfile as LiAccel, ClickMethod as LiClick, Device as InputDevice, DeviceCapability, Led, Libinput,
             ScrollMethod as LiScroll, SendEventsMode, TapButtonMap,
         },
-        rustix::fs::OFlags,
+        rustix::fs::{Dev, OFlags},
         wayland_server::backend::GlobalId,
     },
     utils::{DeviceFd, Transform},
@@ -452,7 +452,7 @@ impl Uwc {
         self.process_input_event(event);
     }
 
-    fn udev_device_added(&mut self, dev: libc_dev_t, path: &Path) {
+    fn udev_device_added(&mut self, dev: Dev, path: &Path) {
         let Some(u) = self.udev() else { return };
         let Ok(node) = DrmNode::from_dev_id(dev) else { return };
         if node != u.primary || u.gpu.is_some() {
@@ -470,7 +470,7 @@ impl Uwc {
         }
     }
 
-    fn open_gpu(&mut self, node: DrmNode, dev: libc_dev_t, path: &Path) -> Result<()> {
+    fn open_gpu(&mut self, node: DrmNode, dev: Dev, path: &Path) -> Result<()> {
         let drv = driver(dev).ok().flatten().map(|d| d.to_string_lossy().into_owned());
         let modeset = std::fs::read_to_string("/sys/module/nvidia_drm/parameters/modeset").ok();
         if let Some(problem) = nvidia_problem(drv.as_deref(), modeset.as_deref()) {
@@ -542,14 +542,14 @@ impl Uwc {
         Ok(())
     }
 
-    fn udev_device_changed(&mut self, dev: libc_dev_t) {
+    fn udev_device_changed(&mut self, dev: Dev) {
         let Some(u) = self.udev() else { return };
         if u.gpu.as_ref().is_some_and(|g| g.node.dev_id() == dev) {
             self.udev_scan_connectors();
         }
     }
 
-    fn udev_device_removed(&mut self, dev: libc_dev_t) {
+    fn udev_device_removed(&mut self, dev: Dev) {
         let Some(u) = self.udev() else { return };
         if !u.gpu.as_ref().is_some_and(|g| g.node.dev_id() == dev) {
             return;
@@ -853,9 +853,6 @@ impl Uwc {
         self.damage();
     }
 }
-
-#[allow(non_camel_case_types)]
-type libc_dev_t = smithay::reexports::rustix::fs::Dev;
 
 fn is_nvidia(driver: Option<&str>) -> bool {
     driver.is_some_and(|d| d.starts_with("nvidia"))

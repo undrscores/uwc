@@ -20,8 +20,8 @@ client-side decorations, a built-in bar.
 - `tests/nested.py` checks drawing and real pointer input: uwc nested in Xvfb with software GL, `examples/paint`
   clients, `xdotool` moving the X pointer, pixels read from Xvfb's framebuffer file, focus read over IPC
   (needs Xvfb, xdotool, python3-pil, and Xwayland for the `x11` section, which is skipped without). Run it after
-  touching rendering, stacking or hit-testing, and extend it rather than looking at screenshots by hand. Sample pixels away from paint's 10 px lighter frame.
-  Sections are independent (own Xvfb and uwc) and run in parallel; `nested.py blur drag` runs only those. Never
+  touching rendering, stacking or hit-testing, and extend it rather than looking at screenshots by hand. Sample
+  pixels away from paint's 10 px lighter frame. Sections are independent (own Xvfb and uwc) and run in parallel; `nested.py blur drag` runs only those. Never
   sleep for something to happen (slow CI runners broke that): `check` with a function polls; `settle` is only for
   checking that something did not happen.
 - `tests/real.py` does the same with real programs (it runs on nested.py's helpers; sections whose programs are missing
@@ -69,8 +69,9 @@ client-side decorations, a built-in bar.
   it), settable with IPC `set`, reported by `get`, and tested. A per-window look goes in `rules::Deco` (then rules can
   set it too, and `get-window` reports it); draw from `Uwc::deco_for(client)`, never from the global options.
 - uwm compatibility is a starting point, not a rule: where uwm's design is awkward, do better and say so in the docs
-  (window rules are the first example: globs, explicit `open { }`, live state matchers). Shader elements (`deco.rs`) keep a stable `Id` per window and role and take `deco_commit`;
-  bump it when their look changes without their geometry changing.
+  (window rules are the first example: globs, explicit `open { }`, live state matchers).
+- Shader elements (`deco.rs`) keep a stable `Id` per window and role and take `deco_commit`; bump it when their look
+  changes without their geometry changing.
 - GLSL must compile on NVIDIA too: GLSL ES 1.00, float literals (`1.0`, not `1`), no implicit int/float mixing, no
   names that shadow builtins, constant loop bounds, `highp` only under `GL_FRAGMENT_PRECISION_HIGH`.
 

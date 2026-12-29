@@ -5,6 +5,21 @@ use anyhow::{anyhow, bail, Result};
 use super::{actions::parse_action, Action, Config, Dir};
 use crate::kdl::{Node, Val};
 
+/// A touchpad gesture the compositor is taking (see `gestures { }` in the config); gestures with no
+/// bind go to the client under the pointer (zwp-pointer-gestures-v1).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gesture {
+    /// A swipe that pans the view with the fingers; releasing while moving coasts on (fling).
+    Pan,
+    /// A swipe with direction binds: when the fingers lift, run the action of the direction the
+    /// swipe went (if it went far enough), with the total travel in `dx`/`dy`.
+    Dir { dirs: Vec<(Dir, Action)>, dx: f64, dy: f64 },
+    /// Run this action when the fingers lift (a swipe or pinch bound to an action).
+    End(Action),
+    /// A pinch that zooms the view; `last` is the scale the previous update reported (absolute).
+    Zoom { last: f64 },
+}
+
 /// `swipe` or `pinch` in a `gestures { }` entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GestureKind {
@@ -156,7 +171,7 @@ impl Config {
     }
 
     /// The plan for a swipe with `fingers` fingers; `None` = forward it to the client under the pointer.
-    pub fn swipe_plan(&self, fingers: u32) -> Option<crate::state::Gesture> {
+    pub fn swipe_plan(&self, fingers: u32) -> Option<Gesture> {
         let dirs: Vec<(Dir, Action)> = self
             .gestures
             .iter()
@@ -167,7 +182,7 @@ impl Config {
             })
             .collect();
         if !dirs.is_empty() {
-            return Some(crate::state::Gesture::Dir { dirs, dx: 0.0, dy: 0.0 });
+            return Some(Gesture::Dir { dirs, dx: 0.0, dy: 0.0 });
         }
         match self
             .gestures
@@ -175,8 +190,8 @@ impl Config {
             .find(|g| g.kind == GestureKind::Swipe && g.fingers == fingers && g.dir.is_none())
             .map(|g| &g.bind)
         {
-            Some(GestureBind::Pan) => Some(crate::state::Gesture::Pan),
-            Some(GestureBind::Act(a)) => Some(crate::state::Gesture::End(a.clone())),
+            Some(GestureBind::Pan) => Some(Gesture::Pan),
+            Some(GestureBind::Act(a)) => Some(Gesture::End(a.clone())),
             _ => None,
         }
     }
@@ -184,7 +199,7 @@ impl Config {
     /// The plan for a pinch with `fingers` fingers; `None` = forward it to the client. With no
     /// `pinch N` entry a pinch falls back to the `swipe N` plan: libinput reports 3/4-finger swipes
     /// as pinches on some trackpads (the Magic Trackpad does).
-    pub fn pinch_plan(&self, fingers: u32) -> Option<crate::state::Gesture> {
+    pub fn pinch_plan(&self, fingers: u32) -> Option<Gesture> {
         match self
             .gestures
             .iter()
@@ -192,8 +207,8 @@ impl Config {
             .map(|g| &g.bind)
         {
             Some(GestureBind::AsSwipe) | None => self.swipe_plan(fingers),
-            Some(GestureBind::Zoom) => Some(crate::state::Gesture::Zoom { last: 1.0 }),
-            Some(GestureBind::Act(a)) => Some(crate::state::Gesture::End(a.clone())),
+            Some(GestureBind::Zoom) => Some(Gesture::Zoom { last: 1.0 }),
+            Some(GestureBind::Act(a)) => Some(Gesture::End(a.clone())),
             // Client; Pan is rejected at parse time for a pinch but means the same here.
             Some(GestureBind::Client | GestureBind::Pan) => None,
         }

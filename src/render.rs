@@ -4,7 +4,8 @@
 //! window (no scene graph to fight, unlike wlroots). Decoration (corners, border, shadow, dim,
 //! backdrop) comes from the shaders in `deco.rs`; without them, borders are four solid rects.
 
-use crate::config::Color;
+use std::collections::HashMap;
+
 use smithay::{
     backend::renderer::{
         element::{
@@ -15,20 +16,19 @@ use smithay::{
             utils::RescaleRenderElement,
             AsRenderElements, Id, Kind,
         },
-        gles::GlesRenderer,
+        gles::{GlesPixelProgram, GlesRenderer},
         utils::CommitCounter,
     },
     utils::{Physical, Point, Rectangle, Scale, Size},
 };
 
-use std::collections::HashMap;
-
-use smithay::backend::renderer::gles::GlesPixelProgram;
-
 use crate::{
+    client::Client,
+    config::Color,
     deco::{compile_user, spin_degrees, uses_time, Paint, RoundedElement, ShaderElement, Shaders, UserShader, GL_LOG},
     rules::Deco,
-    state::{Client, Pass, Plane, Uwc},
+    stack::{Pass, Plane},
+    state::Uwc,
 };
 
 render_elements! {
@@ -49,9 +49,9 @@ impl Client {
     /// The top-left of the window geometry inside its surface (client-side shadows and such).
     pub fn geo_loc(&self) -> Point<i32, smithay::utils::Logical> {
         match &self.shell {
-            crate::state::Shell::Wayland(w) => w.geometry().loc,
+            crate::client::Shell::Wayland(w) => w.geometry().loc,
             // The surface is the window; `X11Surface::geometry` says where on the X screen it is.
-            crate::state::Shell::X11(_) => (0, 0).into(),
+            crate::client::Shell::X11(_) => (0, 0).into(),
         }
     }
 
@@ -64,10 +64,10 @@ impl Client {
         alpha: f32,
     ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
         match &self.shell {
-            crate::state::Shell::Wayland(w) => {
+            crate::client::Shell::Wayland(w) => {
                 AsRenderElements::<GlesRenderer>::render_elements(w, renderer, origin, Scale::from(scale), alpha)
             }
-            crate::state::Shell::X11(_) => self.render_window(renderer, origin, scale, alpha),
+            crate::client::Shell::X11(_) => self.render_window(renderer, origin, scale, alpha),
         }
     }
 
@@ -174,6 +174,19 @@ pub struct Look {
     dim: f64,
     shadow_size: f64,
     shadow_color: [f32; 4],
+}
+
+/// The shade over a window that is dimmed.
+fn dim_box(
+    s: &Shaders,
+    id: &Id,
+    commit: CommitCounter,
+    at: Rectangle<f64, Physical>,
+    radius: f64,
+    dim: f64,
+) -> UwcElement {
+    let shade = Paint::Solid([0.0, 0.0, 0.0, dim as f32]);
+    ShaderElement::rounded_box(s, id, commit, at.to_i32_round(), radius, 0.0, &shade).into()
 }
 
 /// What a capture shows for a window with `hide-from-capture`.
@@ -499,15 +512,7 @@ impl Uwc {
             }
 
             if let (Some(s), true) = (shaders, decorated && look.dim > 0.0) {
-                out.push(UwcElement::from(ShaderElement::rounded_box(
-                    s,
-                    dim_id,
-                    commit,
-                    content.to_i32_round(),
-                    inner_radius,
-                    0.0,
-                    &Paint::Solid([0.0, 0.0, 0.0, look.dim as f32]),
-                )));
+                out.push(dim_box(s, dim_id, commit, content, inner_radius, look.dim));
             }
 
             if secret {
@@ -572,15 +577,7 @@ impl Uwc {
             let dim_id = &g.deco_ids[0];
 
             if let (Some(s), true) = (shaders, decorated && look.dim > 0.0) {
-                out.push(UwcElement::from(ShaderElement::rounded_box(
-                    s,
-                    dim_id,
-                    commit,
-                    content.to_i32_round(),
-                    inner_radius,
-                    0.0,
-                    &Paint::Solid([0.0, 0.0, 0.0, look.dim as f32]),
-                )));
+                out.push(dim_box(s, dim_id, commit, content, inner_radius, look.dim));
             }
 
             // The last frame. It was captured at `g.k` px per window px; the element is that many

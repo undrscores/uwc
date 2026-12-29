@@ -209,6 +209,16 @@ pub const K_CAPS: u32 = 58;
 pub const K_NUM: u32 = 69;
 
 impl Uwc {
+    /// Tell it to stop, and wait until it has.
+    pub fn quit(&mut self) {
+        self.ok("quit");
+        let start = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub fn tap(&mut self, code: u32) {
         self.ok(&format!("key down {code}"));
         self.ok(&format!("key up {code}"));

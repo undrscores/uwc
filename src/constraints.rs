@@ -16,10 +16,7 @@ use smithay::{
     },
 };
 
-use crate::{
-    layer::Under,
-    state::{Fx, Uwc},
-};
+use crate::{client::Fx, layer::Under, state::Uwc};
 
 /// The constraint on the surface under the pointer, while it is active.
 enum Active {

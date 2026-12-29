@@ -23,7 +23,7 @@ use smithay::{
     },
 };
 
-use crate::state::{Client, Uwc};
+use crate::{client::Client, state::Uwc};
 
 /// Tell every surface of a tree its preferred scale.
 fn apply(surface: &WlSurface, scale: f64) {

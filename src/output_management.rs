@@ -5,17 +5,19 @@
 //! does, so the same machinery runs. Only a real session has modes to change; turning the last output off
 //! is refused. Where monitors end up is monitors.rs's say: overlapping ones are pushed apart.
 
-use smithay::reexports::wayland_protocols_wlr::output_management::v1::server::{
-    zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
-    zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
-    zwlr_output_head_v1::{self, AdaptiveSyncState, ZwlrOutputHeadV1},
-    zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
-    zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
-};
 use smithay::{
     output::{Mode, Output},
-    reexports::wayland_server::{
-        protocol::wl_output, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+    reexports::{
+        wayland_protocols_wlr::output_management::v1::server::{
+            zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
+            zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
+            zwlr_output_head_v1::{self, AdaptiveSyncState, ZwlrOutputHeadV1},
+            zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
+            zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
+        },
+        wayland_server::{
+            protocol::wl_output, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
+        },
     },
     utils::Transform,
 };
@@ -266,7 +268,7 @@ impl Uwc {
     pub fn output_management_apply(&mut self, heads: &[HeadConfig], apply: bool) -> bool {
         use crate::{backend::Backend, monitors::FAR};
         // Something has to stay on: an entry, or a monitor no entry speaks of.
-        let stays = |m: &crate::state::Monitor| !heads.iter().any(|h| h.monitor == m.output.name());
+        let stays = |m: &crate::monitors::Monitor| !heads.iter().any(|h| h.monitor == m.output.name());
         if heads.is_empty() || !(heads.iter().any(|h| h.enabled) || self.monitors.iter().any(stays)) {
             return false;
         }

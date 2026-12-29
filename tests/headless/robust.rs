@@ -269,12 +269,7 @@ fn clients_with_extreme_numbers_cannot_crash_the_compositor() {
 #[test]
 fn quit_ends_the_compositor() {
     let mut uwc = Uwc::start("quit", None);
-    uwc.ok("quit");
-    let start = Instant::now();
-    while uwc.child.try_wait().unwrap().is_none() {
-        assert!(start.elapsed() < Duration::from_secs(5), "did not exit");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    uwc.quit();
 }
 
 /// Programs send a lot at once; and what they are done with, like the picture of an icon, they free.
