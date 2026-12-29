@@ -676,7 +676,7 @@ impl Config {
     fn parse_what_works(text: &str, path: Option<&Path>) -> (Config, Vec<String>) {
         let mut doc = match kdl::parse(text) {
             Ok(d) => d,
-            Err(e) => return (Config::defaults_for(path), vec![e.to_string()]),
+            Err(e) => return (Config::defaults_for(path), vec![e]),
         };
         let mut wrong = Problems::default();
         let mut files = Vec::new();
@@ -811,9 +811,8 @@ impl Config {
         // Options first, so `mod-key` applies to every bind whatever the section order.
         for n in &nodes {
             match n.name.as_str() {
-                "vars" | "include" | "binds" | "mode" => {}
-                // uwm's `grid`, accepted at the top level too, ignored (see set_option).
-                "grid" => {}
+                // (uwm's `grid` is accepted at the top level too, and ignored: see set_option.)
+                "vars" | "include" | "binds" | "mode" | "grid" => {}
                 "hot-zones" => {
                     for z in &n.kids {
                         let what = || format!("hot zone `{}` (line {})", z.name, z.line);
@@ -906,7 +905,7 @@ impl Config {
                         "unknown section `{other}` (line {}){}",
                         n.line,
                         crate::completions::did_you_mean(other, known)
-                    ))
+                    ));
                 }
             }
         }
@@ -957,7 +956,7 @@ impl Config {
                         keys.push(k);
                     }
                     Some(Bind::Mouse(_) | Bind::Wheel(_)) => {
-                        wrong.add(format!("{}: only keys can be bound in a mode", what()))
+                        wrong.add(format!("{}: only keys can be bound in a mode", what()));
                     }
                     None => {}
                 }
@@ -1161,12 +1160,11 @@ impl Config {
             .find(|g| g.kind == GestureKind::Pinch && g.fingers == fingers && g.dir.is_none())
             .map(|g| &g.bind)
         {
-            Some(GestureBind::AsSwipe) => self.swipe_plan(fingers),
+            Some(GestureBind::AsSwipe) | None => self.swipe_plan(fingers),
             Some(GestureBind::Zoom) => Some(crate::state::Gesture::Zoom { last: 1.0 }),
             Some(GestureBind::Act(a)) => Some(crate::state::Gesture::End(a.clone())),
             // Client; Pan is rejected at parse time for a pinch but means the same here.
             Some(GestureBind::Client | GestureBind::Pan) => None,
-            None => self.swipe_plan(fingers),
         }
     }
 }
@@ -1269,7 +1267,7 @@ fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
                     "edge" => ScrollMethod::Edge,
                     "on-button-down" => ScrollMethod::OnButtonDown,
                     o => bail!("unknown scroll-method `{o}` (none, two-finger, edge, on-button-down)"),
-                })
+                });
             }
             "click-method" => {
                 p.click_method = Some(match s()? {
@@ -1277,14 +1275,14 @@ fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
                     "button-areas" => ClickMethod::ButtonAreas,
                     "clickfinger" => ClickMethod::Clickfinger,
                     o => bail!("unknown click-method `{o}` (none, button-areas, clickfinger)"),
-                })
+                });
             }
             "accel-profile" => {
                 p.accel_profile = Some(match s()? {
                     "flat" => AccelProfile::Flat,
                     "adaptive" => AccelProfile::Adaptive,
                     o => bail!("unknown accel-profile `{o}` (flat, adaptive)"),
-                })
+                });
             }
             "accel-speed" => {
                 let v = f.args.first().and_then(Val::as_num).ok_or_else(|| anyhow!("accel-speed needs a number"))?;
@@ -1299,7 +1297,7 @@ fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
                     "lrm" => true,
                     "lmr" => false,
                     o => bail!("unknown tap-button-map `{o}` (lrm, lmr)"),
-                })
+                });
             }
             "send-events" => {
                 p.send_events = Some(match s()? {
@@ -1307,7 +1305,7 @@ fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
                     "disabled" => SendEvents::Disabled,
                     "disabled-on-external-mouse" => SendEvents::DisabledOnExternalMouse,
                     o => bail!("unknown send-events `{o}` (enabled, disabled, disabled-on-external-mouse)"),
-                })
+                });
             }
             other => bail!("unknown pointer setting `{other}`"),
         }
@@ -1351,7 +1349,7 @@ fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
                     "flipped-180" => Transform::Flipped180,
                     "flipped-270" => Transform::Flipped270,
                     o => bail!("unknown transform `{o}`"),
-                })
+                });
             }
             "off" => m.off = flag(f)?,
             "position" => {

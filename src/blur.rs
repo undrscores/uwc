@@ -159,7 +159,7 @@ pub struct BlurParams {
 }
 
 impl BlurParams {
-    pub fn from_deco(o: &crate::rules::Deco, radius: f64, corner: f64, alpha: f32) -> BlurParams {
+    pub fn from_deco(o: &Deco, radius: f64, corner: f64, alpha: f32) -> BlurParams {
         BlurParams {
             radius,
             corner,
@@ -266,7 +266,7 @@ impl BlurElement {
         mut rects: Vec<Rectangle<i32, Physical>>,
         p: BlurParams,
     ) -> BlurElement {
-        let geo = rects.iter().copied().reduce(|a, b| a.merge(b)).unwrap_or_default();
+        let geo = rects.iter().copied().reduce(Rectangle::merge).unwrap_or_default();
         rects.iter_mut().for_each(|r| r.loc -= geo.loc);
         BlurElement { parts: Some(rects), ..BlurElement::new(cache, shaders, window, geo, p) }
     }

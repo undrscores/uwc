@@ -265,7 +265,7 @@ impl Uwc {
             id: c.id,
             title: c.title(),
             app_id: c.app_id(),
-            monitor: name.clone(),
+            monitor: name,
             tags: c.tags,
             focused: self.focus == Some(c.id),
             floating: self.client_index(c.id).is_none_or(|i| self.tile_region(i).is_none()),
@@ -567,7 +567,7 @@ impl Uwc {
             }
             R::Rule(line) => {
                 // The line is itself KDL: `rule { match app-id="mpv"; opacity 0.9 }`, or `rule clear`.
-                let nodes = crate::kdl::parse(&line).map_err(|e| e.to_string())?;
+                let nodes = crate::kdl::parse(&line)?;
                 let [n] = nodes.as_slice() else { return Err("expected one rule".into()) };
                 if n.arg_str(0) == Some("clear") && n.kids.is_empty() {
                     self.config_file.ipc_rules.clear();
@@ -620,7 +620,7 @@ impl Uwc {
             }
             R::Fling(vx, vy) => {
                 self.coast.vel = (vx, vy);
-                self.coast.sampled = std::time::Instant::now();
+                self.coast.sampled = Instant::now();
                 self.pan_release();
             }
             R::SwipeBegin(n) => self.gesture_swipe_begin(n, 0),

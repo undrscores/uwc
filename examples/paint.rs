@@ -100,7 +100,7 @@ fn main() {
         use wayland_client::protocol::wl_seat;
         let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
         let _pointer = seat.get_pointer(&qh, ());
-        *MOVER.lock().unwrap() = Some((toplevel.clone(), seat));
+        *MOVER.lock().unwrap() = Some((toplevel, seat));
         std::mem::forget(_pointer);
     }
     if typing {

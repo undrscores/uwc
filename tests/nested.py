@@ -901,7 +901,7 @@ def cover():
     cmd(f"fullscreen {A}"); settled()
     check("fullscreen covers the bar", lambda: cover_kind(460, 300), ("black", "red", "black"))
     B = paint("B", 300, 200, "3050d0")
-    cmd(f"panto 5000 5000"); cmd(f"move {B} 5500 5400"); settled()
+    cmd("panto 5000 5000"); cmd(f"move {B} 5500 5400"); settled()
     check("a new window is over it, and the bar is back", lambda: cover_kind(600, 450), (bare, "blue", "black"))
     check("its place takes the pointer", move(600, 450), {"window": B})
     check("and next to it the fullscreen one does", move(460, 300), {"window": A})

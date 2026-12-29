@@ -58,7 +58,7 @@ impl Uwc {
                 self.pointer_moved_to(p, Event::time_msec(&event));
             }
             InputEvent::PointerButton { event } => {
-                self.pointer_button(event.button_code(), event.state(), Event::time_msec(&event))
+                self.pointer_button(event.button_code(), event.state(), Event::time_msec(&event));
             }
             InputEvent::PointerAxis { event } => {
                 let time = Event::time_msec(&event);
@@ -115,9 +115,9 @@ impl Uwc {
                     Act::Button(event.button(), event.button_state() == ButtonState::Pressed),
                 );
             }
-            InputEvent::TouchDown { event } => self.touch_input_down::<B>(event),
-            InputEvent::TouchMotion { event } => self.touch_input_motion::<B>(event),
-            InputEvent::TouchUp { event } => self.touch_input_up::<B>(event),
+            InputEvent::TouchDown { event } => self.touch_input_down::<B>(&event),
+            InputEvent::TouchMotion { event } => self.touch_input_motion::<B>(&event),
+            InputEvent::TouchUp { event } => self.touch_input_up::<B>(&event),
             InputEvent::TouchCancel { .. } => self.touch_cancel(),
             // Touchpad gestures. What a gesture does is bound in `gestures { }` (by default a
             // 3-finger swipe pans the view, a 4-finger swipe focuses a neighbour, a 2-finger pinch
@@ -125,16 +125,16 @@ impl Uwc {
             // 3/4-finger swipes as pinches on some trackpads (the Magic Trackpad does), so a pinch
             // whose finger count has swipe binds is treated as that swipe (Config::pinch_plan).
             InputEvent::GestureSwipeBegin { event } => {
-                self.gesture_swipe_begin(event.fingers(), Event::time_msec(&event))
+                self.gesture_swipe_begin(event.fingers(), Event::time_msec(&event));
             }
             InputEvent::GestureSwipeUpdate { event } => {
-                self.gesture_swipe_update(event.delta_x(), event.delta_y(), Event::time_msec(&event))
+                self.gesture_swipe_update(event.delta_x(), event.delta_y(), Event::time_msec(&event));
             }
             InputEvent::GestureSwipeEnd { event } => {
-                self.gesture_swipe_end(event.cancelled(), Event::time_msec(&event))
+                self.gesture_swipe_end(event.cancelled(), Event::time_msec(&event));
             }
             InputEvent::GesturePinchBegin { event } => {
-                self.gesture_pinch_begin(event.fingers(), Event::time_msec(&event))
+                self.gesture_pinch_begin(event.fingers(), Event::time_msec(&event));
             }
             InputEvent::GesturePinchUpdate { event } => self.gesture_pinch_update(
                 event.delta_x(),
@@ -144,7 +144,7 @@ impl Uwc {
                 Event::time_msec(&event),
             ),
             InputEvent::GesturePinchEnd { event } => {
-                self.gesture_pinch_end(event.cancelled(), Event::time_msec(&event))
+                self.gesture_pinch_end(event.cancelled(), Event::time_msec(&event));
             }
             InputEvent::GestureHoldBegin { event } => {
                 let (time, fingers) = (Event::time_msec(&event), event.fingers());

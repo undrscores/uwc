@@ -276,7 +276,7 @@ impl Uwc {
 // ---- sources --------------------------------------------------------------------------------
 
 impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for Uwc {
-    fn can_view(client: smithay::reexports::wayland_server::Client, _: &()) -> bool {
+    fn can_view(client: Client, _: &()) -> bool {
         !crate::sandbox::is_sandboxed(&client)
     }
 
@@ -317,7 +317,7 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for Uwc {
 }
 
 impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for Uwc {
-    fn can_view(client: smithay::reexports::wayland_server::Client, _: &()) -> bool {
+    fn can_view(client: Client, _: &()) -> bool {
         !crate::sandbox::is_sandboxed(&client)
     }
 
@@ -373,7 +373,7 @@ impl Dispatch<ExtImageCaptureSourceV1, SourceData> for Uwc {
 // ---- sessions and frames ------------------------------------------------------------------
 
 impl GlobalDispatch<ExtImageCopyCaptureManagerV1, ()> for Uwc {
-    fn can_view(client: smithay::reexports::wayland_server::Client, _: &()) -> bool {
+    fn can_view(client: Client, _: &()) -> bool {
         !crate::sandbox::is_sandboxed(&client)
     }
 

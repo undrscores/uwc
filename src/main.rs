@@ -160,7 +160,7 @@ fn parse_args() -> Result<Args> {
                     Some("winit") => BackendKind::Winit,
                     Some("headless") => BackendKind::Headless(vec![(1280, 720)]),
                     _ => bail!("--backend needs udev, winit or headless"),
-                })
+                });
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
@@ -364,7 +364,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
         };
         let what = payload
             .downcast_ref::<&str>()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .or_else(|| payload.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "a panic".into());
         recent.retain(|t| t.elapsed() < Duration::from_secs(10));
@@ -409,7 +409,7 @@ fn msg(args: &[String]) -> Result<()> {
             // The newest uwc socket in the runtime dir.
             let dir = ipc::socket_dir()?;
             std::fs::read_dir(&dir)?
-                .filter_map(|e| e.ok())
+                .filter_map(Result::ok)
                 .filter(|e| {
                     let n = e.file_name().to_string_lossy().into_owned();
                     n.starts_with("uwc-") && n.ends_with(".sock")

@@ -496,7 +496,7 @@ pub struct Uwc {
     /// The window switcher, while it is up.
     pub switcher: Option<crate::switcher::Switcher>,
     /// The app-id `toggle-app` last started a program for.
-    pub app_started: Option<(String, std::time::Instant)>,
+    pub app_started: Option<(String, Instant)>,
     /// Scrolling that has not come to a whole notch yet (wheel.rs).
     pub scrolled: crate::wheel::Scrolled,
     /// See `turn_changed`.
@@ -548,16 +548,12 @@ impl Uwc {
         // The display itself is polled by the event loop so clients' requests are dispatched.
         loop_handle
             .insert_source(
-                smithay::reexports::calloop::generic::Generic::new(
-                    display,
-                    smithay::reexports::calloop::Interest::READ,
-                    smithay::reexports::calloop::Mode::Level,
-                ),
+                calloop::generic::Generic::new(display, calloop::Interest::READ, calloop::Mode::Level),
                 |_, display, state| {
                     // Safety: the display is not dropped while it is being dispatched.
                     let display = unsafe { display.get_mut() };
                     dispatch_surviving_panics(display, state);
-                    Ok(smithay::reexports::calloop::PostAction::Continue)
+                    Ok(calloop::PostAction::Continue)
                 },
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -572,8 +568,7 @@ impl Uwc {
         let globals = crate::globals::Globals::new(&dh, seat_state);
         let extras = crate::extras::Extras::new(&dh, &globals.primary_selection);
 
-        // zwlr-output-management-v1 (kanshi, wdisplays): the manager global.
-        dh.create_global::<Uwc, smithay::reexports::wayland_protocols_wlr::output_management::v1::server::zwlr_output_manager_v1::ZwlrOutputManagerV1, ()>(4, ());
+        crate::output_management::create_global(&dh);
 
         Ok(Uwc {
             x11: Default::default(),
@@ -1115,12 +1110,7 @@ impl Uwc {
                     if Rectangle::from_size(s.geometry().size.to_f64()).contains(local) {
                         if let Some(surface) = s.wl_surface() {
                             let space = if pl.on_canvas { c.canvas } else { pl.origin };
-                            return Some(WindowHit {
-                                idx,
-                                surface: surface.clone(),
-                                origin: space,
-                                location: space + local,
-                            });
+                            return Some(WindowHit { idx, surface, origin: space, location: space + local });
                         }
                     }
                 }
@@ -1185,13 +1175,9 @@ impl Uwc {
                     let Some(t) = w.toplevel() else { continue };
                     t.with_pending_state(|s| {
                         if Some(c.id) == id {
-                            s.states.set(
-                                smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated,
-                            );
+                            s.states.set(wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated);
                         } else {
-                            s.states.unset(
-                                smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated,
-                            );
+                            s.states.unset(wayland_protocols::xdg::shell::server::xdg_toplevel::State::Activated);
                         }
                     });
                     if c.mapped {
@@ -1588,7 +1574,7 @@ impl Uwc {
 
     /// Remember the view of the tag in use as bookmark `n` (0-based).
     pub fn bookmark_save(&mut self, n: usize) {
-        let t = crate::canvas::lowest_tag(self.tagset);
+        let t = lowest_tag(self.tagset);
         if let Some(m) = self.monitors.get_mut(self.cur) {
             m.bookmarks[t][n] = Some(m.target_viewport(self.tagset));
             self.ipc.dirty = true;
@@ -1597,7 +1583,7 @@ impl Uwc {
 
     /// Jump to bookmark `n` of the tag in use; false if it was never saved.
     pub fn bookmark_goto(&mut self, n: usize) -> bool {
-        let t = crate::canvas::lowest_tag(self.tagset);
+        let t = lowest_tag(self.tagset);
         let Some(v) = self.monitors.get(self.cur).and_then(|m| m.bookmarks[t][n]) else {
             return false;
         };
@@ -1703,8 +1689,8 @@ impl Uwc {
         let rects: Vec<Rectangle<f64, Logical>> = self
             .clients
             .iter()
-            .filter(|c| self.visible_on(cur, c) && self.place_on(cur, c, &crate::state::Fx::REST).on_canvas)
-            .map(|c| c.rect())
+            .filter(|c| self.visible_on(cur, c) && self.place_on(cur, c, &Fx::REST).on_canvas)
+            .map(Client::rect)
             .collect();
         let screen = self.work_area();
         let tagset = self.tagset;
@@ -1727,7 +1713,7 @@ impl Uwc {
             Action::SpawnSh(cmd) => self.spawn("sh", &["-c".to_string(), cmd.clone()]),
             Action::CloseWindow => {
                 if let Some(id) = self.focus {
-                    self.close_client(id)
+                    self.close_client(id);
                 }
             }
             Action::None => {}

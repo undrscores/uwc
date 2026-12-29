@@ -111,7 +111,7 @@ impl SessionLockHandler for Uwc {
         surface.send_configure();
         if let Some(l) = &mut self.session_lock.locked {
             l.surfaces.retain(|(mi, s)| *mi != m && s.alive());
-            l.surfaces.push((m, surface.clone()));
+            l.surfaces.push((m, surface));
             // Confirm once every output is covered: the frame is clear from the lock request on.
             if l.surfaces.len() >= self.monitors.len() {
                 if let Some(c) = l.confirmation.take() {

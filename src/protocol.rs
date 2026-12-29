@@ -220,8 +220,7 @@ impl Request {
         };
         let flag = |i: usize| -> Result<bool, String> {
             match args.get(i).copied() {
-                None => Ok(false),
-                Some("0") | Some("false") => Ok(false),
+                None | Some("0" | "false") => Ok(false),
                 Some("1") | Some("true") => Ok(true),
                 Some(a) => Err(format!("`{cmd}` takes 0 or 1 here, got `{a}`")),
             }
@@ -238,7 +237,7 @@ impl Request {
         Ok(match cmd {
             "state" => none(Request::State)?,
             "subscribe" => none(Request::Subscribe)?,
-            "get" => Request::Get(args.first().map(|s| s.to_string())),
+            "get" => Request::Get(args.first().map(ToString::to_string)),
             "set" => {
                 if args.len() < 2 {
                     return Err("set needs an option and a value, e.g. set focus-color \"#ff8800\"".into());
@@ -388,7 +387,7 @@ impl Request {
                     Some("off") => false,
                     _ => return Err("dpms on|off [OUTPUT]".into()),
                 };
-                Request::Dpms(args.get(1).map(|s| s.to_string()), on)
+                Request::Dpms(args.get(1).map(ToString::to_string), on)
             }
             "mode" => {
                 let name = args.first().ok_or("mode OUTPUT W H [HZ]")?.to_string();

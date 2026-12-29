@@ -11,11 +11,11 @@ On Ubuntu: apt install foot waybar swaylock swayidle swaybg grim slurp wl-clipbo
 mpv fcitx5 fcitx5-chinese-addons zenity gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm xclip ffmpeg dbus-x11 fonts-dejavu-core
 (and xvfb, xwayland, xdotool, python3-pil); for `java`: default-jdk; for `browser`: Chromium or Chrome.
 """
-import os, re, shutil, signal, subprocess, sys
+import os, shutil, signal, subprocess, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nested as n
-from nested import check, cmd, color, move, need, px, settle, settled, spawn, start, wait, xdo
+from nested import check, cmd, color, move, need, px, settle, settled, spawn, start, xdo
 
 # uwc's window; 80 px of it are below the edge of the X screen, so only grim sees them.
 SCREEN = (1280, 800)

@@ -177,7 +177,7 @@ impl Uwc {
 
     /// The box around all monitors.
     pub fn global_rect(&self) -> Rectangle<f64, Logical> {
-        self.monitor_rects().into_iter().reduce(|a, b| a.merge(b)).unwrap_or_default().to_f64()
+        self.monitor_rects().into_iter().reduce(Rectangle::merge).unwrap_or_default().to_f64()
     }
 
     /// The monitor a global point is on (the closest one, for points on none).
@@ -227,7 +227,7 @@ impl Uwc {
             self.monitors[i].size = size;
             self.monitors[i].vrr = false;
             self.monitors[i].vrr_wanted = false;
-            self.move_layers(&old, &output);
+            Self::move_layers(&old, &output);
         } else {
             let gone = self.away.gone.iter().position(|m| m.output.name() == name);
             let mut m = match gone {

@@ -153,7 +153,7 @@ pub fn render_region_to_dmabuf<E: RenderElement<GlesRenderer>>(
 ) -> Result<(), String> {
     let Picture { region, turn, scale, clear, .. } = picture;
     // Move the region to the buffer's top-left instead of drawing everything and cropping.
-    let at = smithay::utils::Point::<i32, Physical>::from((-region.loc.x, -region.loc.y));
+    let at = Point::<i32, Physical>::from((-region.loc.x, -region.loc.y));
     let moved: Vec<RelocateRenderElement<&E>> =
         elements.iter().map(|e| RelocateRenderElement::from_element(e, at, Relocate::Relative)).collect();
     let mut fb = r.bind(&mut dmabuf).map_err(|e| format!("bind the client's dmabuf: {e}"))?;

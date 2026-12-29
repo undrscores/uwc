@@ -45,7 +45,7 @@ render_elements! {
     RoundedGhost=RoundedElement<RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>>,
 }
 
-impl crate::state::Client {
+impl Client {
     /// The top-left of the window geometry inside its surface (client-side shadows and such).
     pub fn geo_loc(&self) -> Point<i32, smithay::utils::Logical> {
         match &self.shell {
@@ -413,9 +413,8 @@ impl Uwc {
                 Some(g) => Paint::Gradient(g.clone(), spin),
                 None => Paint::Solid(o.urgent_color),
             },
-            (true, Some(g), _) => Paint::Gradient(g.clone(), spin),
+            (true, Some(g), _) | (false, _, Some(g)) => Paint::Gradient(g.clone(), spin),
             (true, None, _) => Paint::Solid(o.focus_color),
-            (false, _, Some(g)) => Paint::Gradient(g.clone(), spin),
             (false, _, None) => Paint::Solid(o.border_color),
         };
         let (shadow_size, shadow_color) = if focused {

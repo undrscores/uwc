@@ -335,7 +335,7 @@ impl Uwc {
     }
 
     /// A client wants to be maximized, or not any more; before its first configure that is how it opens.
-    fn maximize_asked(&mut self, surface: ToplevelSurface, on: bool) {
+    fn maximize_asked(&mut self, surface: &ToplevelSurface, on: bool) {
         let Some(i) = self.client_by_surface(surface.wl_surface()) else { return };
         if surface.is_initial_configure_sent() {
             self.set_maximized(self.clients[i].id, on);
@@ -433,11 +433,11 @@ impl XdgShellHandler for Uwc {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        self.maximize_asked(surface, true);
+        self.maximize_asked(&surface, true);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        self.maximize_asked(surface, false);
+        self.maximize_asked(&surface, false);
     }
 
     fn fullscreen_request(
@@ -491,10 +491,8 @@ impl XdgShellHandler for Uwc {
         // `UWC_DEBUG_PANIC=1`: a window titled "uwc-debug-panic" panics here, inside a protocol handler,
         // to test that the session survives one (see `serve` in main.rs).
         if std::env::var_os("UWC_DEBUG_PANIC").is_some() {
-            let title = smithay::wayland::compositor::with_states(surface.wl_surface(), |s| {
-                s.data_map
-                    .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                    .and_then(|d| d.lock().ok().and_then(|d| d.title.clone()))
+            let title = with_states(surface.wl_surface(), |s| {
+                s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok().and_then(|d| d.title.clone()))
             });
             if title.as_deref() == Some("uwc-debug-panic") {
                 panic!("uwc-debug-panic title");
