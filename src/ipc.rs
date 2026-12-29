@@ -346,6 +346,7 @@ impl Uwc {
                     tags: (0..TAGCOUNT)
                         .map(|i| P::Tag {
                             n: i + 1,
+                            name: self.config.tag_looks[i].name.clone(),
                             active: ts & (1 << i) != 0,
                             occupied: occ & (1 << i) != 0,
                             urgent: urg & (1 << i) != 0,

@@ -455,6 +455,8 @@ pub struct Bookmark {
 #[derive(Serialize)]
 pub struct Tag {
     pub n: usize,
+    /// What the config calls it, if it does.
+    pub name: Option<String>,
     pub active: bool,
     pub occupied: bool,
     pub urgent: bool,

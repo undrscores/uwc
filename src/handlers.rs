@@ -235,6 +235,7 @@ impl Uwc {
             let c = &mut self.clients[i];
             c.scale = open.scale.unwrap_or(1.0);
             c.tags = open.tags.unwrap_or(self.tagset);
+            self.tile_begin(self.clients[i].tags);
             let (spot, in_view) = self.new_window_spot(i);
             let mut spot = (spot.x, spot.y);
             let c = &mut self.clients[i];

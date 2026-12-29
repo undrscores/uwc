@@ -270,7 +270,7 @@ impl Uwc {
             smithay::desktop::layer_map_for_output(&m.output).arrange();
         }
         crate::output_management::refresh(self);
-        self.refit_maximized();
+        self.refit();
         self.refresh_pointer();
         self.damage();
     }

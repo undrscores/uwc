@@ -3447,6 +3447,57 @@ fn a_row_of_windows_goes_on_and_the_view_goes_along() {
 }
 
 #[test]
+fn a_tag_has_a_name_and_a_layout_it_starts_with() {
+    let head = "options { tile-gap 10; tile-inner-gap 10; tile-ratio 0.5; view-ms 0; move-ms 0 }\n";
+    let config = format!("{head}tag 1 {{ layout \"columns\" }}\ntag 3 {{ name \"web\"; layout \"row\" }}");
+    let mut uwc = Uwc::start("tagname", Some(&config));
+    let mut bar = uwc.connect();
+    let _m = bar.bind_workspaces();
+    assert_eq!(bar.app.ws_info[&bar.ws("web").0.id()].id, "uwc-tag-3");
+    let s = uwc.state();
+    let tags = &s["monitors"][0]["tags"];
+    assert_eq!((tags[2]["name"].clone(), tags[0]["name"].clone()), ("web".into(), Value::Null));
+    assert!(tags[0]["tiling"].is_null(), "nothing to lay out yet");
+    let mut apps = Apps(vec![]);
+    apps.open(&mut uwc, "A");
+    apps.open(&mut uwc, "B");
+    apps.wait_rect(&mut uwc, "A", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "B", (505, 10, 485, 580));
+
+    // A bar takes its room from the tiles, and gives it back.
+    let mut b = uwc.connect();
+    let strip = top_bar(&mut b, 40);
+    apps.wait_rect(&mut uwc, "A", (10, 50, 485, 540));
+    drop(strip);
+    drop(b);
+    apps.wait_rect(&mut uwc, "B", (505, 10, 485, 580));
+
+    // Turned off by hand it stays off, whatever opens.
+    uwc.ok("tile off");
+    apps.open(&mut uwc, "C");
+    assert!(uwc.state()["monitors"][0]["tags"][0]["tiling"].is_null());
+    uwc.ok("view 3");
+    apps.open(&mut uwc, "D");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 485, 580));
+
+    // A changed config: a layout that is new there starts, the rest is left alone, bars hear the name.
+    let path = uwc.dir.join("config.kdl");
+    std::fs::write(
+        &path,
+        format!("{head}tag 1 {{ layout \"columns\" }}\ntag 3 {{ name \"www\"; layout \"dwindle\" }}"),
+    )
+    .unwrap();
+    uwc.ok("reload");
+    let s = uwc.state();
+    let tags = &s["monitors"][0]["tags"];
+    assert_eq!((tags[2]["name"].clone(), tags[2]["tiling"]["layout"].clone()), ("www".into(), "dwindle".into()));
+    assert!(tags[0]["tiling"].is_null());
+    std::thread::sleep(Duration::from_millis(50));
+    bar.sync();
+    assert_eq!(bar.app.ws_info[&bar.ws("www").0.id()].id, "uwc-tag-3");
+}
+
+#[test]
 fn a_tags_tiling_layout_comes_back_after_a_restart() {
     let state = std::env::temp_dir().join(format!("uwc-test-{}-tiling-state", std::process::id()));
     {

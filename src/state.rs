@@ -1471,7 +1471,6 @@ impl Uwc {
         self.set_focus(id, true);
     }
 
-    /// Give a client keyboard focus, optionally raising it (sloppy focus does not).
     /// Read the keyboard layout in use from xkb into the cache IPC reports: (index, name, how many).
     /// Called after anything that can change it (a key, `set_layout`, a new keymap).
     pub fn refresh_layout(&mut self) {
@@ -1497,6 +1496,7 @@ impl Uwc {
         self.refresh_layout();
     }
 
+    /// Give a client keyboard focus, optionally raising it (sloppy focus does not).
     pub fn set_focus(&mut self, id: Option<u32>, raise: bool) {
         let changed = self.focus != id;
         let old = self.focus;
@@ -2300,7 +2300,7 @@ impl Uwc {
     pub fn reload_config(&mut self) -> Result<(), String> {
         match Config::load(self.config_path.as_deref()) {
             Ok(c) => {
-                self.config = c;
+                let before = std::mem::replace(&mut self.config, c);
                 // A mode that is gone could not be left with the keys it had.
                 self.keys_reset();
                 self.ipc_rules.clear();
@@ -2316,6 +2316,7 @@ impl Uwc {
                 self.config_error = None;
                 self.config_rev += 1;
                 self.deco_commit.increment();
+                self.tile_begin_again(&before.tag_looks);
                 self.retile_all();
                 self.damage();
                 Ok(())

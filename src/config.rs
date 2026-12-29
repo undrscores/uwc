@@ -155,9 +155,12 @@ pub enum Action {
     SwitchVt(i32),
 }
 
-/// A tag's own look: the colour behind the canvas and a background shader. None = the global option.
+/// What a tag has of its own: the colour behind the canvas and a background shader (None = the global option), a
+/// name, and the layout it starts with.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TagLook {
+    pub name: Option<String>,
+    pub layout: Option<crate::layout::Layout>,
     pub root_color: Option<Color>,
     pub background_shader: Option<String>,
 }
@@ -174,7 +177,18 @@ fn parse_tag_look(n: &Node, vars: &HashMap<String, String>) -> Result<(usize, Ta
         match k.name.as_str() {
             "root-color" => look.root_color = Some(parse_color(arg, vars)?),
             "background-shader" => look.background_shader = Some(arg.to_string()),
-            other => bail!("unknown tag option `{other}` (line {}); known: root-color, background-shader", k.line),
+            "name" if !arg.is_empty() => look.name = Some(arg.to_string()),
+            "layout" => {
+                let l = crate::layout::Layout::parse(arg);
+                let known = crate::layout::Layout::names();
+                look.layout = Some(l.ok_or_else(|| anyhow!("a layout is one of: {known} (line {})", k.line))?);
+            }
+            other => {
+                bail!(
+                    "unknown tag option `{other}` (line {}); known: name, layout, root-color, background-shader",
+                    k.line
+                )
+            }
         }
     }
     Ok((t as usize - 1, look))
@@ -1793,6 +1807,7 @@ mod tests {
             "mode \"m\" { MouseLeft { drag-move; } }",
             "mode { A { quit; } }",
             "binds { Mod+1 { view-tag 10; } }",
+            "tag 2 { layout \"heap\" }",
             "wat { }",
             "options {",
         ] {
