@@ -411,9 +411,11 @@ impl Rule {
                 "open" => r.open = Some(Open::parse(s).with_context(at)?),
                 _ => {
                     if !probe.set(s, vars).with_context(at)? {
+                        let known = crate::options::DECO.iter().map(|o| o.name).chain(["match", "exclude", "open"]);
                         bail!(
-                            "{}: not a decoration setting (rules take match, exclude, open {{ }} and decoration options)",
-                            at()
+                            "{}: not a decoration setting (rules take match, exclude, open {{ }} and decoration options){}",
+                            at(),
+                            crate::completions::did_you_mean(&s.name, known)
                         );
                     }
                     r.deco.push(s.clone());

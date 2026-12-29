@@ -158,6 +158,29 @@ pub enum Action {
     SwitchVt(i32),
 }
 
+impl Action {
+    /// One written on a line, as in a bind: `focus-direction "left"`. For the control socket, so not the ones that run
+    /// a program (docs/SECURITY.md) or need a mouse button.
+    pub fn from_line(line: &str) -> Result<Action> {
+        let nodes = kdl::parse(line).map_err(|e| anyhow!("{e}"))?;
+        let [n] = nodes.as_slice() else { bail!("expected one action") };
+        if !n.kids.is_empty() || !n.props.is_empty() {
+            bail!("an action is a name and what it takes, as in `focus-direction \"left\"`");
+        }
+        let action = parse_action(n)?;
+        match &action {
+            Action::Spawn(_) | Action::SpawnSh(_) => bail!("`{}` is for the config file only", n.name),
+            Action::ToggleApp { command, .. } if !command.is_empty() => {
+                bail!("`toggle-app` takes no command here, only the app-id: programs are started from the config")
+            }
+            Action::DragMove | Action::DragMoveGroup | Action::DragResize | Action::DragPan => {
+                bail!("`{}` needs a mouse button", n.name)
+            }
+            _ => Ok(action),
+        }
+    }
+}
+
 /// What a tag has of its own: the colour behind the canvas and a background shader (None = the global option), a
 /// name, and the layout it starts with.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -824,7 +847,29 @@ impl Config {
                         cfg.monitors.push(m);
                     }
                 }
-                other => wrong.add(format!("unknown section `{other}` (line {})", n.line)),
+                other => {
+                    let known = [
+                        "options",
+                        "input",
+                        "binds",
+                        "mode",
+                        "gestures",
+                        "monitor",
+                        "tag",
+                        "rule",
+                        "hooks",
+                        "hot-zones",
+                        "startup",
+                        "environment",
+                        "include",
+                        "vars",
+                    ];
+                    wrong.add(format!(
+                        "unknown section `{other}` (line {}){}",
+                        n.line,
+                        crate::completions::did_you_mean(other, known)
+                    ))
+                }
             }
         }
         // Shader files are watched like includes: saving one reloads the config, which recompiles it.
@@ -898,7 +943,10 @@ impl Config {
     }
 
     fn set_option(&mut self, n: &Node, vars: &HashMap<String, String>) -> Result<()> {
-        use crate::options::{set, DECO, GLOBAL};
+        use crate::{
+            completions::did_you_mean,
+            options::{set, DECO, GLOBAL},
+        };
         if set(DECO, &mut self.deco, n, vars)? || set(GLOBAL, self, n, vars)? {
             return Ok(());
         }
@@ -908,7 +956,8 @@ impl Config {
             tracing::debug!("ignoring uwm's `grid` option (line {}); use background-shader / snap-grid", n.line);
             return Ok(());
         }
-        bail!("unknown option `{}`", n.name)
+        let names = DECO.iter().map(|o| o.name).chain(GLOBAL.iter().map(|o| o.name));
+        bail!("unknown option `{}`{}", n.name, did_you_mean(&n.name, names))
     }
 
     /// IPC `set`: one line of the `options` block (`focus-color "#ff8800"`), applied to a copy so a
@@ -1504,6 +1553,68 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
     Ok(Bind::Key(bind))
 }
 
+/// The names `parse_action` knows, for completions and hints.
+pub const ACTIONS: &[&str] = &[
+    "spawn",
+    "spawn-sh",
+    "close-window",
+    "none",
+    "quit",
+    "view-tag",
+    "toggle-view-tag",
+    "send-to-tag",
+    "view-all",
+    "view-previous",
+    "cycle-tag",
+    "power-off-monitors",
+    "view-back",
+    "view-forward",
+    "focus-next-window",
+    "focus-previous-window",
+    "switch-windows",
+    "switch-windows-back",
+    "focus-direction",
+    "move-window",
+    "move-group",
+    "resize-window",
+    "pan-view",
+    "zoom",
+    "zoom-reset",
+    "center-window",
+    "fit-window",
+    "toggle-overview",
+    "toggle-shortcuts-inhibit",
+    "jump-hints",
+    "next-layout",
+    "show-binds",
+    "toggle-app",
+    "enter-mode",
+    "leave-mode",
+    "tile",
+    "tile-once",
+    "tile-off",
+    "tile-cycle",
+    "tile-ratio",
+    "tile-masters",
+    "toggle-float",
+    "toggle-fullscreen",
+    "toggle-windowed-fullscreen",
+    "toggle-maximize",
+    "toggle-pin",
+    "toggle-above",
+    "minimize-window",
+    "restore-window",
+    "scale-window",
+    "scale-window-reset",
+    "bookmark-save",
+    "bookmark-goto",
+    "drag-move",
+    "drag-move-group",
+    "drag-resize",
+    "drag-pan",
+    "switch-vt",
+];
+
 fn parse_action(n: &Node) -> Result<Action> {
     let args: &Vec<Val> = &n.args;
     let strs = || -> Result<Vec<String>> {
@@ -1648,7 +1759,7 @@ fn parse_action(n: &Node) -> Result<Action> {
             let vt = args.first().and_then(Val::as_num).ok_or_else(|| anyhow!("switch-vt needs a number"))?;
             Action::SwitchVt(range(vt, 1.0, 63.0)? as i32)
         }
-        other => bail!("unknown action `{other}`"),
+        other => bail!("unknown action `{other}`{}", crate::completions::did_you_mean(other, ACTIONS.iter().copied())),
     })
 }
 
@@ -1924,6 +2035,21 @@ mod tests {
         let c = Config::parse("binds { Mod+T { spawn \"foot\"; } }", Some(Path::new("/x/c.kdl"))).unwrap();
         assert_eq!(c.keys.len(), 1);
         assert_eq!(c.keys[0].action, Action::Spawn(vec!["foot".into()]));
+    }
+
+    #[test]
+    fn every_action_is_in_the_list() {
+        // The list is what `parse_action` matches on, word for word.
+        let source = include_str!("config.rs");
+        let from = source.find("\nfn parse_action(").unwrap();
+        let body = &source[from..from + source[from..].find("\n}\n").unwrap()];
+        let arms = body.lines().filter(|l| l.starts_with("        \"") && l.contains("=>"));
+        let known: Vec<&str> = arms.flat_map(|l| l.split("=>").next().unwrap().split('"').skip(1).step_by(2)).collect();
+        assert_eq!(known, ACTIONS);
+        let e = Config::parse("binds { Mod+T { focus-dirction \"left\"; } }", None).unwrap_err();
+        assert!(format!("{e:#}").contains("did you mean `focus-direction`?"), "{e:#}");
+        let e = Config::parse("options { boarder-width 2 }", None).unwrap_err();
+        assert!(format!("{e:#}").contains("did you mean `border-width`?"), "{e:#}");
     }
 
     #[test]

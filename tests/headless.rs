@@ -3698,6 +3698,42 @@ fn a_tag_has_a_name_and_a_layout_it_starts_with() {
 }
 
 #[test]
+fn a_script_can_do_what_a_key_bind_does() {
+    let cfg = "options { open-ms 0; move-ms 0; view-ms 0 }\nmode \"resize\" { Escape { leave-mode; } }";
+    let mut uwc = Uwc::start("action", Some(cfg));
+    let mut c = uwc.connect();
+    let (_a, _b) = (c.window("A", 200, 100), c.window("B", 200, 100));
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let s = uwc.state();
+    uwc.ok(&format!("move {} 100 100", id(&s, "A")));
+    uwc.ok(&format!("move {} 400 100", id(&s, "B")));
+    uwc.ok(&format!("focus {}", id(&s, "B")));
+    // As in the config, or as a shell leaves it: without the quotes.
+    uwc.ok("action focus-direction \"left\"");
+    assert_eq!(win(&uwc.state(), "A")["focused"], true);
+    uwc.ok("action focus-direction right");
+    assert_eq!(win(&uwc.state(), "B")["focused"], true);
+    uwc.ok("action send-to-tag 3");
+    assert_eq!(win(&uwc.state(), "B")["tags"], 4);
+    uwc.ok("action enter-mode resize");
+    assert_eq!(uwc.state()["key_mode"], "resize");
+    // Nothing that starts a program: the config is for that.
+    for bad in [
+        "spawn \"true\"",
+        "spawn-sh \"true\"",
+        "toggle-app foot foot",
+        "drag-move",
+        "enter-mode nope",
+        "frobnicate",
+        "",
+        "quit; quit",
+        "view-tag 2 { quit; }",
+    ] {
+        assert!(uwc.cmd(&format!("action {bad}"))["error"].is_string(), "{bad}");
+    }
+}
+
+#[test]
 fn in_monocle_every_window_has_the_whole_area() {
     let cfg = "options { tile-gap 10; view-ms 0; move-ms 0 }\n\
                binds { H { focus-direction \"left\"; }\n L { focus-direction \"right\"; } }\ninclude \"not-there.kdl\" optional=true";
@@ -4078,6 +4114,7 @@ fn a_session_lock_covers_the_screen_and_unlocks() {
     let output = c.bind_output();
     let lock = c.lock(&output);
     c.wait_lock("locked");
+    assert_eq!(uwc.cmd("action quit")["error"], "the screen is locked");
     assert_eq!(uwc.state()["keyboard_focus"]["window"], serde_json::Value::Null);
 
     // Unlocking ends the lock: the window has the keyboard again.

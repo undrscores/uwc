@@ -1880,6 +1880,7 @@ impl Uwc {
         self.gesture = None;
         self.fling = None;
         self.in_drag_motion = false;
+        self.capturing = false;
         self.consumed_press = false;
         self.drag_from_client = false;
         self.hints_cancel();

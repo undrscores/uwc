@@ -39,6 +39,8 @@ pub enum Request {
     /// The whole line, which is KDL: `rule { ... }` or `rule clear`.
     Rule(String),
     Rules,
+    /// What a key bind can do.
+    Action(crate::config::Action),
     GetWindow(u32),
     PickWindow,
     Inputs,
@@ -138,6 +140,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "tile LAYOUT|off|cycle|once LAYOUT|ratio R|masters N",
         "tile the tag in use: LAYOUT is master-stack, dwindle, spiral, columns, row or monocle; once arranges one time; ratio (0.1-0.9; in a row the width of the focused window, up to 1) and masters (1-16) change the layout",
+    ),
+    (
+        "action NAME [ARGUMENT]...",
+        "do what a key bind can (see `binds { }` in config.def.kdl), e.g. action focus-direction left; not spawn, nor on a locked screen",
     ),
     ("float ID | unfloat ID", "keep a window out of the tiling layouts / let it be tiled"),
     ("layout next|N", "switch the keyboard layout (0 is the first of input { keyboard { xkb-layout \"us,de\" } })"),
@@ -241,6 +247,7 @@ impl Request {
             }
             "rule" => Request::Rule(line.to_string()),
             "rules" => none(Request::Rules)?,
+            "action" => Request::Action(crate::config::Action::from_line(&rest()).map_err(|e| format!("{e:#}"))?),
             "get-window" => Request::GetWindow(id(0)?),
             "pick-window" => Request::PickWindow,
             "inputs" => Request::Inputs,
@@ -422,7 +429,11 @@ impl Request {
             },
             "reload" => none(Request::Reload)?,
             "quit" => none(Request::Quit)?,
-            other => return Err(format!("unknown command `{other}` (`uwc msg --help` lists them)")),
+            other => {
+                let near =
+                    crate::completions::did_you_mean(other, crate::completions::commands().iter().map(|(n, _)| *n));
+                return Err(format!("unknown command `{other}`{near} (`uwc msg --help` lists them)"));
+            }
         })
     }
 }
@@ -763,6 +774,7 @@ mod tests {
             "set",
             "rule",
             "rules",
+            "action",
             "get-window",
             "pan",
             "panto",

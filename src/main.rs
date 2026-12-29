@@ -8,6 +8,7 @@ mod bindlist;
 mod blur;
 mod canvas;
 mod capture;
+mod completions;
 mod config;
 mod constraints;
 mod cursor;
@@ -93,6 +94,7 @@ use crate::{config::Config, state::Uwc};
 const USAGE: &str = "usage: uwc [-c FILE] [-s CMD] [-t] [--backend udev|winit] [--headless [WxH]]
        uwc msg [-p] COMMAND...   talk to a running uwc (`uwc msg --help` lists the commands)
        uwc doctor [-c FILE]      check what a real session needs (seat, GPU, NVIDIA, libraries) and say what to fix
+       uwc completions SHELL     print completions for bash, zsh or fish (`make install` puts them in place)
   -c, --config FILE   config file (default: $UWC_CONFIG, else ~/.config/uwc/config.kdl)
   -s CMD              run CMD (through sh) once the compositor is up
   -t, --check-config  validate the config and exit
@@ -172,6 +174,14 @@ fn main() {
     }
     if argv.first().map(String::as_str) == Some("doctor") {
         std::process::exit(if doctor::main(&argv[1..]) { 0 } else { 1 });
+    }
+    if argv.first().map(String::as_str) == Some("completions") {
+        let script = argv.get(1).and_then(|shell| completions::script(shell));
+        let Some(script) = script else {
+            eprintln!("usage: uwc completions bash|zsh|fish");
+            std::process::exit(1);
+        };
+        return print!("{script}");
     }
     if let Err(e) = run() {
         // One readable line: this is what someone starting a session from a TTY sees.

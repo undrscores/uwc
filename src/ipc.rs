@@ -533,7 +533,13 @@ impl Uwc {
             }
             R::Get(None) => return Self::event(P::Event::Options { options: self.ipc_options() }),
             R::Get(Some(name)) => {
-                let value = self.ipc_options().remove(&name).ok_or_else(|| format!("unknown option `{name}`"))?;
+                let value = self.ipc_options().remove(&name).ok_or_else(|| {
+                    let options = self.ipc_options();
+                    format!(
+                        "unknown option `{name}`{}",
+                        crate::completions::did_you_mean(&name, options.keys().map(String::as_str))
+                    )
+                })?;
                 return Self::event(P::Event::Option { name, value });
             }
             R::Set(line) => {
@@ -734,6 +740,16 @@ impl Uwc {
                 }
             }
             R::Home => self.with_viewport_eased(|v, _| *v = Default::default()),
+            R::Action(action) => {
+                use crate::config::Action;
+                match &action {
+                    Action::NextLayout | Action::PowerOffMonitors => {}
+                    _ if self.is_locked() => return Err("the screen is locked".into()),
+                    Action::EnterMode(m) if self.config.mode(m).is_none() => return Err(format!("no mode `{m}`")),
+                    _ => {}
+                }
+                self.run_action(&action);
+            }
             R::Reload => self.reload_config()?,
             R::Quit => self.loop_signal.stop(),
         }
