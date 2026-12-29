@@ -14,8 +14,8 @@ use wayland_client::{
     globals::GlobalList,
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool,
-        wl_surface, wl_touch,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface, wl_touch,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
@@ -116,6 +116,7 @@ impl Uwc {
             .env("XDG_RUNTIME_DIR", &dir)
             .env("XDG_STATE_HOME", state)
             .env("UWC_DEBUG_PANIC", "1")
+            .env("UWC_DEBUG_INPUT", "1")
             .envs(env.iter().copied())
             .stdout(Stdio::from(std::fs::File::create(dir.join("uwc.log")).unwrap()))
             .stderr(Stdio::from(std::fs::OpenOptions::new().append(true).open(dir.join("uwc.log")).unwrap()));
@@ -297,6 +298,8 @@ struct App {
     layers_closed: u32,
     /// What wl_pointer and the tablet tools said, as words: "enter 10,20", "motion 11,20", "pressure 0.5", ...
     pointer: Vec<String>,
+    /// What wl_keyboard said: "enter", "down 30", "up 30", "mods 0x40", "leave".
+    keys: Vec<String>,
     pen: Vec<String>,
     tools: Vec<tablet_tool::ZwpTabletToolV2>,
 }
@@ -383,6 +386,7 @@ impl Client {
             bg_caps: None,
             layers_closed: 0,
             pointer: Vec::new(),
+            keys: Vec::new(),
             pen: Vec::new(),
             tools: Vec::new(),
         };
@@ -974,6 +978,26 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
             E::Leave { .. } => "leave".into(),
             E::Motion { surface_x, surface_y, .. } => format!("motion {surface_x},{surface_y}"),
             E::Button { button, state, .. } => format!("{} {button:#x}", if on(state) { "press" } else { "release" }),
+            _ => return,
+        });
+    }
+}
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        e: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wl_keyboard::Event as E;
+        let down = |s| matches!(s, wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed));
+        app.keys.push(match e {
+            E::Enter { .. } => "enter".into(),
+            E::Leave { .. } => "leave".into(),
+            E::Key { key, state, .. } => format!("{} {key}", if down(state) { "down" } else { "up" }),
+            E::Modifiers { mods_depressed, .. } => format!("mods {mods_depressed:#x}"),
             _ => return,
         });
     }
@@ -4503,6 +4527,19 @@ impl Client {
         self.sync();
     }
 
+    /// Log what the keyboard does (`app.keys`).
+    fn keyboard(&mut self) {
+        let qh = self.queue.handle();
+        let seat: wl_seat::WlSeat = self.globals.bind(&qh, 1..=7, ()).unwrap();
+        seat.get_keyboard(&qh, ());
+        self.sync();
+    }
+
+    fn key_log(&mut self) -> Vec<String> {
+        self.sync();
+        std::mem::take(&mut self.app.keys)
+    }
+
     /// Log what pens do (`app.pen`): a client that knows tablets.
     fn tablets(&mut self) {
         let qh = self.queue.handle();
@@ -5027,4 +5064,155 @@ fn a_bar_goes_on_the_monitor_it_asks_for() {
     c.sync();
     let s = uwc.wait("the bar", |s| num(&s["monitors"][1]["work_area"]["y"]) == 24.0);
     assert_eq!(num(&s["monitors"][0]["work_area"]["y"]), 0.0);
+}
+
+// ---- keys -------------------------------------------------------------------------------
+
+// evdev codes
+const K_ESC: u32 = 1;
+const K_W: u32 = 17;
+const K_R: u32 = 19;
+const K_A: u32 = 30;
+const K_H: u32 = 35;
+const K_L: u32 = 38;
+const K_SLASH: u32 = 53;
+const K_MUTE: u32 = 113;
+const K_SUPER: u32 = 125;
+
+impl Uwc {
+    fn tap(&mut self, code: u32) {
+        self.ok(&format!("key down {code}"));
+        self.ok(&format!("key up {code}"));
+    }
+
+    fn view_x(&mut self) -> f64 {
+        self.state()["monitors"][0]["viewport"]["x"].as_f64().unwrap()
+    }
+
+    /// The tags in view, 1 to 9.
+    fn viewed(&mut self) -> Vec<u64> {
+        let s = self.state();
+        let tags = s["monitors"][0]["tags"].as_array().unwrap();
+        tags.iter().filter(|t| t["active"] == true).map(|t| t["n"].as_u64().unwrap()).collect()
+    }
+}
+
+#[test]
+fn a_held_key_repeats_its_bind_until_it_is_let_go() {
+    let mut uwc = Uwc::start(
+        "repeat",
+        Some(
+            "options { view-ms 0 }\ninput { keyboard { repeat-rate 100\n repeat-delay 60 } }\nbinds {
+                Mod+H { pan-view \"left\"; }\n Mod+L repeat=false { pan-view \"right\"; }\n Mod+W { view-tag 2; } }",
+        ),
+    );
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_H}"));
+    uwc.wait("a few repeats", |s| s["monitors"][0]["viewport"]["x"].as_f64().unwrap() <= -800.0);
+    uwc.ok(&format!("key up {K_H}"));
+    let x = uwc.view_x();
+    let settle = || std::thread::sleep(Duration::from_millis(150));
+    settle();
+    assert_eq!(uwc.view_x(), x, "it stops with the key");
+    // Letting go of the modifier ends it as well: H alone is not the bind.
+    uwc.ok(&format!("key down {K_H}"));
+    uwc.ok(&format!("key up {K_SUPER}"));
+    let x = uwc.view_x();
+    settle();
+    assert_eq!(uwc.view_x(), x);
+    uwc.ok(&format!("key up {K_H}"));
+    // One that says not to repeat, and an action that does not by itself.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_L}"));
+    settle();
+    assert_eq!(uwc.view_x(), x + 200.0);
+    uwc.ok(&format!("key up {K_L}"));
+    uwc.ok(&format!("key down {K_W}"));
+    uwc.ok("view 1");
+    settle();
+    assert_eq!(uwc.viewed(), [1], "view-tag ran once");
+}
+
+#[test]
+fn marked_binds_work_on_a_locked_screen() {
+    let log = std::env::temp_dir().join(format!("uwc-test-{}-locked-binds.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let bind = |key: &str, prop: &str| format!("{key} {prop} {{ spawn-sh \"echo {key} >> {}\"; }}\n", log.display());
+    let config = format!("binds {{ {}{} }}", bind("XF86AudioMute", "allow-when-locked=true"), bind("A", ""));
+    let mut uwc = Uwc::start("locked-binds", Some(&config));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 300, 200);
+    let output = c.bind_output();
+    let _lock = c.lock(&output);
+    c.wait_lock("locked");
+    uwc.tap(K_A);
+    uwc.tap(K_MUTE);
+    let start = Instant::now();
+    let read = || std::fs::read_to_string(&log).unwrap_or_default();
+    while read().is_empty() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let got = read();
+    let _ = std::fs::remove_file(&log);
+    assert_eq!(got, "XF86AudioMute\n", "and the other bind does not");
+}
+
+#[test]
+fn a_key_mode_takes_plain_keys_until_it_is_left() {
+    let config =
+        "options { open-ms 0\n move-ms 0 }\nbinds { Mod+R { enter-mode \"resize\"; }\n Mod+W { view-tag 2; } }";
+    let mut uwc = Uwc::start("modes", Some(config));
+    let mut c = uwc.connect();
+    c.keyboard();
+    let mut w = c.window("A", 300, 200);
+    c.key_log();
+    let mode = |uwc: &mut Uwc| uwc.state()["key_mode"].clone();
+    let enter = |uwc: &mut Uwc| {
+        uwc.ok(&format!("key down {K_SUPER}"));
+        uwc.tap(K_R);
+        uwc.ok(&format!("key up {K_SUPER}"));
+    };
+    enter(&mut uwc);
+    assert_eq!(mode(&mut uwc), "resize");
+    // The modifier is the client's business, or it would think Super is still down later.
+    assert_eq!(c.key_log(), ["down 125", "mods 0x40", "up 125", "mods 0x0"]);
+    uwc.tap(K_L);
+    uwc.tap(K_A);
+    c.follow_configure("A", &mut w);
+    uwc.wait("a wider window", |s| rect4(s, "A").2 == 350);
+    assert_eq!(c.key_log(), [""; 0], "no key reaches the client, bound or not");
+    // The usual binds go on working, and leave the mode alone.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_W);
+    assert_eq!(uwc.viewed(), [2]);
+    uwc.ok("view 1");
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(mode(&mut uwc), "resize");
+    c.key_log();
+    uwc.tap(K_ESC);
+    assert_eq!(mode(&mut uwc), Value::Null);
+    uwc.tap(K_A);
+    assert_eq!(c.key_log(), ["down 30", "up 30"], "Escape was the mode's, A is the client's again");
+    // The same bind again leaves it too.
+    enter(&mut uwc);
+    enter(&mut uwc);
+    assert_eq!(mode(&mut uwc), Value::Null);
+}
+
+#[test]
+fn a_client_learns_of_every_key_it_saw_pressed_being_released() {
+    let mut uwc = Uwc::start("key-releases", None);
+    let mut c = uwc.connect();
+    c.keyboard();
+    let _w = c.window("A", 300, 200);
+    c.key_log();
+    // Super+slash opens the window labels; Super is let go while they take the keys.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_SLASH);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert_eq!(uwc.state()["hints"], true);
+    uwc.tap(K_ESC);
+    assert_eq!(uwc.state()["hints"], false);
+    assert_eq!(c.key_log(), ["down 125", "mods 0x40", "up 125", "mods 0x0"]);
 }

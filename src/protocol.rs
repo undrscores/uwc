@@ -65,6 +65,8 @@ pub enum Request {
     /// Simulate a drawing tablet's pen or a touchscreen's finger (tests, as above).
     Pen(crate::tablet::PenCmd),
     Touch(i32, TouchCmd),
+    /// A key by its evdev code: down or up.
+    Key(u32, bool),
     Zoom(f64, Option<(f64, f64)>),
     View(usize),
     ToggleView(usize),
@@ -132,6 +134,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "simulate a drawing tablet's pen at a screen point; the axes as tablet-v2 has them, pressure and distance 0 to 1",
     ),
     ("touch down|move N X Y | touch up N", "simulate finger N on a touchscreen, at a screen point"),
+    ("key down|up CODE", "simulate a key by its evdev code (key, pen and touch only when UWC_DEBUG_INPUT=1 is set in uwc's environment)"),
     ("panto X Y", "put canvas point X,Y at the top-left of the screen"),
     ("zoom Z [X Y]", "set the zoom, keeping screen point X,Y (default: the centre) fixed"),
     ("view TAG | toggleview TAG", "show only TAG / show or hide TAG as well"),
@@ -216,6 +219,11 @@ impl Request {
             "pinch-begin" => Request::PinchBegin(id(0)?),
             "pinch-update" => Request::PinchUpdate(num(0)?, num(1)?, num(2)?),
             "pinch-end" => Request::PinchEnd(flag(0)?),
+            "key" => match (args.first().copied(), args.len()) {
+                (Some("down"), 2) => Request::Key(id(1)?.min(0x2ff), true),
+                (Some("up"), 2) => Request::Key(id(1)?.min(0x2ff), false),
+                _ => return Err("key down|up CODE".into()),
+            },
             "pen" => Request::Pen(crate::tablet::PenCmd::parse(&args)?),
             "touch" => {
                 let act = match (args.first().copied(), args.len()) {
@@ -514,6 +522,7 @@ pub enum KeyboardFocus {
 
 #[derive(Serialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
+#[allow(clippy::large_enum_variant)] // made, written out and dropped one at a time
 pub enum Event {
     State {
         selmon: String,
@@ -526,6 +535,8 @@ pub enum Event {
         keyboard_layout: KeyboardLayout,
         /// Hint mode (`jump-hints`) is up: every key goes to it.
         hints: bool,
+        /// The key mode in use (`enter-mode`).
+        key_mode: Option<String>,
         monitors: Vec<Monitor>,
         cursor: Cursor,
         windows: Vec<Window>,
@@ -584,6 +595,8 @@ mod tests {
         assert_eq!(Request::parse("pinch-update 0 0 1.5"), Ok(Request::PinchUpdate(0.0, 0.0, 1.5)));
         assert_eq!(Request::parse("pinch-end true"), Ok(Request::PinchEnd(true)));
         assert_eq!(Request::parse("touch down 1 20 30.5"), Ok(Request::Touch(1, TouchCmd::Down(20.0, 30.5))));
+        assert_eq!(Request::parse("key down 30"), Ok(Request::Key(30, true)));
+        assert!(Request::parse("key 30").is_err());
         assert_eq!(Request::parse("touch up 0"), Ok(Request::Touch(0, TouchCmd::Up)));
         assert!(matches!(Request::parse("pen down pressure=0.5"), Ok(Request::Pen(_))));
     }
@@ -652,6 +665,7 @@ mod tests {
             "pinch-end",
             "pen",
             "touch",
+            "key",
             "jump",
             "crash",
             "layout",

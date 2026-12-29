@@ -99,8 +99,9 @@ pub enum Action {
     TileMasters(i32),
     /// Keep the focused window out of the layouts, or put it back.
     ToggleFloat,
-    /// A key typed while hint mode is up; never in a config.
-    Hint(crate::hints::HintKey),
+    /// Take plain keys as the commands of `mode "NAME" { }` (again: stop doing so), or stop doing so.
+    EnterMode(String),
+    LeaveMode,
     ToggleFullscreen,
     TogglePin,
     MinimizeWindow,
@@ -147,6 +148,25 @@ pub struct KeyBind {
     pub mods: Mods,
     pub sym: Keysym,
     pub action: Action,
+    /// `allow-when-locked=true`: also on a locked screen.
+    pub when_locked: bool,
+    /// `repeat=true|false`: whether it runs again and again while the key is held; None = as the action does.
+    pub repeat: Option<bool>,
+}
+
+impl KeyBind {
+    pub fn repeats(&self) -> bool {
+        let by_itself = matches!(
+            self.action,
+            Action::PanView(_)
+                | Action::Zoom(_)
+                | Action::MoveWindow(_)
+                | Action::ResizeWindow(_)
+                | Action::ScaleWindow(_)
+                | Action::TileRatio(_)
+        );
+        self.repeat.unwrap_or(by_itself)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -374,6 +394,8 @@ pub struct Config {
     pub dir: PathBuf,
     pub keys: Vec<KeyBind>,
     pub mouse: Vec<MouseBind>,
+    /// `mode "NAME" { }` sections.
+    pub modes: Vec<(String, Vec<KeyBind>)>,
     /// `gestures { }` entries; starts as the defaults and file entries replace per key.
     pub gestures: Vec<GestureEntry>,
     pub hooks: crate::hooks::Hooks,
@@ -506,6 +528,7 @@ impl Config {
             dir: path.and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default(),
             keys: Vec::new(),
             mouse: Vec::new(),
+            modes: Vec::new(),
             gestures: default_gestures(),
             hooks: Default::default(),
             hot_zones: Vec::new(),
@@ -523,7 +546,7 @@ impl Config {
         // Options first, so `mod-key` applies to every bind whatever the section order.
         for n in &nodes {
             match n.name.as_str() {
-                "vars" | "include" | "binds" => {}
+                "vars" | "include" | "binds" | "mode" => {}
                 // uwm's `grid`, accepted at the top level too, ignored (see set_option).
                 "grid" => {}
                 "hot-zones" => {
@@ -600,7 +623,34 @@ impl Config {
                 cfg.add_bind(b).with_context(|| format!("bind `{}` (line {})", b.name, b.line))?;
             }
         }
+        for n in nodes.iter().filter(|n| n.name == "mode") {
+            let name = n.arg_str(0).ok_or_else(|| anyhow!("mode needs a name (line {})", n.line))?;
+            let mut keys = Vec::new();
+            for b in &n.kids {
+                let what = || format!("mode \"{name}\", bind `{}` (line {})", b.name, b.line);
+                match parse_bind(b, cfg.mod_key).with_context(what)? {
+                    Bind::Key(k) => keys.push(k),
+                    Bind::Mouse(_) => bail!("{}: only keys can be bound in a mode", what()),
+                }
+            }
+            // A later section replaces an earlier one of that name (the default's).
+            cfg.modes.retain(|(m, _)| m != name);
+            cfg.modes.push((name.to_string(), keys));
+        }
+        let binds = cfg.keys.iter().chain(cfg.modes.iter().flat_map(|(_, k)| k)).map(|b| &b.action);
+        for action in binds.chain(cfg.mouse.iter().map(|b| &b.action)) {
+            if let Action::EnterMode(m) = action {
+                if cfg.mode(m).is_none() {
+                    bail!("enter-mode \"{m}\": there is no `mode \"{m}\" {{ ... }}` section");
+                }
+            }
+        }
         Ok(cfg)
+    }
+
+    /// The key binds of a mode.
+    pub fn mode(&self, name: &str) -> Option<&[KeyBind]> {
+        self.modes.iter().find(|(m, _)| m == name).map(|(_, keys)| keys.as_slice())
     }
 
     fn set_option(&mut self, n: &Node, vars: &HashMap<String, String>) -> Result<()> {
@@ -631,23 +681,9 @@ impl Config {
     }
 
     fn add_bind(&mut self, n: &Node) -> Result<()> {
-        let (mods, key) = parse_combo(&n.name, self.mod_key)?;
-        let act = n.kids.first().ok_or_else(|| anyhow!("needs an action in braces"))?;
-        let action = parse_action(act)?;
-        let button = match key {
-            "MouseLeft" => Some(BTN_LEFT),
-            "MouseRight" => Some(BTN_RIGHT),
-            "MouseMiddle" => Some(BTN_MIDDLE),
-            _ => None,
-        };
-        if let Some(button) = button {
-            self.mouse.push(MouseBind { mods, button, action });
-        } else {
-            let sym = xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE);
-            if sym.raw() == 0 {
-                bail!("unknown key `{key}`");
-            }
-            self.keys.push(KeyBind { mods, sym: lower(sym), action });
+        match parse_bind(n, self.mod_key)? {
+            Bind::Key(k) => self.keys.push(k),
+            Bind::Mouse(m) => self.mouse.push(m),
         }
         Ok(())
     }
@@ -1030,6 +1066,48 @@ pub fn parse_combo(combo: &str, mod_key: ModKey) -> Result<(Mods, &str)> {
     Ok((mods, key))
 }
 
+enum Bind {
+    Key(KeyBind),
+    Mouse(MouseBind),
+}
+
+/// One line of `binds { }`: `Mod+T { spawn "foot"; }`, `XF86AudioMute allow-when-locked=true { ... }`.
+fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
+    let (mods, key) = parse_combo(&n.name, mod_key)?;
+    let act = n.kids.first().ok_or_else(|| anyhow!("needs an action in braces"))?;
+    let action = parse_action(act)?;
+    let button = match key {
+        "MouseLeft" => Some(BTN_LEFT),
+        "MouseRight" => Some(BTN_RIGHT),
+        "MouseMiddle" => Some(BTN_MIDDLE),
+        _ => None,
+    };
+    if let Some(button) = button {
+        if let Some((p, _)) = n.props.first() {
+            bail!("`{p}` is for keys, not mouse buttons");
+        }
+        return Ok(Bind::Mouse(MouseBind { mods, button, action }));
+    }
+    let sym = xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE);
+    if sym.raw() == 0 {
+        bail!("unknown key `{key}`");
+    }
+    let mut bind = KeyBind { mods, sym: lower(sym), action, when_locked: false, repeat: None };
+    for (p, v) in &n.props {
+        let on = v.as_bool().ok_or_else(|| anyhow!("`{p}` must be true or false"))?;
+        match p.as_str() {
+            "allow-when-locked" => bind.when_locked = on,
+            "repeat" => bind.repeat = Some(on),
+            other => bail!("unknown bind property `{other}`; known: allow-when-locked, repeat"),
+        }
+    }
+    // Whoever stands before a locked screen may not be you: nothing that touches your windows.
+    if bind.when_locked && !matches!(bind.action, Action::Spawn(_) | Action::SpawnSh(_) | Action::NextLayout) {
+        bail!("allow-when-locked is for spawn, spawn-sh and next-layout");
+    }
+    Ok(Bind::Key(bind))
+}
+
 fn parse_action(n: &Node) -> Result<Action> {
     let args: &Vec<Val> = &n.args;
     let strs = || -> Result<Vec<String>> {
@@ -1086,6 +1164,10 @@ fn parse_action(n: &Node) -> Result<Action> {
         "toggle-shortcuts-inhibit" => Action::ToggleShortcutsInhibit,
         "jump-hints" => Action::JumpHints,
         "next-layout" => Action::NextLayout,
+        "enter-mode" => {
+            Action::EnterMode(strs()?.into_iter().next().ok_or_else(|| anyhow!("enter-mode needs a mode's name"))?)
+        }
+        "leave-mode" => Action::LeaveMode,
         "tile" | "tile-once" => {
             let name = args.first().and_then(Val::as_str).unwrap_or("");
             let l = crate::layout::Layout::parse(name)
@@ -1400,6 +1482,13 @@ mod tests {
             "binds { Mod+T { frobnicate; } }",
             "binds { Hyper+T { quit; } }",
             "binds { Mod+NoSuchKey { quit; } }",
+            "binds { Mod+T repeat=3 { quit; } }",
+            "binds { Mod+T when=true { quit; } }",
+            "binds { Mod+T allow-when-locked=true { quit; } }",
+            "binds { Mod+MouseLeft repeat=true { drag-move; } }",
+            "binds { Mod+T { enter-mode \"nope\"; } }",
+            "mode \"m\" { MouseLeft { drag-move; } }",
+            "mode { A { quit; } }",
             "binds { Mod+1 { view-tag 10; } }",
             "wat { }",
             "options {",
