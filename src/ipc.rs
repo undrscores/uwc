@@ -20,6 +20,7 @@ use smithay::reexports::calloop::{
 
 use crate::{
     canvas::{Viewport, TAGCOUNT},
+    config::Action,
     protocol as P,
     state::Uwc,
 };
@@ -254,7 +255,7 @@ impl Uwc {
     }
 
     /// A window as clients of the socket get to see it.
-    pub fn window_info(&self, c: &crate::state::Client) -> P::Window {
+    pub fn window_info(&self, c: &crate::client::Client) -> P::Window {
         let mut r = c.rect();
         // A pinned window's canvas position is wherever its screen spot is over the canvas now.
         if let Some(p) = c.pin {
@@ -265,7 +266,7 @@ impl Uwc {
             id: c.id,
             title: c.title(),
             app_id: c.app_id(),
-            monitor: name.clone(),
+            monitor: name,
             tags: c.tags,
             focused: self.focus == Some(c.id),
             floating: self.client_index(c.id).is_none_or(|i| self.tile_region(i).is_none()),
@@ -299,7 +300,7 @@ impl Uwc {
         let ts = self.tagset();
         let tags: Vec<Value> = (0..TAGCOUNT)
             .map(|i| {
-                let wins: Vec<&crate::state::Client> =
+                let wins: Vec<&crate::client::Client> =
                     self.clients.iter().filter(|c| c.mapped && c.tags & (1 << i) != 0).collect();
                 let bounds = wins.iter().map(|c| c.rect()).reduce(|a, b| {
                     let loc = (a.loc.x.min(b.loc.x), a.loc.y.min(b.loc.y)).into();
@@ -516,21 +517,13 @@ impl Uwc {
     fn ipc_exec(&mut self, id: u32, req: P::Request) -> Result<Option<Value>, String> {
         use P::Request as R;
         let window = |s: &Uwc, w: u32| s.client_index(w).ok_or_else(|| format!("no window {w}"));
+        if let Some(w) = req.window() {
+            window(self, w)?;
+        }
         match req {
             R::State => return Ok(Some(self.ipc_state())),
             R::Minimap => return Ok(Some(self.ipc_minimap())),
-            R::Dpms(name, on) => {
-                if let Some(n) = &name {
-                    if !self.monitors.iter().any(|m| m.output.name() == *n) {
-                        return Err(format!("no output `{n}`"));
-                    }
-                }
-                for m in 0..self.monitors.len() {
-                    if name.as_ref().is_none_or(|n| self.monitors[m].output.name() == *n) {
-                        self.set_powered(m, on);
-                    }
-                }
-            }
+            R::Dpms(name, on) => self.ipc_dpms(name.as_deref(), on)?,
             R::Mode(name, w, h, hz) => self.output_set(&name, Some((w, h, hz)), None, None, None)?,
             R::Scale(name, s) => self.output_set(&name, None, Some(s), None, None)?,
             R::Position(name, x, y) => self.output_set(&name, None, None, Some((x, y)), None)?,
@@ -552,35 +545,8 @@ impl Uwc {
                 })?;
                 return Self::event(P::Event::Option { name, value });
             }
-            R::Set(line) => {
-                let c = self.config.set_line(&line).map_err(|e| format!("{e:#}"))?;
-                self.config = c;
-                self.shaders.programs.clear();
-                self.shaders.errors.clear();
-                self.pictures_refresh();
-                // Like a reload for whoever follows config_rev, without re-reading the file.
-                self.config_file.rev += 1;
-                self.pointer_look.theme.configure(&self.config.cursor_theme, self.config.cursor_size);
-                self.deco_commit.increment();
-                self.retile_all();
-                self.damage();
-            }
-            R::Rule(line) => {
-                // The line is itself KDL: `rule { match app-id="mpv"; opacity 0.9 }`, or `rule clear`.
-                let nodes = crate::kdl::parse(&line).map_err(|e| e.to_string())?;
-                let [n] = nodes.as_slice() else { return Err("expected one rule".into()) };
-                if n.arg_str(0) == Some("clear") && n.kids.is_empty() {
-                    self.config_file.ipc_rules.clear();
-                } else {
-                    if !n.args.is_empty() {
-                        return Err("expected `rule { ... }` or `rule clear`".into());
-                    }
-                    let r = crate::rules::Rule::parse(n, &self.config.vars).map_err(|e| format!("{e:#}"))?;
-                    self.config_file.ipc_rules.push(r);
-                }
-                self.deco_commit.increment();
-                self.damage();
-            }
+            R::Set(line) => self.ipc_set(&line)?,
+            R::Rule(line) => self.ipc_rule(&line)?,
             R::PickWindow => unreachable!("answered in ipc_line"),
             R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),
             R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
@@ -615,12 +581,10 @@ impl Uwc {
                 }
                 panic!("uwc msg crash");
             }
-            R::Jump(q) => {
-                self.jump_to(&q)?;
-            }
+            R::Jump(q) => drop(self.jump_to(&q)?),
             R::Fling(vx, vy) => {
                 self.coast.vel = (vx, vy);
-                self.coast.sampled = std::time::Instant::now();
+                self.coast.sampled = Instant::now();
                 self.pan_release();
             }
             R::SwipeBegin(n) => self.gesture_swipe_begin(n, 0),
@@ -633,25 +597,12 @@ impl Uwc {
             R::Pen(_) | R::Touch(..) | R::Key(..) | R::Switch(..) if std::env::var_os("UWC_DEBUG_INPUT").is_none() => {
                 return Err("only available with UWC_DEBUG_INPUT=1 in uwc's environment".into());
             }
-            R::Key(code, down) => {
-                use smithay::backend::input::KeyState;
-                let state = if down { KeyState::Pressed } else { KeyState::Released };
-                if down {
-                    self.user_active();
-                }
-                // xkb codes are evdev's plus 8.
-                self.key((code + 8).into(), state, self.start_time.elapsed().as_millis() as u32);
-            }
+            R::Key(code, down) => self.ipc_key(code, down),
             R::Switch(which, on) => self.switched(which, on),
             R::Pen(cmd) => cmd.run(self),
-            R::Touch(finger, act) => {
-                use crate::protocol::TouchCmd;
-                match act {
-                    TouchCmd::Down(x, y) => self.touch_down(finger, (x, y).into(), 0),
-                    TouchCmd::Move(x, y) => self.touch_motion(finger, (x, y).into(), 0),
-                    TouchCmd::Up => self.touch_up(finger, 0),
-                }
-            }
+            R::Touch(finger, P::TouchCmd::Down(x, y)) => self.touch_down(finger, (x, y).into(), 0),
+            R::Touch(finger, P::TouchCmd::Move(x, y)) => self.touch_motion(finger, (x, y).into(), 0),
+            R::Touch(finger, P::TouchCmd::Up) => self.touch_up(finger, 0),
             R::PanTo(x, y) => self.with_viewport_eased(|v, _| {
                 v.go_to((x, y));
             }),
@@ -665,47 +616,25 @@ impl Uwc {
                 let ts = self.tagset() ^ (1 << t);
                 self.set_tagset(ts);
             }
-            R::Focus(w) => {
-                window(self, w)?;
-                self.go_to(w);
-            }
-            R::Summon(w) => {
-                window(self, w)?;
-                self.summon(w);
-            }
-            R::Send(w, tag) => {
-                window(self, w)?;
-                self.send_window(w, tag);
-            }
-            R::Close(w) => {
-                window(self, w)?;
-                self.close_client(w);
-            }
+            R::Focus(w) => self.go_to(w),
+            R::Summon(w) => self.summon(w),
+            R::Send(w, tag) => self.send_window(w, tag),
+            R::Close(w) => self.close_client(w),
             R::Move(w, x, y) => {
-                window(self, w)?;
                 self.release_from_tiling(w);
                 self.move_client_eased(w, x, y);
             }
             R::Resize(w, cw, ch) => {
-                window(self, w)?;
                 self.release_from_tiling(w);
                 self.resize_client(w, cw, ch);
             }
-            R::Tile(cmd) => {
-                use P::TileCmd as T;
-                match cmd {
-                    T::Set(l) => self.tile_set(Some(l)),
-                    T::Once(l) => self.tile_once(l),
-                    T::Off => self.tile_set(None),
-                    T::Cycle => self.tile_cycle(&[]),
-                    T::Ratio(r) => self.tile_set_ratio(r),
-                    T::Masters(n) => self.tile_set_masters(n),
-                }
-            }
-            R::Float(w, on) => {
-                window(self, w)?;
-                self.set_floating(w, on);
-            }
+            R::Tile(P::TileCmd::Set(l)) => self.tile_set(Some(l)),
+            R::Tile(P::TileCmd::Once(l)) => self.tile_once(l),
+            R::Tile(P::TileCmd::Off) => self.tile_set(None),
+            R::Tile(P::TileCmd::Cycle) => self.tile_cycle(&[]),
+            R::Tile(P::TileCmd::Ratio(r)) => self.tile_set_ratio(r),
+            R::Tile(P::TileCmd::Masters(n)) => self.tile_set_masters(n),
+            R::Float(w, on) => self.set_floating(w, on),
             R::Pin(w, on) => {
                 let i = window(self, w)?;
                 if on && self.clients[i].fullscreen {
@@ -713,28 +642,16 @@ impl Uwc {
                 }
                 self.set_pinned(w, on);
             }
-            R::Above(w, on) => {
-                window(self, w)?;
-                self.set_above(w, on);
-            }
-            R::Minimize(w, on) => {
-                window(self, w)?;
-                self.set_minimized(w, on);
-            }
-            R::Fullscreen(w, on) => {
-                window(self, w)?;
-                self.set_fullscreen(w, on);
-            }
-            R::WindowedFullscreen(w) => {
-                window(self, w)?;
-                self.set_windowed_fullscreen(w, true);
-            }
-            R::Urgent(w, on) => {
-                window(self, w)?;
-                self.set_urgent(w, on);
-            }
+            R::Above(w, on) => self.set_above(w, on),
+            R::Minimize(w, on) => self.set_minimized(w, on),
+            R::Fullscreen(w, on) => self.set_fullscreen(w, on),
+            R::WindowedFullscreen(w) => self.set_windowed_fullscreen(w, true),
+            R::Urgent(w, on) => self.set_urgent(w, on),
             R::Maximize(w, on) => {
-                window(self, w)?;
+                let i = window(self, w)?;
+                if on && self.clients[i].fixed_size() {
+                    return Err("its program allows one size only".into());
+                }
                 self.set_maximized(w, on);
             }
             R::WindowScale(w, s) => {
@@ -753,19 +670,74 @@ impl Uwc {
                 }
             }
             R::Home => self.with_viewport_eased(|v, _| *v = Default::default()),
-            R::Action(action) => {
-                use crate::config::Action;
-                match &action {
-                    Action::NextLayout | Action::PowerOffMonitors => {}
-                    _ if self.is_locked() => return Err("the screen is locked".into()),
-                    Action::EnterMode(m) if self.config.mode(m).is_none() => return Err(format!("no mode `{m}`")),
-                    _ => {}
-                }
-                self.run_action(&action);
-            }
+            R::Action(action) => self.ipc_action(&action)?,
             R::Reload => self.reload_config()?,
             R::Quit => self.loop_signal.stop(),
         }
         Ok(None)
+    }
+
+    fn ipc_dpms(&mut self, name: Option<&str>, on: bool) -> Result<(), String> {
+        let which: Vec<usize> =
+            (0..self.monitors.len()).filter(|m| name.is_none_or(|n| self.monitors[*m].output.name() == n)).collect();
+        if let (Some(n), []) = (name, which.as_slice()) {
+            return Err(format!("no output `{n}`"));
+        }
+        for m in which {
+            self.set_powered(m, on);
+        }
+        Ok(())
+    }
+
+    /// Like a reload for whoever follows config_rev, without reading the file again.
+    fn ipc_set(&mut self, line: &str) -> Result<(), String> {
+        self.config = self.config.set_line(line).map_err(|e| format!("{e:#}"))?;
+        self.shaders.programs.clear();
+        self.shaders.errors.clear();
+        self.pictures_refresh();
+        self.config_file.rev += 1;
+        self.pointer_look.theme.configure(&self.config.cursor_theme, self.config.cursor_size);
+        self.deco_commit.increment();
+        self.retile_all();
+        self.damage();
+        Ok(())
+    }
+
+    /// The line is itself KDL: `rule { match app-id="mpv"; opacity 0.9 }`, or `rule clear`.
+    fn ipc_rule(&mut self, line: &str) -> Result<(), String> {
+        let nodes = crate::kdl::parse(line)?;
+        let [n] = nodes.as_slice() else { return Err("expected one rule".into()) };
+        if n.arg_str(0) == Some("clear") && n.kids.is_empty() {
+            self.config_file.ipc_rules.clear();
+        } else if n.args.is_empty() {
+            let r = crate::rules::Rule::parse(n, &self.config.vars).map_err(|e| format!("{e:#}"))?;
+            self.config_file.ipc_rules.push(r);
+        } else {
+            return Err("expected `rule { ... }` or `rule clear`".into());
+        }
+        self.deco_commit.increment();
+        self.damage();
+        Ok(())
+    }
+
+    fn ipc_key(&mut self, code: u32, down: bool) {
+        use smithay::backend::input::KeyState;
+        if down {
+            self.user_active();
+        }
+        let state = if down { KeyState::Pressed } else { KeyState::Released };
+        // xkb codes are evdev's plus 8.
+        self.key((code + 8).into(), state, self.start_time.elapsed().as_millis() as u32);
+    }
+
+    fn ipc_action(&mut self, action: &Action) -> Result<(), String> {
+        match action {
+            Action::NextLayout | Action::PowerOffMonitors => {}
+            _ if self.is_locked() => return Err("the screen is locked".into()),
+            Action::EnterMode(m) if self.config.mode(m).is_none() => return Err(format!("no mode `{m}`")),
+            _ => {}
+        }
+        self.run_action(action);
+        Ok(())
     }
 }

@@ -10,7 +10,7 @@ IPC, improved where uwm was awkward.
 
 > **Early software.** Tested with headless and nested runs and on real NVIDIA hardware by its author, not yet widely.
 > Dmabuf screen capture (`capture-dmabuf`, off by default), drawing tablets and several monitors are untried on real
-> hardware; keep another way to log in.
+> hardware (the last two work in a virtual machine); keep another way to log in.
 > See [docs/STATUS.md](docs/STATUS.md).
 
 ## Features
@@ -108,9 +108,11 @@ rule {
 }
 ```
 
-Themes ship in [`themes/`](themes) (`include "/usr/share/uwc/themes/nord.kdl"` before your own options). Start your bar, notification daemon and wallpaper from an executable `~/.config/uwc/startup`. Check a config with
-`uwc -t`. Use `uwc msg --help` for the control socket, for example `uwc msg state`, `uwc msg set focus-color "#ff8800"`
-or `uwc msg subscribe`. Your own shaders are documented in `config.def.kdl`, with examples in [`shaders/`](shaders).
+- Themes ship in [`themes/`](themes): `include "/usr/share/uwc/themes/nord.kdl"` before your own options.
+- Your own shaders are documented in `config.def.kdl`, with examples in [`shaders/`](shaders).
+- Start your bar, notification daemon and wallpaper from an executable `~/.config/uwc/startup`.
+- `uwc -t` checks a config. `uwc msg` talks to the running compositor: `uwc msg state`, `uwc msg subscribe`,
+  `uwc msg set focus-color "#ff8800"`; `uwc msg --help` lists every command.
 
 ## Documentation
 

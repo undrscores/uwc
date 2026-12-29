@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use smithay::{
-    backend::input::{AbsolutePositionEvent, Event, InputBackend, TouchEvent, TouchSlot},
+    backend::input::{AbsolutePositionEvent, Device, Event, InputBackend, TouchEvent, TouchSlot},
     input::touch::{DownEvent, MotionEvent, UpEvent},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, SERIAL_COUNTER},
@@ -85,25 +85,23 @@ pub struct TouchState {
 }
 
 impl Uwc {
-    pub fn touch_input_down<B: InputBackend>(&mut self, event: B::TouchDownEvent) {
+    pub fn touch_input_down<B: InputBackend>(&mut self, event: &B::TouchDownEvent) {
         let slot = i32::from(event.slot());
-        let g = self.global_rect();
-        let pos = event.position_transformed(g.size.to_i32_round()) + g.loc;
-        let time = Event::time_msec(&event);
+        let pos = self.absolute(&event.device().name(), true, |size| event.position_transformed(size));
+        let time = Event::time_msec(event);
         self.touch_down(slot, pos, time);
     }
 
-    pub fn touch_input_motion<B: InputBackend>(&mut self, event: B::TouchMotionEvent) {
+    pub fn touch_input_motion<B: InputBackend>(&mut self, event: &B::TouchMotionEvent) {
         let slot = i32::from(event.slot());
-        let g = self.global_rect();
-        let pos = event.position_transformed(g.size.to_i32_round()) + g.loc;
-        let time = Event::time_msec(&event);
+        let pos = self.absolute(&event.device().name(), true, |size| event.position_transformed(size));
+        let time = Event::time_msec(event);
         self.touch_motion(slot, pos, time);
     }
 
-    pub fn touch_input_up<B: InputBackend>(&mut self, event: B::TouchUpEvent) {
+    pub fn touch_input_up<B: InputBackend>(&mut self, event: &B::TouchUpEvent) {
         let slot = i32::from(event.slot());
-        self.touch_up(slot, Event::time_msec(&event));
+        self.touch_up(slot, Event::time_msec(event));
     }
 
     pub fn touch_cancel(&mut self) {

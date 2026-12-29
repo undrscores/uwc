@@ -56,7 +56,7 @@ impl ToplevelExport {
 }
 
 impl Uwc {
-    fn export_frame(&mut self, frame: HyprlandToplevelExportFrameV1, window: Option<u32>) {
+    fn export_frame(&mut self, frame: &HyprlandToplevelExportFrameV1, window: Option<u32>) {
         let Some(size) = window.and_then(|w| self.window_capture_size(w)) else {
             frame.failed();
             return;
@@ -135,7 +135,7 @@ impl Uwc {
 }
 
 impl GlobalDispatch<HyprlandToplevelExportManagerV1, ()> for Uwc {
-    fn can_view(client: smithay::reexports::wayland_server::Client, _: &()) -> bool {
+    fn can_view(client: Client, _: &()) -> bool {
         !crate::sandbox::is_sandboxed(&client)
     }
 
@@ -177,7 +177,7 @@ impl Dispatch<HyprlandToplevelExportManagerV1, ()> for Uwc {
             _ => return,
         };
         let frame = init.init(frame, FrameData { window: window.unwrap_or(0), used: Mutex::new(false) });
-        state.export_frame(frame, window);
+        state.export_frame(&frame, window);
     }
 }
 

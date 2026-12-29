@@ -219,10 +219,12 @@ impl Parser<'_> {
                 let kids = self.nodes(true);
                 self.depth -= 1;
                 let kids = kids?;
-                if !slash {
-                    node.kids.extend(kids);
+                if slash {
+                    continue;
                 }
-                continue;
+                // What comes after its block on the same line is the next node, not more of this one.
+                node.kids = kids;
+                break;
             }
             if self.at(0) == b'(' {
                 return Err("type annotations are not supported".into());
@@ -315,6 +317,15 @@ mod tests {
         // The form uwm configs use and the `kdl` crate rejects.
         let n = parse("vars { accent \"#00aaff\" }").unwrap();
         assert_eq!(n[0].kids[0].name, "accent");
+    }
+
+    #[test]
+    fn a_block_ends_its_node() {
+        let n = parse("A { x; } B 1 { y } /-C { z } D; E /-{ no } { yes }").unwrap();
+        assert_eq!(n.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["A", "B", "D", "E"]);
+        assert!(n[0].args.is_empty() && n[0].kids.len() == 1);
+        assert_eq!((n[1].args.len(), n[1].kids[0].name.as_str(), n[3].kids[0].name.as_str()), (1, "y", "yes"));
+        assert!(parse("A { x } { y }").is_err());
     }
 
     #[test]

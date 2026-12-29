@@ -7,7 +7,8 @@ use smithay::{
 
 use crate::{
     canvas::Viewport,
-    state::{Place, Plane, Uwc},
+    stack::{Place, Plane},
+    state::Uwc,
 };
 
 #[derive(Default)]
@@ -25,7 +26,7 @@ pub struct Ghost {
     pub buffer: smithay::backend::renderer::element::memory::MemoryRenderBuffer,
     /// The buffer's pixel density: buffer px per window px.
     pub k: f64,
-    /// The window's geometry size (window px) and place on the canvas (or its pinned screen spot).
+    /// The window's geometry size (window px) and place on the canvas (or on the screen: pinned, fullscreen).
     pub size: Size<i32, Logical>,
     pub canvas: Point<f64, Logical>,
     pub pin: Option<Point<f64, Logical>>,
@@ -67,7 +68,7 @@ impl Ghost {
     /// it about the centre, as the open animation's grow does.
     pub fn place(&self, vp: Viewport) -> Place {
         if self.fullscreen {
-            return Place { origin: (0.0, 0.0).into(), zoom: 1.0, on_canvas: false };
+            return Place { origin: self.pin.unwrap_or_default(), zoom: 1.0, on_canvas: false };
         }
         let (mut origin, mut zoom) = match self.pin {
             Some(p) => (p, self.scale),
@@ -115,7 +116,7 @@ impl Uwc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Pass;
+    use crate::stack::Pass;
 
     /// A ghost with a 1x1 frame at canvas position (0, 0), its own scale 1.
     fn ghost(scale_fx: f64) -> Ghost {

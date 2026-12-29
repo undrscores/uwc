@@ -6,12 +6,81 @@
 //! would is pushed right until it does not (so raising a monitor's logical size by lowering its scale
 //! moves its neighbour along). And a gap between two monitors is no wall: the pointer steps over it.
 
+use std::time::Duration;
+
 use smithay::{
     output::{Output, Scale},
-    utils::{Logical, Point, Rectangle, Size},
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_server::backend::GlobalId,
+    },
+    utils::{Logical, Point, Rectangle, Size, Transform},
 };
 
-use crate::{canvas::TAGCOUNT, state::Monitor, state::Uwc};
+use crate::{
+    canvas::{lowest_tag, Viewport, TAGCOUNT},
+    state::Uwc,
+};
+
+pub struct Monitor {
+    pub output: Output,
+    /// Logical size in px (this monitor's screen).
+    pub size: Size<i32, Logical>,
+    /// Where the monitor sits in the global input space (monitors.rs).
+    pub origin: Point<f64, Logical>,
+    /// This monitor's view of each tag: one canvas, one camera per monitor.
+    pub vp: [Viewport; TAGCOUNT],
+    /// The view before the overview was opened.
+    pub overview: Option<Viewport>,
+    /// Saved views per tag: `bookmarks[tag][n]`.
+    pub bookmarks: [[Option<Viewport>; 9]; TAGCOUNT],
+    /// The eased move in progress: the tag it belongs to, and the view `vp[tag]` is heading for.
+    pub target: Option<(usize, Viewport)>,
+    /// The views before this one (history.rs).
+    pub history: crate::history::History,
+    /// Sharp zoom: the zoom this monitor's windows are told, once it has settled.
+    pub settled_zoom: f64,
+    /// Whether it has a variable refresh rate now, and what the output was last told to do (vrr.rs).
+    pub vrr: bool,
+    pub vrr_wanted: bool,
+    /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
+    pub powered: bool,
+    /// The zoom seen last turn, and a counter so only the last zoom change of a burst settles.
+    pub seen_zoom: f64,
+}
+
+impl Monitor {
+    /// The view of the tag in use; tags are shared, each monitor has its own camera.
+    pub fn viewport(&self, tagset: u32) -> Viewport {
+        self.vp[lowest_tag(tagset)]
+    }
+
+    /// Jump to where an eased move is heading.
+    pub fn settle(&mut self) {
+        if let Some((t, v)) = self.target.take() {
+            self.vp[t] = v;
+        }
+    }
+
+    /// For direct, instant changes: a pending eased move is finished first, so they build on the
+    /// view IPC reported and nothing is left to pull it back.
+    pub fn viewport_mut(&mut self, tagset: u32) -> &mut Viewport {
+        self.settle();
+        &mut self.vp[lowest_tag(tagset)]
+    }
+
+    /// Where the view of `tag` is going: the end of an eased move, else the view itself.
+    pub fn view_of(&self, tag: usize) -> Viewport {
+        match self.target {
+            Some((t, v)) if t == tag => v,
+            _ => self.vp[tag],
+        }
+    }
+
+    pub fn target_viewport(&self, tagset: u32) -> Viewport {
+        self.view_of(lowest_tag(tagset))
+    }
+}
 
 /// Outputs that show nothing.
 #[derive(Default)]
@@ -142,14 +211,56 @@ pub fn logical_size(output: &Output) -> Size<i32, Logical> {
     output.current_transform().transform_size(mode).to_f64().to_logical(scale).to_i32_round()
 }
 
+/// Where on the screen a device points that belongs to monitor `rect`, turned by `turn`: `at` is where it points on
+/// a panel of the size it is given, and the panel is turned along with the picture.
+fn on_panel(rect: Rect, turn: Transform, at: impl FnOnce(Size<i32, Logical>) -> Pos) -> Pos {
+    let panel = turn.invert().transform_size(rect.size);
+    rect.loc.to_f64() + turn.transform_point_in(at(panel), &panel.to_f64())
+}
+
+/// The panel that is part of the machine, by the name of its connector.
+fn built_in(name: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|kind| name.starts_with(kind))
+}
+
 impl Uwc {
+    /// An output is gone. A program may be binding its global at this very moment, and one that is not there any more
+    /// ends the program (Xwayland, with every X11 program in it): the global is withdrawn now and removed later.
+    pub fn retire_global(&self, global: GlobalId) {
+        self.display_handle.disable_global::<Uwc>(global.clone());
+        let later = Timer::from_duration(Duration::from_secs(10));
+        let removed = self.loop_handle.insert_source(later, move |_, _, state| {
+            state.display_handle.remove_global::<Uwc>(global.clone());
+            TimeoutAction::Drop
+        });
+        if let Err(e) = removed {
+            tracing::warn!("output global: {e}");
+        }
+    }
+
     pub fn monitor_rects(&self) -> Vec<Rect> {
         self.monitors.iter().map(|m| Rect::new(m.origin.to_i32_round(), m.size)).collect()
     }
 
-    /// The box around all monitors: what absolute devices (tablets, touch, virtual pointers) map onto.
+    /// Where an absolute device (a touchscreen, a pen, the pointer of a virtual machine) points; `at` is its place in
+    /// an area of the size it is given. One device covers one monitor: the one `output` in its settings names, for a
+    /// touchscreen else the built-in one, or the only one there is. Other devices go over all monitors.
+    pub fn absolute(&self, device: &str, touch: bool, at: impl FnOnce(Size<i32, Logical>) -> Pos) -> Pos {
+        let find = |f: &dyn Fn(&str) -> bool| self.monitors.iter().find(|m| f(&m.output.name()));
+        let named = self.config.pointers.output_of(device).and_then(|name| find(&|n| n == name));
+        let touched = || find(&built_in).or(self.monitors.first()).filter(|_| touch || self.monitors.len() == 1);
+        match named.or_else(touched) {
+            Some(m) => on_panel(Rect::new(m.origin.to_i32_round(), m.size), m.output.current_transform(), at),
+            None => {
+                let all = self.global_rect();
+                all.loc + at(all.size.to_i32_round())
+            }
+        }
+    }
+
+    /// The box around all monitors.
     pub fn global_rect(&self) -> Rectangle<f64, Logical> {
-        self.monitor_rects().into_iter().reduce(|a, b| a.merge(b)).unwrap_or_default().to_f64()
+        self.monitor_rects().into_iter().reduce(Rectangle::merge).unwrap_or_default().to_f64()
     }
 
     /// The monitor a global point is on (the closest one, for points on none).
@@ -199,7 +310,7 @@ impl Uwc {
             self.monitors[i].size = size;
             self.monitors[i].vrr = false;
             self.monitors[i].vrr_wanted = false;
-            self.move_layers(&old, &output);
+            Self::move_layers(&old, &output);
         } else {
             let gone = self.away.gone.iter().position(|m| m.output.name() == name);
             let mut m = match gone {
@@ -240,7 +351,7 @@ impl Uwc {
     pub fn remove_monitor(&mut self, name: &str) {
         let Some(i) = self.monitors.iter().position(|m| m.output.name() == name) else { return };
         let mut gone = self.monitors.remove(i);
-        gone.settle(self.tagset);
+        gone.settle();
         gone.overview = None;
         self.close_layers(&gone.output);
         self.gamma_forget(name);
@@ -285,12 +396,7 @@ impl Uwc {
     }
 
     /// Set an output's scale and transform where there is no real output to set up again (nested, headless).
-    pub fn set_output_state(
-        &mut self,
-        output: &Output,
-        scale: Option<f64>,
-        transform: Option<smithay::utils::Transform>,
-    ) {
+    pub fn set_output_state(&mut self, output: &Output, scale: Option<f64>, transform: Option<Transform>) {
         output.change_current_state(None, transform, scale.map(Scale::Fractional), None);
         if let Some(m) = self.monitors.iter_mut().find(|m| m.output == *output) {
             m.size = logical_size(output);
@@ -313,6 +419,25 @@ mod tests {
     fn go(mons: &[Rect], from: usize, to: (f64, f64)) -> (f64, f64) {
         let p = confine(mons, Some(from), to.into());
         (p.x, p.y)
+    }
+
+    #[test]
+    fn a_touch_turns_along_with_the_panel() {
+        // A panel of 1000x600 at 100, 50, touched 200 px from its left and 150 from its top.
+        let touch = |turn: Transform| {
+            let size = turn.transform_size(Size::from((1000, 600)));
+            let p = on_panel(Rect::new((100, 50).into(), size), turn, |panel| {
+                assert_eq!((panel.w, panel.h), (1000, 600));
+                (200.0, 150.0).into()
+            });
+            (p.x - 100.0, p.y - 50.0)
+        };
+        assert_eq!(touch(Transform::Normal), (200.0, 150.0));
+        assert_eq!(touch(Transform::_180), (800.0, 450.0));
+        // The picture is turned a quarter to the left on it: its left edge is at the bottom of the panel.
+        assert_eq!(touch(Transform::_90), (450.0, 200.0));
+        assert_eq!(touch(Transform::_270), (150.0, 800.0));
+        assert!(built_in("eDP-1") && !built_in("DP-1") && !built_in("HDMI-A-1"));
     }
 
     #[test]

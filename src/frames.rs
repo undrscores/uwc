@@ -21,7 +21,11 @@ use smithay::{
     utils::{Logical, Rectangle},
 };
 
-use crate::state::{Client, Pass, Shell, Uwc};
+use crate::{
+    client::{Client, Shell},
+    stack::Pass,
+    state::Uwc,
+};
 
 /// How often a window that no monitor shows may draw.
 const SLOW: Duration = Duration::from_secs(1);

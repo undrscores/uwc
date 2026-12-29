@@ -28,9 +28,10 @@
 //! include the window's own shadow inside its box (the shadow shader cuts that out) but does include it in the
 //! margin.
 
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::{
+    collections::{hash_map::DefaultHasher, HashMap},
+    hash::{Hash, Hasher},
+};
 
 use smithay::{
     backend::{
@@ -51,10 +52,11 @@ use smithay::{
 };
 
 use crate::{
+    client::Client,
     deco::{u1, u4, Shaders},
     render::UwcElement,
     rules::Deco,
-    state::{Client, Uwc},
+    state::Uwc,
 };
 
 pub struct Blur {
@@ -159,7 +161,7 @@ pub struct BlurParams {
 }
 
 impl BlurParams {
-    pub fn from_deco(o: &crate::rules::Deco, radius: f64, corner: f64, alpha: f32) -> BlurParams {
+    pub fn from_deco(o: &Deco, radius: f64, corner: f64, alpha: f32) -> BlurParams {
         BlurParams {
             radius,
             corner,
@@ -266,7 +268,7 @@ impl BlurElement {
         mut rects: Vec<Rectangle<i32, Physical>>,
         p: BlurParams,
     ) -> BlurElement {
-        let geo = rects.iter().copied().reduce(|a, b| a.merge(b)).unwrap_or_default();
+        let geo = rects.iter().copied().reduce(Rectangle::merge).unwrap_or_default();
         rects.iter_mut().for_each(|r| r.loc -= geo.loc);
         BlurElement { parts: Some(rects), ..BlurElement::new(cache, shaders, window, geo, p) }
     }

@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use smithay::{
     backend::input::{Axis, AxisSource, ButtonState},
     input::pointer::AxisFrame,
+    output::Output,
     reexports::{
         wayland_protocols_wlr::virtual_pointer::v1::server::{
             zwlr_virtual_pointer_manager_v1::{self, ZwlrVirtualPointerManagerV1},
@@ -40,10 +41,12 @@ pub struct Frame {
 
 pub struct PointerData {
     frame: Mutex<Frame>,
+    /// The one it was made for (a remote desktop that shows one monitor); its positions are on that.
+    output: Option<Output>,
 }
 
 impl GlobalDispatch<ZwlrVirtualPointerManagerV1, ()> for Uwc {
-    fn can_view(client: smithay::reexports::wayland_server::Client, _: &()) -> bool {
+    fn can_view(client: Client, _: &()) -> bool {
         !crate::sandbox::is_sandboxed(&client)
     }
 
@@ -70,11 +73,14 @@ impl Dispatch<ZwlrVirtualPointerManagerV1, ()> for Uwc {
         init: &mut DataInit<'_, Uwc>,
     ) {
         use zwlr_virtual_pointer_manager_v1::Request as R;
-        // uwc has one seat; the output, if given, only matters for absolute motion and is not
-        // used: positions map onto the whole (tiled) output space.
-        if let R::CreateVirtualPointer { id, .. } | R::CreateVirtualPointerWithOutput { id, .. } = request {
-            init.init(id, PointerData { frame: Mutex::new(Frame::default()) });
-        }
+        // (uwc has one seat.)
+        let (id, output) = match request {
+            R::CreateVirtualPointer { id, .. } => (id, None),
+            R::CreateVirtualPointerWithOutput { id, output, .. } => (id, output),
+            _ => return,
+        };
+        let output = output.and_then(|o| Output::from_resource(&o));
+        init.init(id, PointerData { frame: Mutex::new(Frame::default()), output });
     }
 }
 
@@ -108,7 +114,8 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
                 drop(f);
                 if x_extent > 0 && y_extent > 0 {
                     state.user_active();
-                    let g = state.global_rect();
+                    let own = data.output.as_ref().and_then(|o| state.mon_by_output(o));
+                    let g = own.map_or_else(|| state.global_rect(), |m| state.monitor_rects()[m].to_f64());
                     let part = |v: u32, of: u32, len: f64| v.min(of) as f64 / of as f64 * len;
                     let p = (part(x, x_extent, g.size.w), part(y, y_extent, g.size.h));
                     state.pointer_moved_to(g.loc + Point::from(p), time);
@@ -159,7 +166,7 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
                 let done = std::mem::take(&mut *f);
                 drop(f);
                 if done.any {
-                    state.virtual_axis(done);
+                    state.virtual_axis(&done);
                 }
             }
             _ => {}
@@ -168,7 +175,7 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
 }
 
 impl Uwc {
-    fn virtual_axis(&mut self, f: Frame) {
+    fn virtual_axis(&mut self, f: &Frame) {
         if self.is_locked() {
             return;
         }

@@ -7,7 +7,6 @@ use smithay::{
     delegate_content_type, delegate_cursor_shape, delegate_data_control, delegate_ext_data_control,
     delegate_keyboard_shortcuts_inhibit, delegate_single_pixel_buffer, delegate_virtual_keyboard_manager,
     delegate_xdg_dialog, delegate_xdg_foreign, delegate_xdg_system_bell,
-    input::{keyboard::KeyboardHandle, SeatHandler},
     reexports::wayland_server::{protocol::wl_surface::WlSurface, DisplayHandle},
     wayland::{
         content_type::ContentTypeState,
@@ -27,18 +26,11 @@ use smithay::{
 
 use crate::state::Uwc;
 
-/// The states that keep these globals alive.
+/// The ones of them that have something to say later.
 pub struct Extras {
-    _cursor_shape: CursorShapeManagerState,
-    _content_type: ContentTypeState,
-    _single_pixel: SinglePixelBufferState,
-    _virtual_keyboard: VirtualKeyboardManagerState,
-    _system_bell: XdgSystemBellState,
-    _tablets: TabletManagerState,
     pub wlr_data_control: wlr_data_control::DataControlState,
     pub ext_data_control: ext_data_control::DataControlState,
     pub foreign: XdgForeignState,
-    _dialog: XdgDialogState,
     pub inhibit: KeyboardShortcutsInhibitState,
 }
 
@@ -47,13 +39,14 @@ impl Extras {
         dh: &DisplayHandle,
         primary: &smithay::wayland::selection::primary_selection::PrimarySelectionState,
     ) -> Self {
+        CursorShapeManagerState::new::<Uwc>(dh);
+        ContentTypeState::new::<Uwc>(dh);
+        SinglePixelBufferState::new::<Uwc>(dh);
+        VirtualKeyboardManagerState::new::<Uwc, _>(dh, |c| !crate::sandbox::is_sandboxed(c));
+        XdgSystemBellState::new::<Uwc>(dh);
+        TabletManagerState::new::<Uwc>(dh);
+        XdgDialogState::new::<Uwc>(dh);
         Self {
-            _cursor_shape: CursorShapeManagerState::new::<Uwc>(dh),
-            _content_type: ContentTypeState::new::<Uwc>(dh),
-            _single_pixel: SinglePixelBufferState::new::<Uwc>(dh),
-            _virtual_keyboard: VirtualKeyboardManagerState::new::<Uwc, _>(dh, |c| !crate::sandbox::is_sandboxed(c)),
-            _system_bell: XdgSystemBellState::new::<Uwc>(dh),
-            _tablets: TabletManagerState::new::<Uwc>(dh),
             wlr_data_control: wlr_data_control::DataControlState::new::<Uwc, _>(dh, Some(primary), |c| {
                 !crate::sandbox::is_sandboxed(c)
             }),
@@ -61,7 +54,6 @@ impl Extras {
                 !crate::sandbox::is_sandboxed(c)
             }),
             foreign: XdgForeignState::new::<Uwc>(dh),
-            _dialog: XdgDialogState::new::<Uwc>(dh),
             inhibit: KeyboardShortcutsInhibitState::new::<Uwc>(dh),
         }
     }
@@ -140,6 +132,3 @@ impl Uwc {
         }
     }
 }
-
-#[allow(dead_code)]
-fn _assert_seat_handler<D: SeatHandler>(_: &KeyboardHandle<D>) {}

@@ -204,6 +204,8 @@ mod atoms {
             _NET_WM_STATE_FULLSCREEN,
             _NET_WM_STATE_FOCUSED,
             _NET_SUPPORTING_WM_CHECK,
+            _NET_FRAME_EXTENTS,
+            _NET_REQUEST_FRAME_EXTENTS,
             _XSETTINGS_SETTINGS,
 
             // selection
@@ -817,6 +819,8 @@ impl X11Wm {
                 atoms._NET_WM_MOVERESIZE,
                 atoms._NET_CLIENT_LIST,
                 atoms._NET_CLIENT_LIST_STACKING,
+                atoms._NET_FRAME_EXTENTS,
+                atoms._NET_REQUEST_FRAME_EXTENTS,
             ],
         )?;
         conn.change_property32(
@@ -1478,6 +1482,8 @@ where
                     // we reparent windows, because a lot of stuff expects, that we do
                     let geo = conn.get_geometry(r.window)?.reply()?;
                     let win = r.window;
+                    // Before it is reparented: Java waits for this to lay its window out.
+                    no_frame(&conn, &xwm.atoms, win)?;
                     let frame_win = conn.generate_id()?;
                     let win_aux = CreateWindowAux::new().event_mask(
                         EventMask::SUBSTRUCTURE_NOTIFY
@@ -2261,6 +2267,12 @@ where
                 );
             }
             match msg.type_ {
+                // A program wants to know how thick its frame will be, before it maps its window.
+                x if x == xwm.atoms._NET_REQUEST_FRAME_EXTENTS => {
+                    // The window may be gone by now, which is no reason to stop.
+                    let _ = no_frame(&conn, &xwm.atoms, msg.window);
+                    conn.flush()?;
+                }
                 x if x == xwm.atoms.WL_SURFACE_ID => {
                     let wid = msg.data.as_data32()[0];
                     info!(
@@ -2604,6 +2616,18 @@ fn send_selection_notify_resp(
         },
     )?;
     conn.flush()?;
+    Ok(())
+}
+
+/// Say that a window has no frame around it (left, right, top, bottom).
+fn no_frame(conn: &RustConnection, atoms: &Atoms, win: X11Window) -> Result<(), ConnectionError> {
+    conn.change_property32(
+        PropMode::REPLACE,
+        win,
+        atoms._NET_FRAME_EXTENTS,
+        AtomEnum::CARDINAL,
+        &[0, 0, 0, 0],
+    )?;
     Ok(())
 }
 

@@ -11,10 +11,7 @@ use smithay::{
     xwayland::xwm,
 };
 
-use crate::{
-    drag::Drag,
-    state::{Shell, Uwc},
-};
+use crate::{client::Shell, drag::Drag, state::Uwc};
 
 /// The sides of a window that follow the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

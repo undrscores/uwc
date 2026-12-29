@@ -5,6 +5,7 @@
 
 use std::{
     fs,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
 };
 
@@ -86,7 +87,7 @@ fn session_checks(out: &mut Vec<Check>) {
     let logind = std::env::var_os("XDG_SESSION_ID").is_some() && Path::new("/run/systemd/seats").exists()
         || Path::new("/run/elogind").exists() && std::env::var_os("XDG_SESSION_ID").is_some();
     let seatd_sock = std::env::var_os("SEATD_SOCK").map(PathBuf::from).unwrap_or_else(|| "/run/seatd.sock".into());
-    let seatd = seatd_sock.exists() && fs::OpenOptions::new().read(true).write(true).open(&seatd_sock).is_ok();
+    let seatd = UnixStream::connect(&seatd_sock).is_ok();
     if logind {
         out.push(check(Level::Ok, "seat access: a logind/elogind session (XDG_SESSION_ID is set)", None));
     } else if seatd {
@@ -112,7 +113,7 @@ fn session_checks(out: &mut Vec<Check>) {
 fn gpu_checks(out: &mut Vec<Check>) {
     let mut cards: Vec<PathBuf> = fs::read_dir("/sys/class/drm")
         .map(|d| {
-            d.filter_map(|e| e.ok())
+            d.filter_map(Result::ok)
                 .map(|e| e.path())
                 .filter(|p| {
                     p.file_name().is_some_and(|n| {
@@ -146,7 +147,7 @@ fn gpu_checks(out: &mut Vec<Check>) {
         }
     }
     let render = fs::read_dir("/dev/dri")
-        .map(|d| d.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
+        .map(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().starts_with("renderD")))
         .unwrap_or(false);
     if !render {
         out.push(check(
@@ -175,7 +176,7 @@ fn nvidia_checks(out: &mut Vec<Check>, in_use: bool) {
     }
     match version.as_deref().and_then(nvidia_major) {
         Some(v) if v >= 560 => {
-            out.push(check(Level::Ok, format!("NVIDIA driver {v}: explicit sync is available"), None))
+            out.push(check(Level::Ok, format!("NVIDIA driver {v}: explicit sync is available"), None));
         }
         Some(v) => out.push(check(
             Level::Warn,
@@ -188,7 +189,7 @@ fn nvidia_checks(out: &mut Vec<Check>, in_use: bool) {
 
 fn input_checks(out: &mut Vec<Check>) {
     let n = fs::read_dir("/dev/input")
-        .map(|d| d.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("event")).count())
+        .map(|d| d.filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with("event")).count())
         .unwrap_or(0);
     if n == 0 {
         out.push(check(

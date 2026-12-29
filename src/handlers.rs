@@ -49,7 +49,8 @@ use smithay::{
 
 use crate::{
     canvas::ALLTAGS,
-    state::{Client as UClient, ClientState, Shell, Uwc},
+    client::{Client as UClient, Shell},
+    state::{ClientState, Uwc},
 };
 
 impl CompositorHandler for Uwc {
@@ -67,6 +68,7 @@ impl CompositorHandler for Uwc {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.blur.asked.remove(surface);
+        self.lock_surface_gone(surface);
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -279,11 +281,11 @@ impl Uwc {
                     self.begin_anim();
                 }
                 let c = &mut self.clients[i];
-                c.fx = crate::state::Fx {
+                c.fx = crate::client::Fx {
                     alpha: 0.0,
                     scale: self.config.open_scale,
                     fade_ms: self.config.open_ms,
-                    ..crate::state::Fx::REST
+                    ..crate::client::Fx::REST
                 };
             }
             if open.minimized {
@@ -334,7 +336,7 @@ impl Uwc {
     }
 
     /// A client wants to be maximized, or not any more; before its first configure that is how it opens.
-    fn maximize_asked(&mut self, surface: ToplevelSurface, on: bool) {
+    fn maximize_asked(&mut self, surface: &ToplevelSurface, on: bool) {
         let Some(i) = self.client_by_surface(surface.wl_surface()) else { return };
         if surface.is_initial_configure_sent() {
             self.set_maximized(self.clients[i].id, on);
@@ -403,6 +405,10 @@ impl XdgShellHandler for Uwc {
     // input to it and dismisses it when a press lands outside it (or its client), so the click that
     // closes a menu does not also focus or drag what is under it.
     fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, serial: Serial) {
+        // Its grab would take the keys typed into the lock screen.
+        if self.is_locked() {
+            return surface.send_popup_done();
+        }
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = smithay::desktop::find_popup_root_surface(&kind) else { return };
         let seat = self.seat.clone();
@@ -428,11 +434,11 @@ impl XdgShellHandler for Uwc {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        self.maximize_asked(surface, true);
+        self.maximize_asked(&surface, true);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        self.maximize_asked(surface, false);
+        self.maximize_asked(&surface, false);
     }
 
     fn fullscreen_request(
@@ -457,7 +463,7 @@ impl XdgShellHandler for Uwc {
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
         // A request with no button held (a late or stale one) would start a drag nothing can end.
-        if self.buttons.down.is_empty() {
+        if self.buttons.down.is_empty() || self.is_locked() {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
@@ -473,7 +479,7 @@ impl XdgShellHandler for Uwc {
         _serial: Serial,
         edges: xdg_toplevel::ResizeEdge,
     ) {
-        if self.buttons.down.is_empty() {
+        if self.buttons.down.is_empty() || self.is_locked() {
             return;
         }
         if let Some(i) = self.client_by_surface(surface.wl_surface()) {
@@ -486,10 +492,8 @@ impl XdgShellHandler for Uwc {
         // `UWC_DEBUG_PANIC=1`: a window titled "uwc-debug-panic" panics here, inside a protocol handler,
         // to test that the session survives one (see `serve` in main.rs).
         if std::env::var_os("UWC_DEBUG_PANIC").is_some() {
-            let title = smithay::wayland::compositor::with_states(surface.wl_surface(), |s| {
-                s.data_map
-                    .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
-                    .and_then(|d| d.lock().ok().and_then(|d| d.title.clone()))
+            let title = with_states(surface.wl_surface(), |s| {
+                s.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok().and_then(|d| d.title.clone()))
             });
             if title.as_deref() == Some("uwc-debug-panic") {
                 panic!("uwc-debug-panic title");

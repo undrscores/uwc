@@ -105,7 +105,7 @@ impl Uwc {
     pub fn menu_blur_keys(&self) -> Vec<u32> {
         let mut of: Vec<WlSurface> = Vec::new();
         let shown = self.clients.iter().filter(|c| self.visible(c) && self.deco_for(c).menu_blur_radius > 0.0);
-        of.extend(shown.filter_map(|c| c.surface()));
+        of.extend(shown.filter_map(super::client::Client::surface));
         for m in &self.monitors {
             let map = layer_map_for_output(&m.output);
             let bars = map.layers().filter(|l| self.deco_for_layer(l).menu_blur_radius > 0.0);

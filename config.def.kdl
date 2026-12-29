@@ -133,14 +133,14 @@ options {
     // Maximizing (toggle-maximize, or an app's own button): the window fills what the screen shows of the canvas at
     // that moment, minus bars, and goes back to where it was afterwards. It stays on the canvas when the view moves on.
     maximize-gap 0              // canvas px around a maximized window
-    // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns, row, monocle) lays the
-    // tag's windows out over what the screen shows now and keeps doing it as windows open and close; the area is fixed
-    // on the canvas, so panning moves and resizes nothing (run `tile` again to re-anchor it where you are). move-window
-    // makes a window change places with the one on that side, resize-window makes its side of the main split wider or
-    // narrower, tile-promote makes it the master. toggle-float (or `open { float }` in a rule) takes a window out of the
-    // layout; one with a fixed size never goes in. With the mouse a tile is lifted: drop it on another tile to swap,
-    // inside the area to put it back, anywhere else to float it; resizing one moves the main split
-    // (the ratio) with the pointer. A window that cannot get as small as its slot is given the room it needs.
+    // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns, row, monocle)
+    // lays the tag's windows out over what the screen shows now and keeps doing it as windows open and close; the area
+    // is fixed on the canvas, so panning moves and resizes nothing (run `tile` again to re-anchor it where you are).
+    // move-window makes a window change places with the one on that side, resize-window makes its side of the main
+    // split wider or narrower, tile-promote makes it the master. toggle-float (or `open { float }` in a rule) takes a
+    // window out of the layout; one with a fixed size never goes in. With the mouse a tile is lifted: drop it on
+    // another tile to swap, inside the area to put it back, anywhere else to float it; resizing one moves the main
+    // split (the ratio) with the pointer. A window that cannot get as small as its slot is given the room it needs.
     // `tile "row"` is an endless strip: windows side by side at full height, on past the edge of the screen, and the view
     // goes along with the keyboard focus. A new window opens right of the one in use. move-window left / right steps
     // a window along the row, resize-window, tile-ratio and the mouse make it wider or narrower.
@@ -197,7 +197,7 @@ options {
     // (by app-id and title; it goes back there when its app opens again, over rules' open { }).
     // Saved in ~/.local/state/uwc/session.json on quit and every few seconds. IPC: session save|forget.
     session-restore true
-    // Run Xwayland so X11 apps work (needs the Xwayland binary; real sessions only).
+    // Run Xwayland so X11 apps work (needs the Xwayland binary).
     xwayland true
     // Pointer image: the xcursor theme ("" = $XCURSOR_THEME, else "default") and size in px.
     // Programs started afterwards inherit them through XCURSOR_THEME / XCURSOR_SIZE.
@@ -233,8 +233,8 @@ options {
 //     off                        // don't use this output
 // }
 
-// Keyboard and pointers. Unset keyboard fields come from the XKB_DEFAULT_* variables. A layout that does
-// not compile rejects the whole config. touchpad applies to devices that can tap, mouse to the rest.
+// Keyboard and pointers. Unset keyboard fields come from the XKB_DEFAULT_* variables. touchpad applies to devices
+// that can tap, mouse to the rest.
 // input {
 //     keyboard {
 //         xkb-layout "us"            // also xkb-model, xkb-variant, xkb-options, xkb-rules
@@ -257,6 +257,9 @@ options {
 //     mouse { accel-profile "flat" }
 //     // One device, by its name (`uwc msg inputs` lists them; * and ? work), over what its kind says above:
 //     device "Apple Inc. Magic Trackpad*" { accel-speed 0.3; scroll-factor 0.7 }
+//     // The monitor a touchscreen, drawing tablet or pen display covers; it turns along with that. Without this a
+//     // touchscreen covers the built-in one, and a tablet all of them.
+//     device "Wacom*" { output "HDMI-A-1" }
 // }
 
 // Window rules. Every rule whose `match` fits a window applies, later rules over earlier ones.
@@ -351,8 +354,10 @@ options {
 //     GTK_THEME null
 // }
 
-// `allow-when-locked=true` before the braces: the bind also works on a locked screen (spawn, spawn-sh and
-// next-layout only). `repeat=true` or `repeat=false`: whether it runs again and again while the key is held, at
+// A key goes by what is on it, or else by what it gives with the modifiers held: `Mod+Shift+1` and `Mod+Shift+exclam`
+// are one key (if both have a bind, the first runs), and `KP_1` is there with Num Lock on.
+// `allow-when-locked=true` before the braces: the bind also works on a locked screen (only spawn, spawn-sh,
+// next-layout and power-off-monitors). `repeat=true` or `repeat=false`: whether it runs again and again while the key is held, at
 // the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows, scale-window and
 // tile-ratio repeat by themselves.
 // A modifier alone is a tap: `Mod { spawn "fuzzel"; }` runs when Super is let go and nothing else was pressed,
@@ -396,8 +401,8 @@ binds {
     Mod+E { toggle-fullscreen; }
     Mod+Shift+E { toggle-windowed-fullscreen; } // the program thinks it is fullscreen, its window stays as it is
     Mod+Shift+M { toggle-maximize; }    // fill what the screen shows, under the bar; again: back to where it was
-    // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns, row, monocle and off for the tag in
-    // use; windows tile over what the screen shows now. Mod+Shift+G floats or re-tiles the focused window.
+    // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns, row, monocle and off for
+    // the tag in use; windows tile over what the screen shows now. Mod+Shift+G floats or re-tiles the focused window.
     Mod+G { tile-cycle; }                       // only some of them: tile-cycle "master-stack" "row" "off"
     Mod+Shift+Return { tile-promote; }          // make it the master
     Mod+Alt+G { tile-once "master-stack"; }     // arrange once, then leave the windows floating

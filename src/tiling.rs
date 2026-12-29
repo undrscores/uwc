@@ -36,10 +36,12 @@ use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::{
     canvas::{lowest_tag, Area, Viewport, TAGCOUNT},
+    client::Shell,
     config::Dir,
     drag::Drag,
+    focus::neighbour,
     layout::{self, Layout},
-    state::{neighbour, Shell, Uwc},
+    state::Uwc,
 };
 
 /// Something that has a layout: a tag's tile area.
@@ -187,7 +189,7 @@ impl Uwc {
             return None;
         }
         // A window with one fixed size cannot be laid out.
-        if c.limits.0 .0 > 0 && c.limits.0 .1 > 0 && c.limits.0 == c.limits.1 {
+        if c.fixed_size() {
             return None;
         }
         // A dialog goes over its parent, not into the layout.

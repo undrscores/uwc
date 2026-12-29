@@ -41,7 +41,7 @@ impl Uwc {
             let cfg = self.config.monitors.iter().find(|c| c.name == name).cloned();
             if cfg.as_ref().is_some_and(|c| c.off) {
                 if let Some(g) = o.global.take() {
-                    self.display_handle.remove_global::<Uwc>(g);
+                    self.retire_global(g);
                 }
                 self.away.off.push(o.output.clone());
                 self.remove_monitor(&name);
@@ -81,7 +81,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>, sizes: &[(i32, i
     state.backend = super::Backend::Headless(outputs);
     state.headless_outputs();
     // `UWC_DEBUG_DMABUF=1`: pretend to have a GPU for the capture protocols' dmabuf announcements (there is no
-    // renderer, so a capture into such a buffer still fails); for tests/headless.rs.
+    // renderer, so a capture into such a buffer still fails); for tests/headless/.
     if std::env::var_os("UWC_DEBUG_DMABUF").is_some() {
         use smithay::backend::allocator::{Format, Fourcc, Modifier};
         state.captures.dmabuf = Some(crate::capture::DmabufOffer::new(

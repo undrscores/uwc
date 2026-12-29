@@ -25,9 +25,9 @@
 use std::{io::Write, os::fd::AsFd};
 
 use wayland_client::{
-    globals::{registry_queue_init, GlobalListContents},
+    globals::{registry_queue_init, GlobalList, GlobalListContents},
     protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
-    Connection, Dispatch, QueueHandle,
+    Connection, Dispatch, EventQueue, QueueHandle,
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
@@ -36,11 +36,20 @@ use wayland_protocols::wp::text_input::zv3::client::{
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
+#[derive(Default)]
 struct App {
     quit: bool,
     layer_size: Option<(u32, u32)>,
     /// The preferred fractional scale (1/120) when it changed and was not drawn for yet.
     new_scale: Option<u32>,
+}
+
+impl App {
+    fn run(&mut self, queue: &mut EventQueue<App>) {
+        while !self.quit {
+            queue.blocking_dispatch(self).unwrap();
+        }
+    }
 }
 
 fn main() {
@@ -83,13 +92,9 @@ fn main() {
     let h: i32 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(300);
     let rgb = u32::from_str_radix(a.get(4).map(String::as_str).unwrap_or("3366ff"), 16).unwrap_or(0x3366ff);
 
-    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
-    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
-    let qh = queue.handle();
-    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
-    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let (globals, mut queue, qh, compositor, shm) = connect();
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
-    let mut app = App { quit: false, layer_size: None, new_scale: None };
+    let mut app = App::default();
 
     let surface = compositor.create_surface(&qh, ());
     let xdg = wm.get_xdg_surface(&surface, &qh, ());
@@ -100,7 +105,7 @@ fn main() {
         use wayland_client::protocol::wl_seat;
         let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
         let _pointer = seat.get_pointer(&qh, ());
-        *MOVER.lock().unwrap() = Some((toplevel.clone(), seat));
+        *MOVER.lock().unwrap() = Some((toplevel, seat));
         std::mem::forget(_pointer);
     }
     if typing {
@@ -115,10 +120,7 @@ fn main() {
         std::mem::forget(seat.get_pointer(&qh, ()));
         let manager: wl_data_device_manager::WlDataDeviceManager = globals.bind(&qh, 3..=3, ()).unwrap();
         let icon = compositor.create_surface(&qh, ());
-        let mut f = tempfile_in_runtime();
-        f.write_all(&[0x20, 0xd0, 0x20, 255].repeat(60 * 40)).unwrap();
-        let pool = shm.create_pool(f.as_fd(), 60 * 40 * 4, &qh, ());
-        let buf = pool.create_buffer(0, 60, 40, 60 * 4, wl_shm::Format::Argb8888, &qh, ());
+        let buf = buffer(&shm, &qh, 60, 40, &[0x20, 0xd0, 0x20, 255].repeat(60 * 40));
         *DRAGGER.lock().unwrap() =
             Some(Dragger { manager: manager.clone(), device: manager.get_data_device(&seat, &qh, ()), icon, buf });
     }
@@ -139,15 +141,10 @@ fn main() {
             px.extend_from_slice(&[b.saturating_add(k / 3), g.saturating_add(k / 3), r.saturating_add(k / 3), 255]);
         }
     }
-    let mut f = tempfile_in_runtime();
-    f.write_all(&px).unwrap();
-    let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
-    let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+    let buf = buffer(&shm, &qh, w, h, &px);
     surface.attach(Some(&buf), 0, 0);
     surface.commit();
-    while !app.quit {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
+    app.run(&mut queue);
 }
 
 /// A window of 1-buffer-px black and white vertical stripes that redraws at whatever scale the
@@ -157,15 +154,11 @@ fn stripes(title: String, w: i32, h: i32) {
         fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
         viewporter::client::wp_viewporter::WpViewporter,
     };
-    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
-    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
-    let qh = queue.handle();
-    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
-    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let (globals, mut queue, qh, compositor, shm) = connect();
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
     let fsm: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
     let vp: WpViewporter = globals.bind(&qh, 1..=1, ()).unwrap();
-    let mut app = App { quit: false, layer_size: None, new_scale: Some(120) };
+    let mut app = App { new_scale: Some(120), ..App::default() };
     let surface = compositor.create_surface(&qh, ());
     let _fs = fsm.get_fractional_scale(&surface, &qh, ());
     let viewport = vp.get_viewport(&surface, &qh, ());
@@ -175,7 +168,6 @@ fn stripes(title: String, w: i32, h: i32) {
     toplevel.set_app_id("uwc.paint".into());
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
-    let mut keep = Vec::new();
     while !app.quit {
         if let Some(s) = app.new_scale.take() {
             let (bw, bh) = ((w as i64 * s as i64 / 120) as i32, (h as i64 * s as i64 / 120) as i32);
@@ -186,15 +178,11 @@ fn stripes(title: String, w: i32, h: i32) {
                     px.extend_from_slice(&[c, c, c, 255]);
                 }
             }
-            let mut f = tempfile_in_runtime();
-            f.write_all(&px).unwrap();
-            let pool = shm.create_pool(f.as_fd(), bw * bh * 4, &qh, ());
-            let buf = pool.create_buffer(0, bw, bh, bw * 4, wl_shm::Format::Argb8888, &qh, ());
+            let buf = buffer(&shm, &qh, bw, bh, &px);
             viewport.set_destination(w, h);
             surface.attach(Some(&buf), 0, 0);
             surface.damage_buffer(0, 0, bw, bh);
             surface.commit();
-            keep.push((pool, buf));
         }
         queue.blocking_dispatch(&mut app).unwrap();
     }
@@ -206,14 +194,10 @@ fn popup() {
     use wayland_client::protocol::wl_seat;
     use wayland_protocols::xdg::shell::client::xdg_positioner;
 
-    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
-    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
-    let qh = queue.handle();
-    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
-    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let (globals, mut queue, qh, compositor, shm) = connect();
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
     let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
-    let mut app = App { quit: false, layer_size: None, new_scale: None };
+    let mut app = App::default();
 
     let surface = compositor.create_surface(&qh, ());
     let xdg = wm.get_xdg_surface(&surface, &qh, ());
@@ -223,10 +207,7 @@ fn popup() {
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
     let (w, h) = (200, 150);
-    let mut f = tempfile_in_runtime();
-    f.write_all(&vec![0x33u8; (w * h * 4) as usize]).unwrap();
-    let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
-    let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+    let buf = buffer(&shm, &qh, w, h, &vec![0x33u8; (w * h * 4) as usize]);
     surface.attach(Some(&buf), 0, 0);
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
@@ -242,15 +223,10 @@ fn popup() {
     psurface.commit();
     queue.roundtrip(&mut app).unwrap();
     let (pw, ph) = (100, 50);
-    let mut f = tempfile_in_runtime();
-    f.write_all(&vec![0xd0u8; (pw * ph * 4) as usize]).unwrap();
-    let pool = shm.create_pool(f.as_fd(), pw * ph * 4, &qh, ());
-    let pbuf = pool.create_buffer(0, pw, ph, pw * 4, wl_shm::Format::Argb8888, &qh, ());
+    let pbuf = buffer(&shm, &qh, pw, ph, &vec![0xd0u8; (pw * ph * 4) as usize]);
     psurface.attach(Some(&pbuf), 0, 0);
     psurface.commit();
-    while !app.quit {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
+    app.run(&mut queue);
 }
 
 /// An input method's popup, for whatever window has the keyboard (`--ime`).
@@ -258,23 +234,16 @@ fn ime() {
     use wayland_client::protocol::wl_seat;
     use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
 
-    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
-    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
-    let qh = queue.handle();
-    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
-    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let (globals, mut queue, qh, compositor, shm) = connect();
     let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).unwrap();
     let manager: ZwpInputMethodManagerV2 = globals.bind(&qh, 1..=1, ()).unwrap();
-    let mut app = App { quit: false, layer_size: None, new_scale: None };
+    let mut app = App::default();
 
     let method = manager.get_input_method(&seat, &qh, ());
     let surface = compositor.create_surface(&qh, ());
     let _popup = method.get_input_popup_surface(&surface, &qh, ());
     let (w, h) = (200, 100);
-    let mut f = tempfile_in_runtime();
-    f.write_all(&[0x20, 0xd0, 0x20, 255].repeat((w * h) as usize)).unwrap();
-    let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
-    let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+    let buf = buffer(&shm, &qh, w, h, &[0x20, 0xd0, 0x20, 255].repeat((w * h) as usize));
     surface.attach(Some(&buf), 0, 0);
     surface.commit();
     loop {
@@ -289,13 +258,9 @@ static MOVER: std::sync::Mutex<Option<(xdg_toplevel::XdgToplevel, wayland_client
 /// A full-screen layer on the background layer, like a wallpaper program's window.
 fn wallpaper(color: &str) {
     let rgb = u32::from_str_radix(color, 16).unwrap_or(0x202040);
-    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
-    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
-    let qh = queue.handle();
-    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
-    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let (globals, mut queue, qh, compositor, shm) = connect();
     let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).unwrap();
-    let mut app = App { quit: false, layer_size: None, new_scale: None };
+    let mut app = App::default();
     let surface = compositor.create_surface(&qh, ());
     use zwlr_layer_surface_v1::Anchor;
     let layer =
@@ -309,26 +274,17 @@ fn wallpaper(color: &str) {
     let (w, h) = (w as i32, h as i32);
     let (r, g, b) = ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
     let px: Vec<u8> = (0..w * h).flat_map(|_| [b, g, r, 255]).collect();
-    let mut f = tempfile_in_runtime();
-    f.write_all(&px).unwrap();
-    let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
-    let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+    let buf = buffer(&shm, &qh, w, h, &px);
     surface.attach(Some(&buf), 0, 0);
     surface.commit();
-    while !app.quit {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
+    app.run(&mut queue);
 }
 
 fn bar(height: u32, color: &str) {
     let rgb = u32::from_str_radix(color, 16).unwrap_or(0x30a0d0);
-    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
-    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
-    let qh = queue.handle();
-    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
-    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let (globals, mut queue, qh, compositor, shm) = connect();
     let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).unwrap();
-    let mut app = App { quit: false, layer_size: None, new_scale: None };
+    let mut app = App::default();
     let surface = compositor.create_surface(&qh, ());
     use zwlr_layer_surface_v1::Anchor;
     let layer = shell.get_layer_surface(&surface, None, zwlr_layer_shell_v1::Layer::Top, "bar".into(), &qh, ());
@@ -349,15 +305,10 @@ fn bar(height: u32, color: &str) {
             px.extend_from_slice(&[b.saturating_add(k), g.saturating_add(k), r.saturating_add(k), 255]);
         }
     }
-    let mut f = tempfile_in_runtime();
-    f.write_all(&px).unwrap();
-    let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
-    let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+    let buf = buffer(&shm, &qh, w, h, &px);
     surface.attach(Some(&buf), 0, 0);
     surface.commit();
-    while !app.quit {
-        queue.blocking_dispatch(&mut app).unwrap();
-    }
+    app.run(&mut queue);
 }
 
 /// A half-transparent black bar along the top edge that does what it is told on stdin, a line at a time, with
@@ -368,14 +319,10 @@ fn glass(height: i32, window: bool) {
     use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1;
     use wayland_protocols::xdg::shell::client::xdg_positioner;
     use zwlr_layer_surface_v1::Anchor;
-    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
-    let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
-    let qh = queue.handle();
-    let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).unwrap();
-    let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
+    let (globals, mut queue, qh, compositor, shm) = connect();
     let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals.bind(&qh, 1..=4, ()).unwrap();
     let effects: ExtBackgroundEffectManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
-    let mut app = App { quit: false, layer_size: None, new_scale: None };
+    let mut app = App::default();
     let surface = compositor.create_surface(&qh, ());
     let effect = effects.get_background_effect(&surface, &qh, ());
     let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
@@ -393,10 +340,7 @@ fn glass(height: i32, window: bool) {
     queue.roundtrip(&mut app).unwrap();
     let (w, h) = app.layer_size.take().map(|(w, h)| (w as i32, h as i32)).unwrap_or((height, height));
     let half_black = |surface: &wl_surface::WlSurface, w: i32, h: i32| {
-        let mut f = tempfile_in_runtime();
-        f.write_all(&[0, 0, 0, 128].repeat((w * h) as usize)).unwrap();
-        let pool = shm.create_pool(f.as_fd(), w * h * 4, &qh, ());
-        let buf = pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, &qh, ());
+        let buf = buffer(&shm, &qh, w, h, &[0, 0, 0, 128].repeat((w * h) as usize));
         surface.attach(Some(&buf), 0, 0);
         surface.commit();
     };
@@ -442,6 +386,26 @@ fn glass(height: i32, window: bool) {
         queue.roundtrip(&mut app).unwrap();
         println!("ok");
     }
+}
+
+type Connected = (GlobalList, EventQueue<App>, QueueHandle<App>, wl_compositor::WlCompositor, wl_shm::WlShm);
+
+/// What every window here starts with.
+fn connect() -> Connected {
+    let conn = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
+    let (globals, queue) = registry_queue_init::<App>(&conn).unwrap();
+    let qh = queue.handle();
+    let compositor = globals.bind(&qh, 4..=6, ()).unwrap();
+    let shm = globals.bind(&qh, 1..=1, ()).unwrap();
+    (globals, queue, qh, compositor, shm)
+}
+
+/// A picture: 4 bytes a pixel, blue first.
+fn buffer(shm: &wl_shm::WlShm, qh: &QueueHandle<App>, w: i32, h: i32, px: &[u8]) -> wl_buffer::WlBuffer {
+    let mut f = tempfile_in_runtime();
+    f.write_all(px).unwrap();
+    let pool = shm.create_pool(f.as_fd(), w * h * 4, qh, ());
+    pool.create_buffer(0, w, h, w * 4, wl_shm::Format::Argb8888, qh, ())
 }
 
 fn tempfile_in_runtime() -> std::fs::File {

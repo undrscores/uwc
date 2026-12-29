@@ -41,7 +41,7 @@ pub fn label_pixels(label: &str, typed: usize, px: i32, bg: [f32; 4], fg: [f32; 
 pub fn make_labels(keys: &[char], n: usize) -> Vec<String> {
     let k = keys.len().max(1);
     if n <= k {
-        return keys.iter().take(n).map(|c| c.to_string()).collect();
+        return keys.iter().take(n).map(ToString::to_string).collect();
     }
     // With pairs, no label may be the prefix of another, so every one has two characters.
     keys.iter().flat_map(|a| keys.iter().map(move |b| format!("{a}{b}"))).take(n).collect()
@@ -86,7 +86,7 @@ pub struct Hints {
 }
 
 /// What a key means to hint mode.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HintKey {
     Char(char),
     Backspace,
@@ -115,7 +115,7 @@ impl Uwc {
             self.toggle_overview();
         }
         for c in self.clients.iter().filter(|c| self.visible_on(cur, c) && !c.widget) {
-            let p = self.place_on(cur, c, &crate::state::Fx::REST);
+            let p = self.place_on(cur, c, &crate::client::Fx::REST);
             wins.push((c.id, p.origin.x, p.origin.y));
         }
         if wins.is_empty() {
@@ -179,7 +179,7 @@ impl Uwc {
         let before_zoom = self.monitors.get(cur).and_then(|m| m.overview).map(|v| v.zoom);
         self.focus_client(Some(id));
         let Some(i) = self.client_index(id) else { return };
-        if !self.place_on(cur, &self.clients[i], &crate::state::Fx::REST).on_canvas {
+        if !self.place_on(cur, &self.clients[i], &crate::client::Fx::REST).on_canvas {
             // Pinned and fullscreen windows are on screen wherever the view is: go back and stay.
             if let Some(m) = self.monitors.get_mut(cur) {
                 if let Some(prev) = m.overview.take() {
@@ -223,7 +223,7 @@ impl Uwc {
                 (MemoryRenderBuffer::from_slice(&pix, Fourcc::Abgr8888, (w, hh), 1, Transform::Normal, None), w, hh)
             });
             let (bw, bh) = (*bw as f64, *bh as f64);
-            let p = self.place_on(m, &self.clients[i], &crate::state::Fx::REST);
+            let p = self.place_on(m, &self.clients[i], &crate::client::Fx::REST);
             let mut at = Point::<f64, Physical>::from(((p.origin.x + 6.0) * scale, (p.origin.y + 6.0) * scale));
             // Kept on the screen (inside the work area) even for a window that is partly off it.
             at.x = at.x.clamp(ax * scale, ((ax + aw) * scale - bw).max(ax * scale));

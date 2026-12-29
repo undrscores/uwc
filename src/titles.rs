@@ -15,8 +15,9 @@ use smithay::{
 };
 
 use crate::{
+    client::Client,
     render::UwcElement,
-    state::{Client, Uwc},
+    state::Uwc,
     text::{self, Style},
 };
 

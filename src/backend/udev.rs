@@ -22,7 +22,7 @@ use smithay::{
             Fourcc,
         },
         drm::{
-            compositor::FrameFlags,
+            compositor::{DrmCompositor, FrameFlags},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
             DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, VrrSupport,
@@ -46,7 +46,7 @@ use smithay::{
             AccelProfile as LiAccel, ClickMethod as LiClick, Device as InputDevice, DeviceCapability, Led, Libinput,
             ScrollMethod as LiScroll, SendEventsMode, TapButtonMap,
         },
-        rustix::fs::OFlags,
+        rustix::fs::{Dev, OFlags},
         wayland_server::backend::GlobalId,
     },
     utils::{DeviceFd, Transform},
@@ -278,7 +278,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> Result<()> {
         })
         .map_err(|e| anyhow!("{e}"))?;
     // The loop sleeps until something happens; draw the first frame without waiting for that.
-    handle.insert_idle(|state| state.udev_render());
+    handle.insert_idle(Uwc::udev_render);
     Ok(())
 }
 
@@ -452,7 +452,7 @@ impl Uwc {
         self.process_input_event(event);
     }
 
-    fn udev_device_added(&mut self, dev: libc_dev_t, path: &Path) {
+    fn udev_device_added(&mut self, dev: Dev, path: &Path) {
         let Some(u) = self.udev() else { return };
         let Ok(node) = DrmNode::from_dev_id(dev) else { return };
         if node != u.primary || u.gpu.is_some() {
@@ -470,7 +470,7 @@ impl Uwc {
         }
     }
 
-    fn open_gpu(&mut self, node: DrmNode, dev: libc_dev_t, path: &Path) -> Result<()> {
+    fn open_gpu(&mut self, node: DrmNode, dev: Dev, path: &Path) -> Result<()> {
         let drv = driver(dev).ok().flatten().map(|d| d.to_string_lossy().into_owned());
         let modeset = std::fs::read_to_string("/sys/module/nvidia_drm/parameters/modeset").ok();
         if let Some(problem) = nvidia_problem(drv.as_deref(), modeset.as_deref()) {
@@ -490,6 +490,7 @@ impl Uwc {
         // Safety: the EGL display and context live as long as the renderer, which owns them.
         let egl = unsafe { EGLDisplay::new(gbm.clone()) }.context("EGL display")?;
         let context = EGLContext::new(&egl).context("EGL context")?;
+        // Safety: the context is new and was never current on another thread.
         let renderer = unsafe { GlesRenderer::new(context) }.context("GLES renderer")?;
 
         let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
@@ -541,14 +542,14 @@ impl Uwc {
         Ok(())
     }
 
-    fn udev_device_changed(&mut self, dev: libc_dev_t) {
+    fn udev_device_changed(&mut self, dev: Dev) {
         let Some(u) = self.udev() else { return };
         if u.gpu.as_ref().is_some_and(|g| g.node.dev_id() == dev) {
             self.udev_scan_connectors();
         }
     }
 
-    fn udev_device_removed(&mut self, dev: libc_dev_t) {
+    fn udev_device_removed(&mut self, dev: Dev) {
         let Some(u) = self.udev() else { return };
         if !u.gpu.as_ref().is_some_and(|g| g.node.dev_id() == dev) {
             return;
@@ -557,14 +558,15 @@ impl Uwc {
         tracing::warn!("primary GPU {} removed", gpu.path.display());
         self.loop_handle.remove(gpu.notifier);
         for out in gpu.outs {
-            self.display_handle.remove_global::<Uwc>(out.global);
+            self.retire_global(out.global);
         }
     }
 
     /// Make sure the output in use is still connected, else pick the first usable connected one.
     pub fn udev_scan_connectors(&mut self) {
-        // Check before taking: a failed match must not leave the backend taken.
-        if !matches!(self.backend, Backend::Udev(_)) {
+        // Check before taking: a failed match must not leave the backend taken. While another session has the screens
+        // nothing can be set up; `udev_resume` looks again.
+        if !matches!(&self.backend, Backend::Udev(u) if u.session.is_active()) {
             return;
         }
         let Backend::Udev(mut u) = std::mem::take(&mut self.backend) else { unreachable!() };
@@ -613,7 +615,7 @@ impl Uwc {
         });
         gpu.outs = kept;
         for out in dropped {
-            self.display_handle.remove_global::<Uwc>(out.global);
+            self.retire_global(out.global);
             drop(out.drm_output);
         }
         self.away.off = connected
@@ -662,7 +664,7 @@ impl Uwc {
                 Ok(o) => o,
                 Err(e) => {
                     tracing::warn!("output {name}: {e}");
-                    self.display_handle.remove_global::<Uwc>(global);
+                    self.retire_global(global);
                     continue;
                 }
             };
@@ -766,7 +768,7 @@ impl Uwc {
                 // Off: the monitor gets no signal, so its light goes out too.
                 if self.monitors.get(m).is_some_and(|m| !m.powered) {
                     if !out.dark {
-                        match out.drm_output.with_compositor(|c| c.clear()) {
+                        match out.drm_output.with_compositor(DrmCompositor::clear) {
                             Ok(()) => out.dark = true,
                             Err(e) => tracing::warn!("turning {} off: {e}", out.output.name()),
                         }
@@ -847,14 +849,17 @@ impl Uwc {
                 out.pending = false;
             }
         }
-        // Monitors may have been plugged in while we were away.
+        // The GPU may have come back while we were away, and could not be opened then.
+        let Some(u) = self.udev() else { return };
+        if let (None, Some(path)) = (&u.gpu, u.primary.dev_path()) {
+            let dev = u.primary.dev_id();
+            self.udev_device_added(dev, &path);
+        }
+        // Monitors may have been plugged in.
         self.udev_scan_connectors();
         self.damage();
     }
 }
-
-#[allow(non_camel_case_types)]
-type libc_dev_t = smithay::reexports::rustix::fs::Dev;
 
 fn is_nvidia(driver: Option<&str>) -> bool {
     driver.is_some_and(|d| d.starts_with("nvidia"))
