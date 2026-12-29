@@ -568,6 +568,8 @@ pub enum Event {
         hints: bool,
         /// The key mode in use (`enter-mode`).
         key_mode: Option<String>,
+        /// Something in view keeps the screen on (a video, a window with `inhibit-idle`).
+        idle_inhibited: bool,
         monitors: Vec<Monitor>,
         cursor: Cursor,
         windows: Vec<Window>,

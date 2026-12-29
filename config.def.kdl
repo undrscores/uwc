@@ -54,6 +54,10 @@ options {
     blur-brightness 1           // what the blur does to the light behind: brightness multiplier (0-2)
     blur-saturation 1           // saturation multiplier (0-2)
     blur-noise 0                // speckle added to the blurred backdrop, 0-1; 0 = none
+    // Keep the screen on while a window is in view. Best in a rule, for a game played with a gamepad or a slide show:
+    //   rule { match app-id="steam_app_*" focused=true; inhibit-idle true }
+    // Programs that ask for this themselves (video players) get it too, also only while they are in view.
+    inhibit-idle false
     // uwm's `grid` (a grid drawn on the canvas) is accepted so uwm themes load, and ignored: draw the
     // canvas grid with background-shader (see shaders/) and snap windows to it with snap-grid.
     // grid 32 "#1a1b26"

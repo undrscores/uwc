@@ -12,8 +12,6 @@ pub mod headless;
 pub mod udev;
 pub mod winit;
 
-use std::time::Duration;
-
 use smithay::{backend::allocator::dmabuf::Dmabuf, output::Output};
 
 use crate::{config::Config, state::Uwc};
@@ -95,7 +93,7 @@ impl Backend {
 /// and timed commits through.
 pub fn frame_done(state: &mut Uwc, output: &Output) {
     let feedback = state.take_feedback(output);
-    send_frame_callbacks(state, output);
+    state.send_frame_callbacks(output);
     let seq = state.frames_drawn;
     state.frame_presented(
         output,
@@ -104,63 +102,4 @@ pub fn frame_done(state: &mut Uwc, output: &Output) {
         seq,
         smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind::empty(),
     );
-}
-
-/// Tell every visible window a frame was drawn so clients can produce the next one.
-pub fn send_frame_callbacks(state: &Uwc, output: &Output) {
-    let time = state.start_time.elapsed();
-    for c in state.clients.iter().filter(|c| state.visible(c)) {
-        match &c.shell {
-            crate::state::Shell::Wayland(w) => {
-                w.send_frame(output, time, Some(Duration::ZERO), |_, _| Some(output.clone()))
-            }
-            crate::state::Shell::X11(s) => {
-                if let Some(surface) = s.wl_surface() {
-                    smithay::desktop::utils::send_frames_surface_tree(
-                        &surface,
-                        output,
-                        time,
-                        Some(Duration::ZERO),
-                        |_, _| Some(output.clone()),
-                    );
-                }
-            }
-        }
-        if let Some(surface) = c.surface() {
-            for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(&surface) {
-                smithay::desktop::utils::send_frames_surface_tree(
-                    popup.wl_surface(),
-                    output,
-                    time,
-                    Some(Duration::ZERO),
-                    |_, _| Some(output.clone()),
-                );
-            }
-        }
-    }
-    let map = smithay::desktop::layer_map_for_output(output);
-    for l in map.layers() {
-        l.send_frame(output, time, Some(Duration::ZERO), |_, _| Some(output.clone()));
-        for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(l.wl_surface()) {
-            smithay::desktop::utils::send_frames_surface_tree(
-                popup.wl_surface(),
-                output,
-                time,
-                Some(Duration::ZERO),
-                |_, _| Some(output.clone()),
-            );
-        }
-    }
-    drop(map);
-    let cursor = match &state.cursor_status {
-        smithay::input::pointer::CursorImageStatus::Surface(s) => Some(s),
-        _ => None,
-    };
-    let menus = state.or_windows.iter().filter_map(|w| w.wl_surface());
-    let menus: Vec<_> = menus.chain(state.ime_popups.iter().map(|p| p.wl_surface().clone())).collect();
-    for s in cursor.into_iter().chain(state.dnd_icon.as_ref().map(|i| &i.surface)).chain(&menus) {
-        smithay::desktop::utils::send_frames_surface_tree(s, output, time, Some(Duration::ZERO), |_, _| {
-            Some(output.clone())
-        });
-    }
 }

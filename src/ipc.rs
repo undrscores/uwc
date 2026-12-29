@@ -385,6 +385,7 @@ impl Uwc {
             },
             hints: self.hints_active(),
             key_mode: self.keys.mode.clone(),
+            idle_inhibited: self.idle_inhibited,
             monitors,
             cursor: P::Cursor {
                 x: self.cursor.x.round() as i64,

@@ -757,7 +757,7 @@ impl Uwc {
                     };
                 let output = out.output.clone();
                 if queued {
-                    super::send_frame_callbacks(self, &output);
+                    self.send_frame_callbacks(&output);
                 } else {
                     // Nothing changed on screen: answer frame callbacks one refresh later.
                     let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1000);

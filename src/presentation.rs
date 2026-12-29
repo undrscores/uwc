@@ -5,8 +5,8 @@
 //!   surfaces when a frame is rendered (`Uwc::take_feedback`) and answered when the frame is on screen
 //!   (`Uwc::frame_presented`): at the vblank on the udev backend, straight away on the others, which have none.
 //! - fifo: a commit can set a barrier and a later one wait for it. Every presented frame signals the barriers of
-//!   every window (also hidden ones, which are not drawn but must not stall), so a client waiting on one runs at
-//!   the refresh rate of the output it is on, no faster.
+//!   the windows that draw for that output, so a client waiting on one runs at its refresh rate, no faster. A
+//!   window that no output shows goes on once a second (frames.rs), so it does not stall.
 //! - commit timing: a commit can ask not to be applied before a time. It is applied by the first frame whose
 //!   presentation lies at or after it; a timer wakes the loop for commits that wait while nothing is drawn.
 //!
@@ -27,7 +27,7 @@ use smithay::{
     utils::{Clock, Monotonic, Time},
     wayland::{
         commit_timing::{CommitTimerBarrierStateUserData, Timestamp},
-        compositor::{with_states, CompositorHandler},
+        compositor::CompositorHandler,
         fifo::FifoBarrierCachedState,
         presentation::Refresh,
     },
@@ -45,16 +45,22 @@ pub fn refresh_period(output: &Output) -> Duration {
 }
 
 impl Uwc {
-    /// Every surface that takes part in pacing: windows (visible or not) and the layer surfaces of `output`
-    /// (or of every output). Popups and cursor surfaces get frame callbacks but no pacing.
-    fn pacing_roots(&self, output: Option<&Output>) -> Vec<WlSurface> {
+    /// The surfaces whose pace `output` sets: the windows that draw for it and its layer surfaces. Popups and cursor
+    /// surfaces get frame callbacks but no pacing.
+    fn paced_roots(&self, output: &Output) -> Vec<WlSurface> {
+        let m = self.mon_by_output(output);
+        let windows = self.clients.iter().filter(|c| m.is_some() && self.paced_by(c) == m);
+        let mut roots: Vec<WlSurface> = windows.filter_map(|c| c.surface()).collect();
+        let map = smithay::desktop::layer_map_for_output(output);
+        roots.extend(map.layers().map(|l| l.wl_surface().clone()));
+        roots
+    }
+
+    /// Every window and layer surface.
+    fn all_roots(&self) -> Vec<WlSurface> {
         let mut roots: Vec<WlSurface> = self.clients.iter().filter_map(|c| c.surface()).collect();
-        let outputs: Vec<Output> = match output {
-            Some(o) => vec![o.clone()],
-            None => self.monitors.iter().map(|m| m.output.clone()).collect(),
-        };
-        for o in outputs {
-            let map = smithay::desktop::layer_map_for_output(&o);
+        for m in &self.monitors {
+            let map = smithay::desktop::layer_map_for_output(&m.output);
             roots.extend(map.layers().map(|l| l.wl_surface().clone()));
         }
         roots
@@ -67,17 +73,11 @@ impl Uwc {
         let primary = |_: &WlSurface, _: &smithay::wayland::compositor::SurfaceData| Some(output.clone());
         let flags =
             |_: &WlSurface, _: &smithay::wayland::compositor::SurfaceData| wp_presentation_feedback::Kind::empty();
-        for c in self.clients.iter().filter(|c| self.visible(c)) {
-            if let Some(s) = c.surface() {
-                take_presentation_feedback_surface_tree(&s, &mut fb, primary, flags);
-                for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(&s) {
-                    take_presentation_feedback_surface_tree(popup.wl_surface(), &mut fb, primary, flags);
-                }
+        for s in self.paced_roots(output) {
+            take_presentation_feedback_surface_tree(&s, &mut fb, primary, flags);
+            for (popup, _) in smithay::desktop::PopupManager::popups_for_surface(&s) {
+                take_presentation_feedback_surface_tree(popup.wl_surface(), &mut fb, primary, flags);
             }
-        }
-        let map = smithay::desktop::layer_map_for_output(output);
-        for l in map.layers() {
-            take_presentation_feedback_surface_tree(l.wl_surface(), &mut fb, primary, flags);
         }
         fb
     }
@@ -95,19 +95,19 @@ impl Uwc {
         let period = refresh_period(output);
         let time: Time<Monotonic> = time.map(Time::from).unwrap_or_else(|| self.present_clock.now());
         feedback.presented(time, Refresh::fixed(period), seq, flags);
-        self.release_pacing(Some(output), period);
+        self.release_pacing(&self.paced_roots(output), true, period);
     }
 
     /// Signal fifo barriers and commit timers that this presentation satisfies; tell the clients whose commits
     /// were waiting. `period` is how far ahead of now the next frame is: commits timed for before then go.
-    pub fn release_pacing(&mut self, output: Option<&Output>, period: Duration) {
+    fn release_pacing(&mut self, roots: &[WlSurface], barriers: bool, period: Duration) {
         let deadline: Timestamp = (self.present_clock.now() + period).into();
         let mut cleared: Vec<Client> = Vec::new();
-        for root in self.pacing_roots(output) {
+        for root in roots {
             let mut signalled = false;
-            with_surfaces_surface_tree(&root, |_, states| {
-                let barrier = states.cached_state.get::<FifoBarrierCachedState>().current().barrier.take();
-                if let Some(b) = barrier {
+            with_surfaces_surface_tree(root, |_, states| {
+                let mut fifo = states.cached_state.get::<FifoBarrierCachedState>();
+                if let Some(b) = barriers.then(|| fifo.current().barrier.take()).flatten() {
                     b.signal();
                     signalled = true;
                 }
@@ -136,7 +136,7 @@ impl Uwc {
             return;
         }
         let mut next: Option<Timestamp> = None;
-        for root in self.pacing_roots(None) {
+        for root in self.all_roots() {
             with_surfaces_surface_tree(&root, |_, states| {
                 if let Some(t) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
                     if let Some(d) = t.lock().unwrap().next_deadline() {
@@ -152,25 +152,25 @@ impl Uwc {
         let _ = self.loop_handle.insert_source(Timer::from_duration(wait), |_, _, state| {
             state.commit_timer_armed = false;
             state.damage();
-            state.release_pacing(None, Duration::from_millis(1));
+            state.release_pacing(&state.all_roots(), false, Duration::from_millis(1));
             TimeoutAction::Drop
         });
     }
 
-    /// After a commit: a hidden window is never presented, so a fifo barrier it sets would stall it for good.
-    /// Release it on the next turn of the loop (not inside the commit, which would re-enter the client's
-    /// commit handling).
-    pub fn pace_hidden_window(&mut self, surface: &WlSurface) {
-        let hidden = self.client_by_surface(surface).is_some_and(|i| !self.visible(&self.clients[i]));
-        let waiting =
-            with_states(surface, |s| s.cached_state.get::<FifoBarrierCachedState>().current().barrier.is_some());
-        if hidden && waiting && !self.pace_idle {
-            self.pace_idle = true;
-            self.loop_handle.insert_idle(|state| {
-                state.pace_idle = false;
-                state.release_pacing(None, Duration::from_millis(1));
-            });
+    /// The windows `roots` commit, but no monitor shows them (frames.rs): drop the presentation feedback, which
+    /// answers it, and let commits that wait for a barrier through.
+    pub fn never_shown(&mut self, roots: &[WlSurface], output: &Output) {
+        let mut feedback = OutputPresentationFeedback::new(output);
+        for s in roots {
+            take_presentation_feedback_surface_tree(
+                s,
+                &mut feedback,
+                |_, _| Some(output.clone()),
+                |_, _| wp_presentation_feedback::Kind::empty(),
+            );
         }
+        drop(feedback);
+        self.release_pacing(roots, true, Duration::from_millis(1));
     }
 }
 
