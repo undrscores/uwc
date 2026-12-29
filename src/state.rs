@@ -1517,13 +1517,23 @@ impl Uwc {
         }
     }
 
+    /// Put the pointer in the middle of a window, where that will be once the view has come to rest.
     fn warp_cursor_into(&mut self, id: u32) {
-        let Some(i) = self.client_index(id) else { return };
-        let r = self.clients[i].rect();
-        let vp = self.viewport();
-        let (x, y) = vp.canvas_to_screen((r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0));
-        self.cursor = (x, y).into();
+        let Some(c) = self.client_index(id).map(|i| &self.clients[i]) else { return };
+        let m = self.mon_of(c);
+        let half = (c.size().w as f64 / 2.0, c.size().h as f64 / 2.0);
+        let at: Point<f64, Logical> = match c.pin {
+            _ if c.fullscreen => half.into(),
+            Some(p) => (p.x + half.0 * c.scale, p.y + half.1 * c.scale).into(),
+            None => {
+                let to = (c.canvas.x + half.0 * c.scale, c.canvas.y + half.1 * c.scale);
+                self.target_viewport_of(m).canvas_to_screen(to).into()
+            }
+        };
+        self.cursor = crate::monitors::confine(&self.monitor_rects(), Some(m), at + self.origin_of(m));
+        self.cur = self.mon_at(self.cursor);
         self.refresh_pointer();
+        self.damage();
     }
 
     pub fn focus_visible_cycle(&mut self, forward: bool) {
