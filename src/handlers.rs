@@ -208,7 +208,9 @@ impl Uwc {
             // it belongs to.
             let parent = self.parent_of(i).map(|p| {
                 let p = &self.clients[p];
-                (p.rect(), p.tags, p.pin, p.pin_mon, p.scale)
+                // A fullscreen parent is what the screen shows, not where it was on the canvas.
+                let rect = if p.fullscreen { self.shown_on(p.fs_mon) } else { p.rect() };
+                (rect, p.tags, p.pin, p.pin_mon, p.scale)
             });
             let mut open = open;
             let c = &mut self.clients[i];
@@ -274,6 +276,8 @@ impl Uwc {
         // It takes the keyboard unless a rule says not to, or it opened out of sight.
         if self.clients[i].open.focus != Some(false) && self.visible(&self.clients[i]) {
             self.focus_client(Some(id));
+        } else {
+            self.tuck_under_fullscreen(id);
         }
         if first_map {
             self.run_hook(crate::hooks::Hook::WindowOpen, self.client_index(id));
