@@ -5,7 +5,7 @@
 //!     match app-id="org.gnome.*"           // several `match` lines are alternatives
 //!     match title="*YouTube*" focused=true // the properties of one match must all hold
 //!     exclude app-id="org.gnome.Nautilus"  // a matching `exclude` takes the window back out
-//!     open { tag 3; size 900 600; position 3000 0; pinned; fullscreen; maximized; minimized; above; float; focus false }
+//!     open { tag 3; size 900 600; position 3000 0; pinned; fullscreen; maximized; minimized; above; widget; float; focus false }
 //!     opacity 0.9                          // any decoration option, for these windows
 //!     focus-gradient "#00aaff" "#aa00ff" angle=45
 //! }
@@ -14,7 +14,7 @@
 //! Differences from uwm, on purpose: app-id / title are exact strings or globs (`*`, `?`), not
 //! unanchored regexes; what happens once when a window opens is in an explicit `open { }` block,
 //! while decoration settings apply live and follow the window's state (`focused`, `tag`, `pinned`,
-//! `fullscreen`, `maximized`, `above`, `urgent` matchers are re-checked whenever drawing); `exclude` exists.
+//! `fullscreen`, `maximized`, `above`, `widget`, `urgent` matchers are re-checked whenever drawing); `exclude` exists.
 
 use std::collections::HashMap;
 
@@ -186,6 +186,8 @@ pub struct Facts<'a> {
     pub fullscreen: bool,
     pub maximized: bool,
     pub above: bool,
+    /// Part of the canvas rather than a window on it (widgets.rs).
+    pub widget: bool,
     pub urgent: bool,
 }
 
@@ -199,6 +201,7 @@ pub struct Matcher {
     fullscreen: Option<bool>,
     maximized: Option<bool>,
     above: Option<bool>,
+    widget: Option<bool>,
     urgent: Option<bool>,
     /// These two are about bars, menus and other layer surfaces.
     namespace: Option<String>,
@@ -253,6 +256,7 @@ impl Matcher {
                 "fullscreen" => m.fullscreen = Some(b()?),
                 "maximized" => m.maximized = Some(b()?),
                 "above" => m.above = Some(b()?),
+                "widget" => m.widget = Some(b()?),
                 "urgent" => m.urgent = Some(b()?),
                 "namespace" => m.namespace = Some(s()?),
                 "layer" => {
@@ -263,7 +267,7 @@ impl Matcher {
                     m.layer = Some(l);
                 }
                 other => {
-                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, maximized, above, urgent; namespace, layer)")
+                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, maximized, above, widget, urgent; namespace, layer)")
                 }
             }
         }
@@ -292,6 +296,7 @@ impl Matcher {
             && self.fullscreen.is_none_or(|v| v == f.fullscreen)
             && self.maximized.is_none_or(|v| v == f.maximized)
             && self.above.is_none_or(|v| v == f.above)
+            && self.widget.is_none_or(|v| v == f.widget)
             && self.urgent.is_none_or(|v| v == f.urgent)
     }
 }
@@ -312,6 +317,8 @@ pub struct Open {
     pub minimized: bool,
     /// Drawn over the other windows, whichever is used.
     pub above: bool,
+    /// Part of the canvas rather than a window on it (widgets.rs).
+    pub widget: bool,
     /// Keep it out of the tiling layouts (tiling.rs).
     pub float: bool,
     /// `focus false`: open without taking the keyboard.
@@ -336,6 +343,7 @@ impl Open {
         self.maximized = o.maximized.or(self.maximized);
         self.minimized |= o.minimized;
         self.above |= o.above;
+        self.widget |= o.widget;
         self.float |= o.float;
         self.focus = o.focus.or(self.focus);
         self.swallow = o.swallow.or(self.swallow);
@@ -384,6 +392,7 @@ impl Open {
                 "maximized" => o.maximized = Some(flag()?),
                 "minimized" => o.minimized = flag()?,
                 "above" => o.above = flag()?,
+                "widget" => o.widget = flag()?,
                 "float" => o.float = flag()?,
                 "focus" => o.focus = Some(flag()?),
                 "swallow" => o.swallow = Some(flag()?),
@@ -392,7 +401,7 @@ impl Open {
                     o.scale = Some(range(s, 0.1, 4.0)?);
                 }
                 other => {
-                    bail!("unknown open setting `{other}` (tag, size, position, pinned, fullscreen, maximized, minimized, above, float, focus, swallow, scale)")
+                    bail!("unknown open setting `{other}` (tag, size, position, pinned, fullscreen, maximized, minimized, above, widget, float, focus, swallow, scale)")
                 }
             }
         }
@@ -553,6 +562,7 @@ mod tests {
             fullscreen: false,
             maximized: false,
             above: false,
+            widget: false,
             urgent: false,
         }
     }

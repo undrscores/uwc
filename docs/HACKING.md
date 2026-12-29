@@ -82,6 +82,24 @@ src/virtual_pointer.rs  wlr-virtual-pointer
 src/ext_capture.rs ext-foreign-toplevel-list and ext-image-copy-capture (portal screen sharing)
 src/focus.rs       what the keyboard is on: a surface, and its X11 window (which needs X input focus too)
 src/xwayland.rs    Xwayland: X11 windows as clients, their menus, where they are told to be, clipboard/primary bridging
+src/activation.rs  xdg-activation: who may take the focus
+src/background_effect.rs  ext-background-effect: the parts that ask for blur
+src/completions.rs `uwc completions`, and "did you mean"
+src/constraints.rs pointer constraints: confined and locked pointers
+src/doctor.rs      `uwc doctor`
+src/hints.rs       jump-hints and `jump`: labels on every window, fuzzy search
+src/hooks.rs       `hooks { }`: commands run on events, lid and tablet-mode switches
+src/hotzones.rs    actions in the corners and at the edges of the screen
+src/icon.rs        xdg-toplevel-icon
+src/idle.rs        when the screen may go off: inhibitors and activity
+src/ime.rs         input methods: their popup and where it goes
+src/menus.rs       menus of windows and bars, and their looks
+src/pick.rs        `uwc msg pick-window`
+src/pointer_warp.rs  wp-pointer-warp-v1
+src/sessionlock.rs ext-session-lock: the lock screen
+src/snap.rs        snapping while dragging, with guide lines
+src/toplevel_drag.rs  xdg-toplevel-drag: torn-off browser tabs
+src/widgets.rs     windows that are part of the canvas (`open { widget }`)
 src/backend/       udev (real session), winit (nested), headless (tests)
 tests/headless.rs  end-to-end: spawn uwc --headless, connect real wayland clients, drive over IPC
 ```

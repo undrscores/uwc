@@ -3608,6 +3608,53 @@ fn a_window_or_a_bar_can_be_picked_with_a_click() {
 }
 
 #[test]
+fn a_widget_lies_under_the_windows_and_never_has_the_keyboard() {
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let config = "options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }\n\
+                  rule { match title=\"Clock\"; open { widget; position 100 100 } }\n\
+                  rule { match widget=true; opacity 0.5 }";
+    let mut uwc = Uwc::start("widget", Some(config));
+    let mut c = uwc.connect();
+    let _a = c.window("A", 300, 200);
+    let _clock = c.window("Clock", 400, 300);
+    let id = |s: &Value, t: &str| win(s, t)["id"].as_u64().unwrap();
+    let s = uwc.state();
+    let (a, clock) = (id(&s, "A"), id(&s, "Clock"));
+    let focused = |uwc: &mut Uwc| -> Vec<u64> {
+        let s = uwc.state();
+        let all = s["windows"].as_array().unwrap().iter();
+        all.filter(|w| w["focused"] == true).map(|w| w["id"].as_u64().unwrap()).collect()
+    };
+    assert_eq!((win(&s, "Clock")["widget"].clone(), win(&s, "A")["widget"].clone()), (true.into(), false.into()));
+    assert_eq!(focused(&mut uwc), [a], "opening does not bring it the keyboard");
+    assert_eq!(uwc.cmd(&format!("get-window {clock}"))["options"]["opacity"], 0.5, "a rule sees it");
+    uwc.ok(&format!("move {a} 300 200"));
+    uwc.ok("home");
+    // Neither does the pointer, a click, or the keys; and it stays under the other one.
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 900.0, 550.0);
+    p.to(&mut uwc, 150.0, 150.0);
+    assert_eq!(uwc.state()["cursor"]["under"], format!("window:{clock}"), "the mouse works on it");
+    p.press(&mut uwc, 0x110, Pressed);
+    p.press(&mut uwc, 0x110, Released);
+    assert_eq!(focused(&mut uwc), [a]);
+    p.to(&mut uwc, 400.0, 300.0);
+    assert_eq!(uwc.state()["cursor"]["under"], format!("window:{a}"));
+    for action in ["focus-next-window", "focus-direction left", "switch-windows"] {
+        uwc.ok(&format!("action {action}"));
+        assert_eq!(focused(&mut uwc), [a], "{action}");
+    }
+    assert_eq!(uwc.cmd("jump Clock")["error"], "no window matches `Clock`");
+    // No slot in a layout, and no window to go to when the last one is gone.
+    uwc.ok("tile columns");
+    assert_eq!(rect4(&uwc.state(), "Clock"), (100, 100, 400, 300));
+    uwc.ok("tile off");
+    uwc.ok(&format!("send {a} 2"));
+    assert_eq!(focused(&mut uwc), [0u64; 0]);
+    assert_eq!(uwc.state()["monitors"][0]["tags"][0]["occupied"], false);
+}
+
+#[test]
 fn a_window_kept_above_stays_there_with_its_dialogs() {
     let config = "options { open-ms 0; move-ms 0; view-ms 0 }\nbinds { W { toggle-above; } }\n\
                   rule { match title=\"Note\"; open { above; position 100 100 } }\n\
@@ -7238,4 +7285,16 @@ fn a_monitor_has_a_variable_refresh_rate_when_asked() {
     assert!(a.configure(false, &[want("HEADLESS-1", true)]));
     uwc.wait("on", |s| s["monitors"][0]["vrr_active"] == true);
     assert_eq!(vrr(&mut uwc)[0].0, on);
+}
+
+#[test]
+fn hacking_md_knows_every_module() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join("docs/HACKING.md")).unwrap();
+    let missing: Vec<String> = std::fs::read_dir(root.join("src"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .filter(|f| f.ends_with(".rs") && !text.contains(&format!("src/{f} ")))
+        .collect();
+    assert_eq!(missing, [""; 0], "a line in the layout of docs/HACKING.md, please");
 }

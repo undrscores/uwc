@@ -272,6 +272,7 @@ impl Uwc {
             windowed_fullscreen: c.windowed,
             maximized: c.maximized.is_some(),
             above: c.above,
+            widget: c.widget,
             urgent: c.urgent,
             // The client's own size (what `resize` sets); the footprint is that times `scale`.
             rect: P::Rect {
@@ -348,7 +349,9 @@ impl Uwc {
         let ts = self.tagset();
         let (mut occ, mut urg) = (0u32, 0u32);
         for c in &self.clients {
-            occ |= c.tags;
+            if !c.widget {
+                occ |= c.tags;
+            }
             if c.urgent {
                 urg |= c.tags;
             }

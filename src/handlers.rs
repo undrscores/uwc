@@ -214,6 +214,7 @@ impl Uwc {
             self.clients[i].ever_mapped = true;
             let open = self.clients[i].open.clone();
             (self.clients[i].floating, self.clients[i].above) = (open.float, open.above);
+            self.clients[i].widget = open.widget;
             let size = self.clients[i].size();
             let vp = self.viewport();
             // A dialog (xdg parent, X11 transient-for) opens over its parent, on its tags, pinned

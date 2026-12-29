@@ -96,8 +96,10 @@ impl Uwc {
         }
         self.hints_cancel();
         let tag_only = self.config.switcher_windows == Offer::Tag;
-        let offered =
-            self.clients.iter().filter(|c| c.mapped && (!tag_only || c.pin.is_some() || c.tags & self.tagset != 0));
+        let offered = self
+            .clients
+            .iter()
+            .filter(|c| c.mapped && !c.widget && (!tag_only || c.pin.is_some() || c.tags & self.tagset != 0));
         let mut ids: Vec<(u64, u32)> = offered.map(|c| (c.used, c.id)).collect();
         ids.sort_by_key(|k| std::cmp::Reverse(*k));
         let ids: Vec<u32> = ids.into_iter().map(|(_, id)| id).collect();

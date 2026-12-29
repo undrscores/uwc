@@ -572,6 +572,8 @@ pub struct Window {
     pub maximized: bool,
     /// Kept over the other windows.
     pub above: bool,
+    /// Lies on the canvas under the other windows, and never has the keyboard.
+    pub widget: bool,
     pub urgent: bool,
     /// Canvas px (where a pinned window's screen spot is over the canvas now).
     #[serde(flatten)]

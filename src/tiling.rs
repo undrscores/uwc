@@ -175,7 +175,14 @@ impl Uwc {
     /// The region whose layout places client `i`, if it is tiled.
     pub fn tile_region(&self, i: usize) -> Option<Region> {
         let c = &self.clients[i];
-        if !c.mapped || c.floating || c.minimized != 0 || c.pin.is_some() || c.fullscreen || c.maximized.is_some() {
+        if !c.mapped
+            || c.widget
+            || c.floating
+            || c.minimized != 0
+            || c.pin.is_some()
+            || c.fullscreen
+            || c.maximized.is_some()
+        {
             return None;
         }
         // A window with one fixed size cannot be laid out.

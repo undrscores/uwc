@@ -80,7 +80,7 @@ impl Uwc {
         let Some(i) = self.client_index(id) else { return };
         self.clients[i].tags = 1 << tag;
         if self.focus == Some(id) && !self.visible(&self.clients[i]) {
-            let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
+            let top = self.topmost(None);
             self.focus_client(top);
         }
         self.retile_all();
