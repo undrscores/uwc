@@ -578,6 +578,8 @@ pub struct Uwc {
     pub app_started: Option<(String, std::time::Instant)>,
     /// The windows that move along with the one being dragged.
     pub drag_along: crate::group::Along,
+    /// The picture being drawn is for a capture, not for the screen.
+    pub capturing: bool,
     /// How often a window got the keyboard.
     pub uses: u64,
     pub drag: Option<Drag>,
@@ -774,6 +776,7 @@ impl Uwc {
             switcher: None,
             uses: 0,
             app_started: None,
+            capturing: false,
             drag_along: Default::default(),
             seat_state,
             seat,

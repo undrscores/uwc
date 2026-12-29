@@ -217,6 +217,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "blur-noise" => blur_noise (0, 1),
     "border-shader" => border_shader,
     "inhibit-idle" => inhibit_idle,
+    "hide-from-capture" => hide_from_capture,
 );
 
 /// Everything else in the `options` block.

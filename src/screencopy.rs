@@ -75,7 +75,9 @@ impl Uwc {
         let clear = self.tag_look().0;
         let offer = self.dmabuf_offer().cloned();
         let res = self.with_renderer(|state, r| {
+            state.capturing = true;
             let elements = state.scene_elements(r, mon, cursor);
+            state.capturing = false;
             match capture::check_dmabuf(buffer, region.size, offer.as_ref())? {
                 Some(dmabuf) => capture::render_region_to_dmabuf(r, &elements, region, scale, clear, dmabuf),
                 None => capture::render_region_to_shm(r, &elements, size, region, scale, clear, buffer),

@@ -256,7 +256,12 @@ impl Uwc {
             let from: Point<i32, Physical> =
                 Point::<f64, Physical>::from((content.loc.x - g.x as f64 * k, content.loc.y - g.y as f64 * k))
                     .to_i32_round();
-            let corner = self.deco_for(c).corner_radius.min(radius) * k;
+            let deco = self.deco_for(c);
+            let corner = deco.corner_radius.min(radius) * k;
+            if self.capturing && deco.hide_from_capture {
+                out.push(crate::render::black_box(shaders, &c.deco_ids[1], commit, content, corner));
+                continue;
+            }
             for e in c.render_content(renderer, from, scale, 1.0) {
                 let e = RescaleRenderElement::from_element(e, from, z);
                 out.push(RoundedElement::wrap(e, shaders, content, corner, Scale::from(scale)));

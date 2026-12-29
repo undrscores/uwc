@@ -387,6 +387,15 @@ def capture():
     res, im = grab("--region", 0, 0, 100, 60)
     check("a region over the bar has the bar in its top rows", im.getpixel((50, 5)) != im.getpixel((50, 55)))
     check("a region off the output fails", grab("--region", 5000, 5000, 10, 10)[0][0], 2)
+    # A window kept out of captures is black in them, by itself and on the screen, which goes on showing it.
+    cmd('rule { match title="B"; hide-from-capture true }')
+    for what, args, at in [("window", ["--title", "B"], (150, 100)), ("ext window", ["--ext-title", "B"], (150, 20)),
+                           ("output", ["--output"], (850, 200)), ("ext output", ["--ext-output"], (715, 115))]:
+        res, im = grab(*args)
+        check(f"a secret window in a capture of the {what}", (res[0], im.getpixel(at)), (0, (0, 0, 0)))
+    check("what is around it is there", im.getpixel((600, 10)), BAR)
+    settle(0.3)
+    check("the screen still shows it", px(850, 200), blue)
 
 
 def animations():
