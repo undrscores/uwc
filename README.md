@@ -38,8 +38,9 @@ IPC, improved where uwm was awkward.
   3-finger swipe pans with momentum, 4-finger swipe focuses a neighbour, 2-finger pinch zooms; the rest go to the app),
   touchscreens, drawing tablets (pressure and tilt), XKB layouts and libinput settings per device; pointer constraints
   for games; input methods (fcitx5 and friends).
-- **Multiple monitors** on one shared canvas, with a view per monitor, output management (wdisplays, kanshi), variable
-  refresh rate, tearing for games that ask for it, and night lights (gammastep, wlsunset).
+- **Multiple monitors** on one shared canvas, with a view per monitor, output management (wdisplays, kanshi), mirroring
+  (a projector that shows the laptop's screen), variable refresh rate, tearing for games that ask for it, and night
+  lights (gammastep, wlsunset).
 - **Plays well with the rest of the desktop.** layer-shell bars and launchers, foreign-toplevel and ext-workspace for
   taskbars, Quickshell window previews, screen capture and portal screen sharing (a rule keeps a window out of it),
   session lock, idle notify and inhibit, clipboard managers, virtual keyboard and pointer, torn-off browser tabs, X11

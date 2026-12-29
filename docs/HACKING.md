@@ -137,6 +137,7 @@ src/output_management.rs  zwlr-output-management-v1: heads and apply
 src/output_power.rs       zwlr-output-power-management-v1: turning monitors off and on
 src/gamma.rs              zwlr-gamma-control-v1: the color ramps night lights set
 src/vrr.rs                when a monitor has a variable refresh rate
+src/mirror.rs             a monitor that shows what another one shows (projectors)
 src/tearing.rs            wp-tearing-control-v1: when the frames of a game do not wait for the monitor
 src/layer.rs              wlr-layer-shell: hit-testing, keyboard interactivity, work area, drawing
 src/workspace.rs          ext-workspace-v1 (hand-written: smithay has none)

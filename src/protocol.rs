@@ -114,6 +114,8 @@ pub enum Request {
     Scale(String, f64),
     /// `position OUTPUT X Y`: where an output sits next to the others (logical px).
     Position(String, i32, i32),
+    /// `mirror OUTPUT OTHER|off`: an output shows what another one shows.
+    Mirror(String, Option<String>),
     /// `vrr OUTPUT off|on|fullscreen`: when an output has a variable refresh rate.
     Vrr(String, Vrr),
     /// Per-tag canvas bounds and windows (ids for previews, rects, icons) plus each monitor's view
@@ -188,6 +190,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mode OUTPUT W H [HZ]", "change an output's video mode (the fastest refresh rate of that size without HZ; real session only)"),
     ("scale OUTPUT S", "change an output's scale (0.1-10)"),
     ("position OUTPUT X Y", "place an output next to the others (its top-left corner, logical px)"),
+    ("mirror OUTPUT OTHER|off", "have an output show what another one shows, or be a monitor of its own again"),
     ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
     ("binds", "every key and mouse bind: its mode, keys, action and title"),
@@ -437,6 +440,11 @@ impl Request {
                 }
                 Request::Position(name, x as i32, y as i32)
             }
+            "mirror" => match args[..] {
+                [name, "off"] => Request::Mirror(name.to_string(), None),
+                [name, of] => Request::Mirror(name.to_string(), Some(of.to_string())),
+                _ => return Err("mirror OUTPUT OTHER|off".into()),
+            },
             "vrr" => match (args.first(), args.get(1).and_then(|w| Vrr::parse(w)), args.len()) {
                 (Some(name), Some(vrr), 2) => Request::Vrr(name.to_string(), vrr),
                 _ => return Err("vrr OUTPUT off|on|fullscreen".into()),
@@ -544,6 +552,8 @@ pub struct Monitor {
     pub vrr_active: bool,
     /// Its frames do not wait for its refresh now: a fullscreen window is on it that `tearing` lets do so.
     pub tearing: bool,
+    /// The outputs that show the same (`mirror`).
+    pub mirrors: Vec<String>,
     /// The white a night light made of it: how much red, green and blue is left (0-1). Null without one.
     pub white_point: Option<[f64; 3]>,
     pub modes: Vec<Mode>,

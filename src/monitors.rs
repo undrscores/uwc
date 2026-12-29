@@ -91,6 +91,8 @@ pub struct Away {
     gone: Vec<Monitor>,
     /// Connected outputs that are turned off: not monitors, but heads a client can turn on again.
     pub off: Vec<Output>,
+    /// Those that show what a monitor shows, and its name (mirror.rs).
+    pub mirrors: Vec<(Output, String)>,
 }
 
 /// The furthest a monitor may be placed from the origin.

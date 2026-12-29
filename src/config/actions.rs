@@ -44,6 +44,8 @@ pub enum Action {
         used: bool,
     },
     PowerOffMonitors,
+    /// All other monitors show the current one, or are their own again.
+    MirrorMonitors,
     ViewHistory {
         back: bool,
     },
@@ -148,6 +150,7 @@ pub const ACTIONS: &[&str] = &[
     "view-previous",
     "cycle-tag",
     "power-off-monitors",
+    "mirror-monitors",
     "view-back",
     "view-forward",
     "focus-next-window",
@@ -253,6 +256,7 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
             Action::CycleTag { by, used }
         }
         "power-off-monitors" => Action::PowerOffMonitors,
+        "mirror-monitors" => Action::MirrorMonitors,
         "view-back" => Action::ViewHistory { back: true },
         "view-forward" => Action::ViewHistory { back: false },
         "focus-next-window" => Action::FocusNext,

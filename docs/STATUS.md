@@ -34,6 +34,7 @@ proven.
 | Tags of your own: `tag N { name "web"; layout "row"; root-color "#..."; background-shader "file.glsl" }` gives a tag a name (bars get it through ext-workspace, scripts in `tags[].name`), the layout it starts with when its first window opens, its own colour behind the canvas and its own background shader (watched for changes like the others) | done |
 | Multiple monitors (monitors.rs): each where its `position` (config, IPC `position OUTPUT X Y`, wdisplays and friends) puts it, else in a row to the right; overlapping ones are pushed apart, the pointer steps over gaps and stays on the screens, hot zones and edge pan only act where no other monitor lies beyond; a monitor that comes back (hotplug, off and on, a new mode) has its views again; bars go on the monitor they ask for; one shared canvas and tagset, a viewport and bookmarks per monitor per tag; the pointer's monitor is where view actions, new windows and pins land; a window is drawn on every monitor whose view shows it, fullscreen covers the monitor it is on | done; hotplug, modes, scale and turning also with two monitors in a virtual machine: **several real ones are untried** |
 | Several video cards: one draws everything (`render-device`, or else the first with a monitor), and monitors on the others get their picture from it, in a buffer that both cards use or else by way of main memory; a card without a monitor is not opened, so that it can sleep; cards can come and go | done, compared pixel by pixel in a virtual machine; **untried on real cards** |
+| Mirroring (mirror.rs): `monitor { mirror "NAME" }`, IPC `mirror OUTPUT OTHER` and the action `mirror-monitors` (the "project" key of laptops, XF86Display: all others show the current monitor, or are their own again). The picture is drawn once more, pointer included, and put on the other monitor as large as it fits, also turned or on another video card. Programs do not see such an output, except that those that arrange monitors have it as one that is off; when the monitor it mirrors goes away it is a monitor of its own. `mirrors` per monitor in the state | done, compared with the original in a virtual machine; **untried on real monitors** |
 | zwlr-output-management-v1 (wdisplays, wlr-randr, Quickshell's OutputManager): heads with modes, enabled, transform, scale and position; outputs that are off are listed too, so they can be turned on again; an apply does what a config reload does, and only sets up the outputs that change; only a real session can change modes | done |
 | zwlr-output-power-management-v1 (swayidle's DPMS): `on`/`off` per output; one that is off gets no signal (its light goes out; nested it is blank) and draws nothing. Input turns the monitors on when all are off (`wake-on-input`); action `power-off-monitors` (Mod+Shift+P) | done; the signal part only seen in a virtual machine |
 | Variable refresh rate (vrr.rs): `monitor { vrr "off"/"on"/"fullscreen" }`, IPC `vrr OUTPUT ...`, and output-management's adaptive sync; `vrr` and `vrr_active` per monitor in the state | done; the hardware part unproven |
@@ -157,11 +158,12 @@ Not covered by that run: the dmabuf capture path (`capture-dmabuf`), a real Flat
 one monitor, and the connector handling as rewritten since for monitor positions (an output is only set up again when
 its mode, scale or transform changes).
 
-**In a virtual machine** (`tests/vm.py`) the same backend runs on a virtual card with two monitors: plugging them in and
-out (also while another terminal is in front), modes, scale, turning, blanking, a card that goes away and comes back, a
-second card with a monitor of its own, Ctrl+Alt+F3, and libinput with a trackpad that looks like Apple's to Linux, a
-touchscreen, a pen, a second keyboard with its lights and a lid. Not there: gamma, variable refresh rate, tearing, the hardware
-cursor (it cannot be seen), NVIDIA, and two cards that can share a buffer (one card stands in for both).
+**In a virtual machine** (`tests/vm.py`) the same backend runs on a virtual card with two monitors: plugging them in
+and out (also while another terminal is in front), modes, scale, turning, blanking, mirroring, a card that goes away
+and comes back, a second card with a monitor of its own, Ctrl+Alt+F3, and libinput with a trackpad that looks like
+Apple's to Linux, a touchscreen, a pen, a second keyboard with its lights and a lid. Not there: gamma, variable
+refresh rate, tearing, the hardware cursor (it cannot be seen), NVIDIA, and two cards that can share a buffer (one
+card stands in for both).
 
 Multiple outputs are scanned out per connector, each with its own view of the shared canvas.
 
