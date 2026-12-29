@@ -27,6 +27,20 @@ use smithay::{
 
 use crate::state::Uwc;
 
+/// Client buffers on the GPU.
+pub struct Buffers {
+    pub dmabuf: smithay::wayland::dmabuf::DmabufState,
+    pub dmabuf_global: Option<smithay::wayland::dmabuf::DmabufGlobal>,
+    /// linux-drm-syncobj-v1 (explicit sync), when the GPU supports it.
+    pub syncobj: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+}
+
+impl Default for Buffers {
+    fn default() -> Self {
+        Buffers { dmabuf: smithay::wayland::dmabuf::DmabufState::new(), dmabuf_global: None, syncobj: None }
+    }
+}
+
 impl Uwc {
     /// Install the hook on every new surface (from `CompositorHandler::new_surface`).
     pub fn watch_buffer_readiness(surface: &WlSurface) {
@@ -73,7 +87,7 @@ impl Uwc {
 
 impl DrmSyncobjHandler for Uwc {
     fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
-        self.syncobj_state.as_mut()
+        self.buffers.syncobj.as_mut()
     }
 }
 

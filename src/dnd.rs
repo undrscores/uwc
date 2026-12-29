@@ -33,7 +33,7 @@ impl ClientDndGrabHandler for Uwc {
         let touch = self.touch.held.is_some();
         self.dnd_icon = icon.map(|surface| DndIcon { surface, offset: (0, 0).into(), touch });
         // A drag-and-drop goes by what is under the pointer or finger, not by what was pressed.
-        self.press = None;
+        self.buttons.held = None;
         self.touch.held = None;
         if !touch {
             self.carry_started(source);

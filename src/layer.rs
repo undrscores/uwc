@@ -42,9 +42,10 @@ use crate::{
     canvas::Area,
     deco::{RoundedElement, Shaders},
     focus::KeyTarget,
+    ghosts::Ghost,
     render::{Framed, UwcElement},
     rules::Deco,
-    state::{Ghost, Pass, Plane, Uwc},
+    state::{Pass, Plane, Uwc},
 };
 
 /// What drawing a layer surface's decoration needs to remember (in its user data).
@@ -291,7 +292,7 @@ impl Uwc {
             for l in map.layers_on(which).rev() {
                 let Some(geo) = map.layer_geometry(l) else { continue };
                 let deco = self.deco_for_layer(l);
-                if self.capturing && deco.hide_from_capture {
+                if self.captures.drawing && deco.hide_from_capture {
                     continue;
                 }
                 let loc = geo.loc.to_f64().to_physical(scale).to_i32_round();
@@ -311,7 +312,7 @@ impl Uwc {
                     }));
                     let all = (deco.blur_radius > 0.0 && s.blur.is_some()).then(|| {
                         let p = BlurParams::from_deco(&deco, deco.blur_radius * scale, f.inner_radius, fade as f32);
-                        BlurElement::new(&self.blur, s, drawn.blur_key, content.to_i32_round(), p)
+                        BlurElement::new(&self.blur.cache, s, drawn.blur_key, content.to_i32_round(), p)
                     });
                     if all.is_none() {
                         out.extend(self.surface_blur(Some(s), l.wl_surface(), content.loc, scale, &deco, fade as f32));
@@ -400,7 +401,7 @@ impl Uwc {
 
     /// How a layer surface is decorated: not, unless a rule says so.
     pub fn deco_for_layer(&self, l: &LayerSurface) -> Deco {
-        let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.ipc_rules).collect();
+        let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.config_file.ipc_rules).collect();
         crate::rules::resolve_layer(&self.config.deco, &rules, l.namespace(), layer_name(l.layer()), &self.config.vars)
     }
 
@@ -497,7 +498,7 @@ impl Uwc {
 
 impl WlrLayerShellHandler for Uwc {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
-        &mut self.layer_shell_state
+        &mut self.globals.layer_shell
     }
 
     fn new_layer_surface(
@@ -515,9 +516,9 @@ impl WlrLayerShellHandler for Uwc {
         };
         let l = LayerSurface::new(surface, namespace);
         let ids = std::array::from_fn(|_| Id::new());
-        let blur_key = self.next_blur_key;
+        let blur_key = self.blur.next_key;
         l.user_data().insert_if_missing(|| Drawn { ids, blur_key, mapped: Cell::new(false), fade: Cell::new(1.0) });
-        self.next_blur_key += 1;
+        self.blur.next_key += 1;
         let res = layer_map_for_output(&o).map_layer(&l);
         if let Err(e) = res {
             tracing::warn!("layer surface: {e}");
@@ -538,7 +539,7 @@ impl WlrLayerShellHandler for Uwc {
             drop(map);
             let idle = !self.anim_running();
             if let Some(ghost) = geo.and_then(|geo| self.layer_ghost(&l, m, geo)) {
-                self.ghosts.push(ghost);
+                self.ghosts.fading.push(ghost);
                 if idle {
                     self.begin_anim();
                 }

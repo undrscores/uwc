@@ -20,10 +20,11 @@ use smithay::{
 
 use crate::{
     config::{Action, ModKey, BTN_LEFT},
+    drag::{Drag, DRAG_THRESHOLD},
     hooks::Switch,
     keys::mods_of,
     layer::Under,
-    state::{Drag, Gesture, Uwc},
+    state::{Gesture, Uwc},
     tablet::{Act, Part},
 };
 
@@ -176,16 +177,16 @@ impl Uwc {
         if self.is_locked() {
             return;
         }
-        if self.drag.is_some() || self.pointer().is_grabbed() {
+        if self.drag.what.is_some() || self.pointer().is_grabbed() {
             return self.forward_swipe_begin(fingers, time);
         }
         match self.config.swipe_plan(fingers) {
             Some(g) => {
                 tracing::debug!("swipe begin: {fingers} fingers -> {g:?}");
                 self.gesture = Some(g);
-                self.fling = None;
-                self.pan_vel = (0.0, 0.0);
-                self.pan_sampled = std::time::Instant::now();
+                self.coast.fling = None;
+                self.coast.vel = (0.0, 0.0);
+                self.coast.sampled = std::time::Instant::now();
             }
             None => self.forward_swipe_begin(fingers, time),
         }
@@ -234,16 +235,16 @@ impl Uwc {
         if self.is_locked() {
             return;
         }
-        if self.drag.is_some() || self.pointer().is_grabbed() {
+        if self.drag.what.is_some() || self.pointer().is_grabbed() {
             return self.forward_pinch_begin(fingers, time);
         }
         match self.config.pinch_plan(fingers) {
             Some(g) => {
                 tracing::debug!("pinch begin: {fingers} fingers -> {g:?}");
                 self.gesture = Some(g);
-                self.fling = None;
-                self.pan_vel = (0.0, 0.0);
-                self.pan_sampled = std::time::Instant::now();
+                self.coast.fling = None;
+                self.coast.vel = (0.0, 0.0);
+                self.coast.sampled = std::time::Instant::now();
             }
             None => self.forward_pinch_begin(fingers, time),
         }
@@ -388,7 +389,7 @@ impl Uwc {
         self.cur = self.mon_at(self.cursor);
         self.pointer_motion_to(self.cursor, time);
         // A popup grab keeps the focus where it is while the pointer moves over others.
-        if self.drag.is_none() && self.config.sloppy_focus && !self.pointer().is_grabbed() && !self.pen_holds() {
+        if self.drag.what.is_none() && self.config.sloppy_focus && !self.pointer().is_grabbed() && !self.pen_holds() {
             if let Some(i) = self.under(self.cursor).and_then(|u| u.window()) {
                 let id = self.clients[i].id;
                 if self.focus != Some(id) {
@@ -414,12 +415,12 @@ impl Uwc {
             ptr.frame(self);
             return;
         }
-        if let Some(drag) = self.drag {
+        if let Some(drag) = self.drag.what {
             // Moving a window refreshes the pointer, which lands here again: only the outermost
             // call applies the drag (without this, any drag-move overflowed the stack).
-            if !std::mem::replace(&mut self.in_drag_motion, true) {
+            if !std::mem::replace(&mut self.drag.in_motion, true) {
                 self.drag_motion(drag, pos);
-                self.in_drag_motion = false;
+                self.drag.in_motion = false;
                 // A window that goes along with a drag-and-drop does not keep that from what is under it.
                 if self.carried().is_none() {
                     return;
@@ -442,7 +443,7 @@ impl Uwc {
         let focus = if self.pen_motion(pos, location, focus.as_ref(), time) { None } else { focus };
         // While a button is down the surface it went down on goes on getting the pointer (smithay's grab sees to
         // that), and is told where it is in its own space.
-        let (location, focus) = match self.press.as_ref().and_then(|h| Some((h, self.held_at(h, pos)?))) {
+        let (location, focus) = match self.buttons.held.as_ref().and_then(|h| Some((h, self.held_at(h, pos)?))) {
             Some((h, at)) => (h.origin + at, Some((h.surface.clone(), h.origin))),
             None => (location, focus),
         };
@@ -473,7 +474,7 @@ impl Uwc {
                 // A maximized window comes loose once it is really dragged, not at the first pixel.
                 let mut orig = orig;
                 if let Some(i) = self.client_index(id).filter(|&i| self.clients[i].maximized.is_some()) {
-                    if (pos.x - start.x).hypot(pos.y - start.y) < crate::state::DRAG_THRESHOLD {
+                    if (pos.x - start.x).hypot(pos.y - start.y) < DRAG_THRESHOLD {
                         return;
                     }
                     let m = self.mon_at(start);
@@ -483,7 +484,7 @@ impl Uwc {
                         None => self.viewport_of(m).screen_to_canvas((local.x, local.y)).into(),
                     };
                     orig = self.unmaximize_under(i, held);
-                    self.drag = Some(Drag::Move { id, start, orig });
+                    self.drag.what = Some(Drag::Move { id, start, orig });
                 }
                 let (dx, dy) = delta(start, zooms(self, id).0);
                 match self.client_index(id) {
@@ -493,8 +494,8 @@ impl Uwc {
                     }
                     _ => {
                         let (x, y, guides) = self.snap_move(id, orig.x + dx, orig.y + dy);
-                        if guides != self.guides.list {
-                            self.guides.list = guides;
+                        if guides != self.drag.guides.list {
+                            self.drag.guides.list = guides;
                             self.deco_commit.increment();
                         }
                         self.move_client(id, x, y);
@@ -510,11 +511,11 @@ impl Uwc {
                 self.tile_resize_to(region, id, ratio0, (pos.x - start.x) / zoom.max(1e-6));
             }
             Drag::Pan => {
-                let (dx, dy) = (pos.x - self.drag_last.x, pos.y - self.drag_last.y);
+                let (dx, dy) = (pos.x - self.drag.last.x, pos.y - self.drag.last.y);
                 self.with_viewport(|v, _| v.pan_screen(dx, dy));
             }
         }
-        self.drag_last = pos;
+        self.drag.last = pos;
         self.damage();
     }
 
@@ -525,9 +526,9 @@ impl Uwc {
             return;
         }
         // A tile is lifted out of its slot; where it is dropped decides what happens (tile_drop).
-        self.drag = Some(Drag::Move { id: c.id, start: self.cursor, orig: c.pin.unwrap_or(c.canvas) });
-        self.drag_along = Default::default();
-        self.drag_last = self.cursor;
+        self.drag.what = Some(Drag::Move { id: c.id, start: self.cursor, orig: c.pin.unwrap_or(c.canvas) });
+        self.drag.along = Default::default();
+        self.drag.last = self.cursor;
         self.damage();
     }
 
@@ -548,10 +549,10 @@ impl Uwc {
         ptr.frame(self);
         if let (Some(mut held), Some((s, origin))) = (held, ptr.grab_start_data().and_then(|d| d.focus)) {
             held.origin = origin;
-            self.press = Some(held).filter(|h| h.surface == s);
+            self.buttons.held = Some(held).filter(|h| h.surface == s);
         }
-        if self.buttons_down.is_empty() {
-            if let Some(held) = self.press.take() {
+        if self.buttons.down.is_empty() {
+            if let Some(held) = self.buttons.held.take() {
                 // Let go over something else: that has the pointer now.
                 if self.hold(self.cursor).is_none_or(|h| h.surface != held.surface) {
                     self.refresh_pointer();
@@ -563,32 +564,32 @@ impl Uwc {
     /// A button was pressed or released: a mouse's, or the `pen` part that acts as `button`.
     pub fn press_from(&mut self, pen: Option<Part>, button: u32, state: ButtonState, time: u32) {
         self.not_a_tap();
-        self.buttons_down.retain(|b| *b != button);
+        self.buttons.down.retain(|b| *b != button);
         if state == ButtonState::Pressed {
-            self.buttons_down.push(button);
+            self.buttons.down.push(button);
         }
         // A session lock takes the button: it goes to the lock surface, and nothing else happens.
         if self.is_locked() {
-            if state == ButtonState::Pressed || !std::mem::take(&mut self.consumed_press) {
+            if state == ButtonState::Pressed || !std::mem::take(&mut self.buttons.consumed) {
                 self.deliver_button(pen, button, state, time);
             }
             return;
         }
         if self.pick_press(button, state, self.cursor) {
-            self.consumed_press = true;
+            self.buttons.consumed = true;
             return;
         }
         // A grab (a popup menu, a drag-and-drop) takes the button: a press outside a grabbed popup
         // dismisses it, and is not also a focus change, a drag or a pan on top of that.
         // The exception is the release that ends a drag: a client-requested move or resize runs under the
         // client's own implicit grab (its press), and it must still end the drag below.
-        let ends_drag = state == ButtonState::Released && self.drag.is_some();
+        let ends_drag = state == ButtonState::Released && self.drag.what.is_some();
         if self.pointer().is_grabbed() && !ends_drag {
             return self.deliver_button(pen, button, state, time);
         }
         if state == ButtonState::Pressed {
             if self.switch_click(self.cursor) || self.notice_click(self.cursor) {
-                self.consumed_press = true;
+                self.buttons.consumed = true;
                 return;
             }
             let mods = mods_of(&self.keyboard().modifier_state());
@@ -622,15 +623,15 @@ impl Uwc {
                     }
                 }
                 Some(Action::DragPan) => {
-                    self.drag = Some(Drag::Pan);
-                    self.drag_last = self.cursor;
+                    self.drag.what = Some(Drag::Pan);
+                    self.drag.last = self.cursor;
                     self.damage();
                     return;
                 }
                 // Any other bind runs; the press is ours, so the client never sees it or its release.
                 Some(other) => {
                     self.run_action(&other);
-                    self.consumed_press = true;
+                    self.buttons.consumed = true;
                     return;
                 }
                 None => {}
@@ -638,8 +639,8 @@ impl Uwc {
             match (&hit, under) {
                 // Dragging empty canvas pans it; a wallpaper (background layer) is empty canvas too.
                 (None | Some(Under::Layer { background: true, .. }), None) if button == BTN_LEFT => {
-                    self.drag = Some(Drag::Pan);
-                    self.drag_last = self.cursor;
+                    self.drag.what = Some(Drag::Pan);
+                    self.drag.last = self.cursor;
                     self.damage();
                     return;
                 }
@@ -656,7 +657,7 @@ impl Uwc {
                 }
                 _ => {}
             }
-        } else if let Some(drag) = self.drag.take() {
+        } else if let Some(drag) = self.drag.what.take() {
             // A tile that was carried goes where it was dropped.
             match drag {
                 Drag::Move { id, .. } => self.tile_drop(id),
@@ -664,17 +665,17 @@ impl Uwc {
                 Drag::Pan | Drag::TileResize { .. } => {}
             }
             // The alignment lines go with the drag.
-            if !std::mem::take(&mut self.guides.list).is_empty() {
+            if !std::mem::take(&mut self.drag.guides.list).is_empty() {
                 self.deco_commit.increment();
                 self.damage();
             }
             // The press that started a bind drag never reached a client, so neither does its release.
             // A client-requested drag did get its press, so it gets the release as well.
             self.refresh_pointer();
-            if !std::mem::take(&mut self.drag_from_client) {
+            if !std::mem::take(&mut self.drag.from_client) {
                 return;
             }
-        } else if std::mem::take(&mut self.consumed_press) {
+        } else if std::mem::take(&mut self.buttons.consumed) {
             // The press went to a bind, so its release does not reach the client either.
             return;
         }

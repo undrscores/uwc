@@ -11,7 +11,10 @@ use smithay::{
     xwayland::xwm,
 };
 
-use crate::state::{Drag, Shell, Uwc};
+use crate::{
+    drag::Drag,
+    state::{Shell, Uwc},
+};
 
 /// The sides of a window that follow the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +120,7 @@ impl Uwc {
         let start = self.cursor;
         // A tile moves the split of its layout; anything else changes its own size.
         if let Some((region, ratio0)) = self.tile_begin_resize(id) {
-            self.drag = Some(Drag::TileResize { id, region, start, ratio0, zoom: pl.zoom });
+            self.drag.what = Some(Drag::TileResize { id, region, start, ratio0, zoom: pl.zoom });
         } else {
             let on_screen = |size: i32| (size as f64 * pl.zoom).max(1.0);
             let p = start - self.origin_of(self.cur) - pl.origin;
@@ -132,9 +135,9 @@ impl Uwc {
             };
             c.anchor = (edges.left || edges.top).then_some(anchor);
             self.set_resizing(i, true);
-            self.drag = Some(Drag::Resize { id, start, orig, edges });
+            self.drag.what = Some(Drag::Resize { id, start, orig, edges });
         }
-        self.drag_last = start;
+        self.drag.last = start;
         self.damage();
     }
 
@@ -218,7 +221,7 @@ impl Uwc {
 
     /// The pointer's look during a drag of uwc's own, over whatever it is on.
     pub fn drag_cursor(&self) -> Option<CursorIcon> {
-        Some(match self.drag? {
+        Some(match self.drag.what? {
             Drag::Move { .. } | Drag::Pan => CursorIcon::Grabbing,
             Drag::Resize { edges, .. } => edges.cursor(),
             Drag::TileResize { .. } => CursorIcon::EwResize,

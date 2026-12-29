@@ -96,7 +96,7 @@ impl Uwc {
     /// The blur `surface` asked for behind it: the key of its textures, and the rects to
     /// blur, which do not overlap and are inside the surface. None when there is nothing to blur.
     pub fn bg_effect_of(&self, surface: &WlSurface) -> Option<(u32, Vec<Rect>)> {
-        let key = self.bg_effect.get(surface)?.key;
+        let key = self.blur.asked.get(surface)?.key;
         let all = Rectangle::from_size(with_renderer_surface_state(surface, |s| s.surface_size()).flatten()?);
         let rects: Vec<Rect> = with_states(surface, |s| {
             let mut state = s.cached_state.get::<BlurRegion>();
@@ -138,16 +138,16 @@ impl Dispatch<ExtBackgroundEffectManagerV1, ()> for Uwc {
         match request {
             ext_background_effect_manager_v1::Request::Destroy => {}
             ext_background_effect_manager_v1::Request::GetBackgroundEffect { id, surface } => {
-                if state.bg_effect.get(&surface).is_some_and(|b| b.has_object) {
+                if state.blur.asked.get(&surface).is_some_and(|b| b.has_object) {
                     manager.post_error(
                         ext_background_effect_manager_v1::Error::BackgroundEffectExists,
                         "the surface already has a background effect",
                     );
                     return;
                 }
-                let next = &mut state.next_blur_key;
+                let next = &mut state.blur.next_key;
                 let new = || BgEffect { key: std::mem::replace(next, *next + 1), has_object: true };
-                state.bg_effect.entry(surface.clone()).or_insert_with(new).has_object = true;
+                state.blur.asked.entry(surface.clone()).or_insert_with(new).has_object = true;
                 init.init(id, BgEffectSurfaceData { surface });
             }
             _ => {}
@@ -168,7 +168,7 @@ impl Dispatch<ExtBackgroundEffectSurfaceV1, BgEffectSurfaceData> for Uwc {
         match request {
             // Without the object the surface has no region, from its next commit.
             ext_background_effect_surface_v1::Request::Destroy => {
-                if let Some(b) = state.bg_effect.get_mut(&data.surface) {
+                if let Some(b) = state.blur.asked.get_mut(&data.surface) {
                     b.has_object = false;
                     set_region(&data.surface, BlurRegion::default());
                 }

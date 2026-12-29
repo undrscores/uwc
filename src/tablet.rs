@@ -248,10 +248,10 @@ impl Uwc {
         pen.held = None;
         if pen.on.take().is_some() {
             // Whatever is still pressed went to that client; its release is for nobody else.
-            self.consumed_press |= !pen.down.is_empty();
+            self.buttons.consumed |= !pen.down.is_empty();
             pen.tool.proximity_out(time);
             // The cursor it was given goes with it.
-            self.cursor_status = CursorImageStatus::default_named();
+            self.pointer_look.status = CursorImageStatus::default_named();
             self.redraw = true;
         }
     }
@@ -289,7 +289,7 @@ impl Uwc {
             return false;
         }
         // Pressed, but not on a client that knows pens: a mouse until it is let go.
-        let to = focus.filter(|(s, _)| self.buttons_down.is_empty() && self.pen_known(s));
+        let to = focus.filter(|(s, _)| self.buttons.down.is_empty() && self.pen_known(s));
         let Some(to) = to else {
             self.pen_leave(time);
             return false;
@@ -352,7 +352,7 @@ impl Uwc {
 impl TabletSeatHandler for Uwc {
     fn tablet_tool_image(&mut self, tool: &TabletToolDescriptor, image: CursorImageStatus) {
         if self.pen.as_ref().is_some_and(|p| p.on.is_some() && p.tool_desc == *tool) {
-            self.cursor_status = image;
+            self.pointer_look.status = image;
             self.redraw = true;
         }
     }

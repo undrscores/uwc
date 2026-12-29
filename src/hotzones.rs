@@ -92,7 +92,8 @@ impl Uwc {
         let delay = Duration::from_millis(self.config.hot_zone_delay_ms as u64);
         let _ = self.loop_handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
             // Still the same visit, nothing held, nothing locked.
-            if state.hot.visit == visit && state.hot.zone == Some(z) && state.drag.is_none() && !state.is_locked() {
+            if state.hot.visit == visit && state.hot.zone == Some(z) && state.drag.what.is_none() && !state.is_locked()
+            {
                 let action: Option<Action> =
                     state.config.hot_zones.iter().find(|(h, _)| *h == z).map(|(_, a)| a.clone());
                 if let Some(a) = action {

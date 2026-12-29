@@ -109,7 +109,7 @@ impl Backend {
 pub fn frame_done(state: &mut Uwc, output: &Output) {
     let feedback = state.take_feedback(output);
     state.send_frame_callbacks(output);
-    let seq = state.frames_drawn;
+    let seq = state.captures.frames_drawn;
     state.frame_presented(
         output,
         feedback,

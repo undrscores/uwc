@@ -45,8 +45,8 @@ pub struct Owner {
 
 impl Uwc {
     pub fn menu_opened(&mut self, surface: &WlSurface) {
-        with_states(surface, |s| s.data_map.insert_if_missing(|| MenuKey(self.next_blur_key)));
-        self.next_blur_key += 1;
+        with_states(surface, |s| s.data_map.insert_if_missing(|| MenuKey(self.blur.next_key)));
+        self.blur.next_key += 1;
     }
 
     /// The menus of `surface`, topmost first, each with what is blurred behind it.
@@ -93,7 +93,7 @@ impl Uwc {
             out.extend(match all {
                 Some((s, key)) => {
                     let p = BlurParams::from_deco(deco, deco.menu_blur_radius * k, corner, o.fade as f32);
-                    Some(BlurElement::new(&self.blur, s, key, content.to_i32_round(), p).into())
+                    Some(BlurElement::new(&self.blur.cache, s, key, content.to_i32_round(), p).into())
                 }
                 None => self.surface_blur(shaders, popup.wl_surface(), at, k, deco, o.fade as f32),
             });

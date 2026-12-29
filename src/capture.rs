@@ -27,14 +27,41 @@ use smithay::{
 
 use crate::{
     backend::Backend,
-    state::{Ghost, Pass, Plane, Uwc},
+    ghosts::Ghost,
+    state::{Pass, Plane, Uwc},
 };
+
+/// Everything that takes pictures of the screen or of a window.
+pub struct Captures {
+    pub ext: crate::ext_capture::ExtCapture,
+    pub export: crate::export::ToplevelExport,
+    pub screencopy: crate::screencopy::Screencopy,
+    /// The render node and formats output captures can be written to as dmabufs; set by the udev backend.
+    pub dmabuf: Option<DmabufOffer>,
+    /// The picture being drawn is for a capture, not for the screen.
+    pub drawing: bool,
+    /// Frames the output has drawn (with damage), for screencopy's copy_with_damage.
+    pub frames_drawn: u64,
+}
+
+impl Captures {
+    pub fn new(dh: &smithay::reexports::wayland_server::DisplayHandle) -> Captures {
+        Captures {
+            ext: crate::ext_capture::ExtCapture::new(dh),
+            export: crate::export::ToplevelExport::new(dh),
+            screencopy: crate::screencopy::Screencopy::new(dh),
+            dmabuf: None,
+            drawing: false,
+            frames_drawn: 0,
+        }
+    }
+}
 
 /// The shm format captures are offered in (ARGB8888, which every client supports).
 pub const FORMAT: wl_shm::Format = wl_shm::Format::Argb8888;
 
 /// The dmabuf buffers an output capture can be written into: the render node and what the renderer can
-/// draw to. Only the udev backend knows them (`Uwc.capture_dmabuf`); offered when `capture-dmabuf` is on.
+/// draw to. Only the udev backend knows them (`Captures::dmabuf`); offered when `capture-dmabuf` is on.
 #[derive(Debug, Clone)]
 pub struct DmabufOffer {
     /// The DRM device (dev_t) the buffers must be allocated on.
@@ -177,7 +204,7 @@ impl Uwc {
         (c.mapped && s.w > 0 && s.h > 0).then_some(s)
     }
 
-    /// A closing window's last frame, to fade out over `close-ms` (`crate::state::Ghost`). None
+    /// A closing window's last frame, to fade out over `close-ms` (`crate::ghosts::Ghost`). None
     /// when the option is off, the window was not visible or had nothing to show, or this backend
     /// cannot render (headless), so closing there stays instant.
     pub fn closing_ghost(&mut self, i: usize) -> Option<Ghost> {

@@ -28,6 +28,7 @@ src/config.rs      config model, includes/vars, binds, validation
 src/options.rs     every option once: name, field, range -> parsing, set, get
 src/kdl.rs         the KDL subset parser (a port of uwm's kdl.h)
 src/state.rs       Uwc state: windows, tags, viewport, focus, actions
+src/globals.rs     smithay's state for the protocols it speaks for us
 src/handlers.rs    wayland protocol handlers
 src/input.rs       pointer/drag handling and touchpad gestures (`gestures { }` in the config), backend-independent
 src/keys.rs        key binds, their repeat while held, key modes
@@ -75,6 +76,10 @@ src/history.rs     the views you had, for view-back and view-forward
 src/maximize.rs    maximizing: filling the view, and going back
 src/resize.rs      resizing by dragging a corner or edge; the pointer's look during uwc's own drags
 src/dnd.rs         the drag-and-drop icon
+src/drag.rs        what is being dragged, and the view that goes along at the edge of the screen (edge-pan-size)
+src/coast.rs       the view gliding on after a pan that was let go (pan-momentum-ms)
+src/kblayout.rs    the keyboard layout in use, Caps Lock and Num Lock, the config's keyboard settings
+src/ghosts.rs      closed windows and layer surfaces fading out (close-ms)
 src/held.rs        what a pressed button, pen or finger holds, and where the pointer is for it
 src/tablet.rs      drawing tablets: when a pen talks to a client (tablet-v2) and when it is a mouse
 src/touch.rs       touchscreen input and its pan/pinch gesture maths
