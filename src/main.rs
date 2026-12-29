@@ -30,6 +30,7 @@ mod kdl;
 mod keys;
 mod layer;
 mod layout;
+mod maximize;
 mod monitors;
 mod options;
 mod output_management;

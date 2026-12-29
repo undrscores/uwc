@@ -225,6 +225,7 @@ impl Uwc {
                         "focused": self.focus == Some(c.id),
                         "minimized": c.minimized != 0,
                         "fullscreen": c.fullscreen,
+                        "maximized": c.maximized.is_some(),
                         "pinned": c.pin.is_some(),
                         "icon": c.icon_path.as_ref().map(|p| p.display().to_string()),
                         "icon_name": c.icon_name,
@@ -347,6 +348,7 @@ impl Uwc {
                     focused: self.focus == Some(c.id),
                     floating: self.client_index(c.id).is_none_or(|i| self.tile_region(i).is_none()),
                     fullscreen: c.fullscreen,
+                    maximized: c.maximized.is_some(),
                     urgent: c.urgent,
                     // The client's own size (what `resize` sets); the footprint is that times `scale`.
                     rect: P::Rect {
@@ -608,6 +610,10 @@ impl Uwc {
             R::Fullscreen(w, on) => {
                 window(self, w)?;
                 self.set_fullscreen(w, on);
+            }
+            R::Maximize(w, on) => {
+                window(self, w)?;
+                self.set_maximized(w, on);
             }
             R::WindowScale(w, s) => {
                 let i = window(self, w)?;

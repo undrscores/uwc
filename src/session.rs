@@ -52,9 +52,20 @@ pub struct SavedWindow {
     /// Kept out of the tiling layouts. Absent in sessions written before it was saved (a rule decides then).
     #[serde(default)]
     pub floating: Option<bool>,
+    /// Maximized: what it goes back to (`x` to `height` above are its maximized ones).
+    #[serde(default)]
+    pub maximized: Option<SavedBefore>,
     /// Stands for the window in a tiling order (`TileState::order`) until its app opens.
     #[serde(skip)]
     pub stand_in: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SavedBefore {
+    pub x: f64,
+    pub y: f64,
+    /// Width and height; without them the client picks, around `x`,`y`.
+    pub size: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -147,6 +158,9 @@ impl SavedWindow {
         open.scale = Some(self.scale);
         open.minimized = self.minimized;
         open.fullscreen = self.fullscreen;
+        open.maximized = Some(self.maximized.is_some());
+        open.before =
+            self.maximized.map(|b| crate::maximize::Maximized::new((b.x, b.y).into(), b.size.map(Into::into)));
         open.pin_mon = self.pin_mon;
         open.fs_mon = self.fs_mon;
         open.float = self.floating.unwrap_or(open.float);
@@ -184,6 +198,11 @@ impl Uwc {
                     pin_mon: c.pin_mon,
                     fs_mon: c.fs_mon,
                     floating: Some(c.floating),
+                    maximized: c.maximized.map(|m| SavedBefore {
+                        x: m.at.x,
+                        y: m.at.y,
+                        size: m.size.map(|s| (s.w, s.h)),
+                    }),
                     stand_in: 0,
                 };
                 (c.id, w)
@@ -356,6 +375,7 @@ mod tests {
             fullscreen: false,
             pin_mon: 0,
             fs_mon: 0,
+            maximized: None,
             floating: Some(false),
             stand_in: 0,
         }

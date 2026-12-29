@@ -156,6 +156,14 @@ impl Uwc {
                 saved.apply(&mut open);
             }
         }
+        // What the client itself asked for, unless a rule or the session says otherwise.
+        let maximized = open.maximized.or(self.clients[i].open.maximized) == Some(true);
+        open.maximized = Some(maximized);
+        self.clients[i].maximized = maximized.then(|| crate::maximize::Maximized::new((0.0, 0.0).into(), None));
+        let full = (maximized && open.before.is_none()).then(|| {
+            self.clients[i].open.pinned = open.pinned;
+            self.maximized_open_size(i, open.tags.unwrap_or(self.tagset), open.scale.unwrap_or(1.0))
+        });
         let screen = self.monitors.get(self.cur).map(|m| m.size).unwrap_or((1280, 720).into());
         let c = &mut self.clients[i];
         if let Shell::Wayland(w) = &c.shell {
@@ -163,6 +171,10 @@ impl Uwc {
                 t.with_pending_state(|s| {
                     if let Some((w, h)) = open.size {
                         s.size = Some((w, h).into());
+                    }
+                    if maximized {
+                        s.states.set(State::Maximized);
+                        s.size = full.or(s.size);
                     }
                     if open.fullscreen {
                         s.states.set(State::Fullscreen);
@@ -174,7 +186,7 @@ impl Uwc {
         if open.fullscreen {
             c.fullscreen = true;
             c.fs_mon = open.fs_mon.min(self.monitors.len().saturating_sub(1));
-            c.prev_size = open.size.map(Into::into);
+            c.prev_size = full.or(open.size.map(Into::into));
         }
         c.open = open;
     }
@@ -230,6 +242,11 @@ impl Uwc {
                 let (x, y) = open.position.unwrap_or(centred);
                 c.canvas = (x.round(), y.round()).into();
             }
+            match open.before {
+                Some(before) => self.clients[i].maximized = Some(before),
+                None if open.maximized == Some(true) => self.map_maximized(i, open.size),
+                None => {}
+            }
             if self.config.open_ms > 0.0 && !open.minimized && !self.clients[i].fullscreen {
                 if !self.anim_running() {
                     self.begin_anim();
@@ -265,6 +282,16 @@ impl Uwc {
         self.retile_all_with(if first_map { crate::tiling::Glide::InstantFor(id) } else { crate::tiling::Glide::Ease });
         self.refresh_pointer();
         self.damage();
+    }
+
+    /// A client wants to be maximized, or not any more; before its first configure that is how it opens.
+    fn maximize_asked(&mut self, surface: ToplevelSurface, on: bool) {
+        let Some(i) = self.client_by_surface(surface.wl_surface()) else { return };
+        if surface.is_initial_configure_sent() {
+            self.set_maximized(self.clients[i].id, on);
+        } else {
+            self.clients[i].open.maximized = Some(on);
+        }
     }
 
     /// The window `i` is a dialog of, if any.
@@ -328,6 +355,7 @@ impl XdgShellHandler for Uwc {
             floating: false,
             limits: ((0, 0), (0, 0)),
             anchor: None,
+            maximized: None,
             tile_min: (0, 0),
             tile_want: None,
             urgent: false,
@@ -391,12 +419,12 @@ impl XdgShellHandler for Uwc {
         }
     }
 
-    // Windows float on the canvas; a request to maximize is acknowledged unchanged (the client must
-    // get a configure back or it waits forever).
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        if surface.is_initial_configure_sent() {
-            surface.send_pending_configure();
-        }
+        self.maximize_asked(surface, true);
+    }
+
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        self.maximize_asked(surface, false);
     }
 
     fn fullscreen_request(

@@ -90,8 +90,17 @@ impl Edges {
 pub struct Anchor {
     right: Option<f64>,
     bottom: Option<f64>,
+    /// Or: where its centre is.
+    centre: Option<Point<f64, Logical>>,
     /// The drag is over: the client still has to draw at the last size it was told.
     last: bool,
+}
+
+impl Anchor {
+    /// The next size the client draws at goes around `p`.
+    pub fn centre(p: Point<f64, Logical>) -> Anchor {
+        Anchor { right: None, bottom: None, centre: Some(p), last: true }
+    }
 }
 
 impl Uwc {
@@ -103,6 +112,7 @@ impl Uwc {
             return;
         }
         let (id, orig, scale) = (c.id, c.size(), c.scale);
+        self.forget_maximized(id);
         let pl = self.place_at_rest(&self.clients[i]);
         let start = self.cursor;
         // A tile moves the split of its layout; anything else changes its own size.
@@ -117,6 +127,7 @@ impl Uwc {
             let anchor = Anchor {
                 right: edges.left.then_some(at.x + orig.w as f64 * scale),
                 bottom: edges.top.then_some(at.y + orig.h as f64 * scale),
+                centre: None,
                 last: false,
             };
             c.anchor = (edges.left || edges.top).then_some(anchor);
@@ -175,6 +186,9 @@ impl Uwc {
             }
             if let Some(b) = a.bottom {
                 p.y = b - size.h as f64 * scale;
+            }
+            if let Some(c) = a.centre {
+                *p = (c.x - size.w as f64 * scale / 2.0, c.y - size.h as f64 * scale / 2.0).into();
             }
         };
         match &mut c.pin {

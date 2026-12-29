@@ -5,7 +5,7 @@
 //!     match app-id="org.gnome.*"           // several `match` lines are alternatives
 //!     match title="*YouTube*" focused=true // the properties of one match must all hold
 //!     exclude app-id="org.gnome.Nautilus"  // a matching `exclude` takes the window back out
-//!     open { tag 3; size 900 600; position 3000 0; pinned; fullscreen; minimized; float; focus false }
+//!     open { tag 3; size 900 600; position 3000 0; pinned; fullscreen; maximized; minimized; float; focus false }
 //!     opacity 0.9                          // any decoration option, for these windows
 //!     focus-gradient "#00aaff" "#aa00ff" angle=45
 //! }
@@ -14,7 +14,7 @@
 //! Differences from uwm, on purpose: app-id / title are exact strings or globs (`*`, `?`), not
 //! unanchored regexes; what happens once when a window opens is in an explicit `open { }` block,
 //! while decoration settings apply live and follow the window's state (`focused`, `tag`, `pinned`,
-//! `fullscreen`, `urgent` matchers are re-checked whenever drawing); `exclude` exists.
+//! `fullscreen`, `maximized`, `urgent` matchers are re-checked whenever drawing); `exclude` exists.
 
 use std::collections::HashMap;
 
@@ -162,6 +162,7 @@ pub struct Facts<'a> {
     pub focused: bool,
     pub pinned: bool,
     pub fullscreen: bool,
+    pub maximized: bool,
     pub urgent: bool,
 }
 
@@ -173,6 +174,7 @@ pub struct Matcher {
     focused: Option<bool>,
     pinned: Option<bool>,
     fullscreen: Option<bool>,
+    maximized: Option<bool>,
     urgent: Option<bool>,
 }
 
@@ -198,9 +200,10 @@ impl Matcher {
                 "focused" => m.focused = Some(b()?),
                 "pinned" => m.pinned = Some(b()?),
                 "fullscreen" => m.fullscreen = Some(b()?),
+                "maximized" => m.maximized = Some(b()?),
                 "urgent" => m.urgent = Some(b()?),
                 other => {
-                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, urgent)")
+                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, maximized, urgent)")
                 }
             }
         }
@@ -214,6 +217,7 @@ impl Matcher {
             && self.focused.is_none_or(|v| v == f.focused)
             && self.pinned.is_none_or(|v| v == f.pinned)
             && self.fullscreen.is_none_or(|v| v == f.fullscreen)
+            && self.maximized.is_none_or(|v| v == f.maximized)
             && self.urgent.is_none_or(|v| v == f.urgent)
     }
 }
@@ -227,6 +231,10 @@ pub struct Open {
     pub position: Option<(f64, f64)>,
     pub pinned: bool,
     pub fullscreen: bool,
+    /// `maximized`, or `maximized false` to refuse the client's own wish.
+    pub maximized: Option<bool>,
+    /// What a restored maximized window goes back to; `position` and `size` are its maximized ones then.
+    pub before: Option<crate::maximize::Maximized>,
     pub minimized: bool,
     /// Keep it out of the tiling layouts (tiling.rs).
     pub float: bool,
@@ -247,6 +255,7 @@ impl Open {
         self.position = o.position.or(self.position);
         self.pinned |= o.pinned;
         self.fullscreen |= o.fullscreen;
+        self.maximized = o.maximized.or(self.maximized);
         self.minimized |= o.minimized;
         self.float |= o.float;
         self.focus = o.focus.or(self.focus);
@@ -292,6 +301,7 @@ impl Open {
                 }
                 "pinned" => o.pinned = flag()?,
                 "fullscreen" => o.fullscreen = flag()?,
+                "maximized" => o.maximized = Some(flag()?),
                 "minimized" => o.minimized = flag()?,
                 "float" => o.float = flag()?,
                 "focus" => o.focus = Some(flag()?),
@@ -300,7 +310,7 @@ impl Open {
                     o.scale = Some(range(s, 0.1, 4.0)?);
                 }
                 other => {
-                    bail!("unknown open setting `{other}` (tag, size, position, pinned, fullscreen, minimized, float, focus, scale)")
+                    bail!("unknown open setting `{other}` (tag, size, position, pinned, fullscreen, maximized, minimized, float, focus, scale)")
                 }
             }
         }
@@ -376,7 +386,16 @@ mod tests {
     use crate::kdl;
 
     fn facts<'a>(app_id: &'a str, title: &'a str) -> Facts<'a> {
-        Facts { app_id, title, tags: 1, focused: false, pinned: false, fullscreen: false, urgent: false }
+        Facts {
+            app_id,
+            title,
+            tags: 1,
+            focused: false,
+            pinned: false,
+            fullscreen: false,
+            maximized: false,
+            urgent: false,
+        }
     }
 
     fn rule(src: &str) -> Result<Rule> {

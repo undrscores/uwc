@@ -185,6 +185,8 @@ pub struct Client {
     pub limits: crate::tiling::Limits,
     /// What a resize by its left or top side keeps in place (resize.rs).
     pub anchor: Option<crate::resize::Anchor>,
+    /// Maximized, and what it goes back to (maximize.rs).
+    pub maximized: Option<crate::maximize::Maximized>,
     /// The size it showed it needs when it drew bigger than the slot it was told.
     pub tile_min: (i32, i32),
     /// The size its layout last asked for.
@@ -215,6 +217,13 @@ impl Client {
         match &self.shell {
             Shell::Wayland(w) => w.geometry().size,
             Shell::X11(s) => s.geometry().size,
+        }
+    }
+
+    pub fn toplevel(&self) -> Option<&smithay::wayland::shell::xdg::ToplevelSurface> {
+        match &self.shell {
+            Shell::Wayland(w) => w.toplevel(),
+            Shell::X11(_) => None,
         }
     }
 
@@ -940,6 +949,7 @@ impl Uwc {
             return;
         }
         let new = scale.clamp(0.1, 4.0);
+        self.forget_maximized(id);
         self.clients[i].anchor = None;
         let old = self.clients[i].scale;
         let pl = self.place_at_rest(&self.clients[i]);
@@ -1705,6 +1715,7 @@ impl Uwc {
         if self.clients[i].fullscreen || self.clients[i].pin.is_some() == on {
             return;
         }
+        self.forget_maximized(id);
         let ts = self.tagset();
         let cur = self.cur;
         let vp = self.viewport();
@@ -1978,6 +1989,12 @@ impl Uwc {
                     self.set_fullscreen(id, on);
                 }
             }
+            Action::ToggleMaximize => {
+                if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
+                    let (id, on) = (self.clients[i].id, self.clients[i].maximized.is_none());
+                    self.set_maximized(id, on);
+                }
+            }
             Action::TogglePin => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let (id, on) = (self.clients[i].id, self.clients[i].pin.is_none());
@@ -2027,6 +2044,7 @@ impl Uwc {
             focused: self.focus == Some(c.id),
             pinned: c.pin.is_some(),
             fullscreen: c.fullscreen,
+            maximized: c.maximized.is_some(),
             urgent: c.urgent,
         }
     }

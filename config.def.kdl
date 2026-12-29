@@ -85,6 +85,9 @@ options {
     snap-distance 8
     snap-grid 0                 // also snap to a grid of this many canvas px (0 = no grid); windows' edges win over the grid
     snap-color "#ff6ac1"        // the guide lines
+    // Maximizing (toggle-maximize, or an app's own button): the window fills what the screen shows of the canvas at
+    // that moment, minus bars, and goes back to where it was afterwards. It stays on the canvas when the view moves on.
+    maximize-gap 0              // canvas px around a maximized window
     // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns) lays the
     // tag's windows out over what the screen shows now and keeps doing it as windows open and close; the area is fixed
     // on the canvas, so panning moves and resizes nothing (run `tile` again to re-anchor it where you are). A window
@@ -177,7 +180,7 @@ options {
 
 // Window rules. Every rule whose `match` fits a window applies, later rules over earlier ones.
 // - `match`: app-id / title are exact strings, or globs with * and ? ("org.gnome.*", "*YouTube*");
-//   tag=N, focused, pinned, fullscreen, urgent (true/false) look at the window as it is now. The
+//   tag=N, focused, pinned, fullscreen, maximized, urgent (true/false) look at the window as it is now. The
 //   properties of one match must all hold; several match lines are alternatives; no match = every window.
 // - `exclude`: same syntax; a window it fits is left out.
 // - `open { }`: what happens once, when the window appears:
@@ -185,6 +188,7 @@ options {
 //       size 900 600       canvas px
 //       position 3000 0    canvas px of its top-left corner (screen px when it also opens pinned)
 //       pinned / fullscreen / minimized    (minimized: it starts hidden, a scratchpad)
+//       maximized          it opens filling the view (`maximized false`: not even when the app wants to)
 //       float                              (keep it out of the tiling layouts, below)
 //       focus false        it does not take the keyboard
 //       scale 0.5          its own scale on the canvas (also scale-window / Mod+Ctrl+scroll)
@@ -264,6 +268,7 @@ binds {
     Mod+C { center-window; }
     Mod+M { fit-window; }
     Mod+E { toggle-fullscreen; }
+    Mod+Shift+M { toggle-maximize; }    // fill what the screen shows, under the bar; again: back to where it was
     // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns and off for the tag in
     // use; windows tile over what the screen shows now. Mod+Shift+G floats or re-tiles the focused window.
     Mod+G { tile-cycle; }

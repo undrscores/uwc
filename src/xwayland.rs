@@ -62,6 +62,7 @@ impl Uwc {
             floating: false,
             limits: ((0, 0), (0, 0)),
             anchor: None,
+            maximized: None,
             tile_min: (0, 0),
             tile_want: None,
             urgent: false,
@@ -264,11 +265,17 @@ impl XwmHandler for Uwc {
     }
 
     fn maximize_request(&mut self, _: XwmId, s: X11Surface) {
-        let _ = s.set_maximized(true);
+        if let Some(i) = self.x11_client(&s) {
+            let id = self.clients[i].id;
+            self.set_maximized(id, true);
+        }
     }
 
     fn unmaximize_request(&mut self, _: XwmId, s: X11Surface) {
-        let _ = s.set_maximized(false);
+        if let Some(i) = self.x11_client(&s) {
+            let id = self.clients[i].id;
+            self.set_maximized(id, false);
+        }
     }
 
     fn fullscreen_request(&mut self, _: XwmId, s: X11Surface) {
