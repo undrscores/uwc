@@ -379,6 +379,10 @@ impl Uwc {
                     vrr: self.vrr_of(&m.output.name()).word(),
                     vrr_active: m.vrr,
                     tearing: m.tearing,
+                    mirrors: {
+                        let its = self.away.mirrors.iter().filter(|(_, of)| *of == m.output.name());
+                        its.map(|(o, _)| o.name()).collect()
+                    },
                     white_point: self.white_point(&m.output.name()),
                     modes: {
                         let (cur, pref) = (m.output.current_mode(), m.output.preferred_mode());
@@ -528,6 +532,7 @@ impl Uwc {
             R::Mode(name, w, h, hz) => self.output_set(&name, Some((w, h, hz)), None, None, None)?,
             R::Scale(name, s) => self.output_set(&name, None, Some(s), None, None)?,
             R::Position(name, x, y) => self.output_set(&name, None, None, Some((x, y)), None)?,
+            R::Mirror(name, of) => self.set_mirror(&name, of.as_deref())?,
             R::Vrr(name, vrr) => self.output_set(&name, None, None, None, Some(vrr))?,
             R::Subscribe => {
                 if let Some(c) = self.ipc.conns.iter_mut().find(|c| c.id == id) {

@@ -59,10 +59,11 @@ use smithay::{
     },
 };
 
-use super::across::{Across, Picture};
+use super::across::{Across, Picture, Shown};
 use super::Backend;
 use crate::{
     config::{AccelProfile, ClickMethod, Config, MonitorConfig, Pointers, ScrollMethod, SendEvents},
+    mirror::Mirror,
     render::UwcElement,
     state::Uwc,
 };
@@ -118,7 +119,8 @@ struct Out {
     crtc: crtc::Handle,
     connector: connector::Handle,
     output: Output,
-    global: GlobalId,
+    /// While it is a monitor of its own.
+    global: Option<GlobalId>,
     drm_output: GbmDrmOutput,
     /// A frame is queued and its vblank has not arrived yet.
     pending: bool,
@@ -127,6 +129,9 @@ struct Out {
     can_tear: bool,
     /// How its pictures come from the GPU that draws, when this is another one.
     across: Option<Across>,
+    /// The monitor whose picture it shows instead of its own (mirror.rs), and that picture.
+    mirrors: Option<String>,
+    mirror: Option<Mirror>,
 }
 
 impl UdevData {
@@ -637,7 +642,7 @@ impl Uwc {
         if u.gpu.as_ref().is_some_and(|g| g.node.dev_id() == dev) {
             let gpu = u.gpu.take().unwrap();
             // What the others have of it is of no use any more.
-            u.others.iter_mut().flat_map(|g| &mut g.outs).for_each(|o| o.across = None);
+            u.others.iter_mut().flat_map(|g| &mut g.outs).for_each(|o| (o.across, o.mirror) = (None, None));
             let session = u.session.clone();
             tracing::warn!("primary GPU {} removed", gpu.path.display());
             self.close_gpu(session, gpu);
@@ -652,8 +657,8 @@ impl Uwc {
 
     fn close_gpu(&mut self, mut session: LibSeatSession, gpu: Gpu) {
         self.loop_handle.remove(gpu.notifier);
-        for out in &gpu.outs {
-            self.retire_global(out.global.clone());
+        for global in gpu.outs.iter().filter_map(|o| o.global.clone()) {
+            self.retire_global(global);
         }
         // Whoever opened it for us (seatd or logind) has it open too, and a card that is open does not sleep.
         let fd = gpu.manager.device().device_fd().device_fd();
@@ -681,7 +686,8 @@ impl Uwc {
         self.scan_cards(&mut u);
         self.backend = Backend::Udev(u);
         // Another session, or the one before uwc, may have left its own colors.
-        let names: Vec<String> = self.monitors.iter().map(|m| m.output.name()).collect();
+        let outputs = self.monitors.iter().map(|m| &m.output).chain(self.away.mirrors.iter().map(|(o, _)| o));
+        let names: Vec<String> = outputs.map(Output::name).collect();
         for name in names {
             self.gamma_restore(&name);
         }
@@ -714,10 +720,16 @@ impl Uwc {
                 tracing::error!("outputs of {}: {e:#}", gpu.path.display());
             }
         }
-        u.monitors = monitors;
         self.away.off = u.cards_mut().flat_map(|g| g.off.clone()).collect();
-        let gone: Vec<String> =
-            self.monitors.iter().map(|m| m.output.name()).filter(|name| u.out(name).is_none()).collect();
+        self.away.mirrors.clear();
+        let on: Vec<String> = u.cards_mut().flat_map(|g| &g.outs).map(|o| o.output.name()).collect();
+        for out in u.cards_mut().flat_map(|g| &mut g.outs) {
+            let mirrors = crate::mirror::source(&monitors, &on, &out.output.name());
+            self.give_place(out, mirrors);
+        }
+        u.monitors = monitors;
+        let is_monitor = |name: &str| u.out(name).is_some_and(|(_, o)| o.mirrors.is_none());
+        let gone: Vec<String> = self.monitors.iter().map(|m| m.output.name()).filter(|n| !is_monitor(n)).collect();
         for name in gone {
             self.remove_monitor(&name);
         }
@@ -757,7 +769,9 @@ impl Uwc {
         });
         gpu.outs = kept;
         for out in dropped {
-            self.retire_global(out.global);
+            if let Some(global) = out.global {
+                self.retire_global(global);
+            }
             drop(out.drm_output);
         }
         gpu.off = connected
@@ -792,7 +806,6 @@ impl Uwc {
                 Some(Scale::Fractional(scale)),
                 Some((0, 0).into()),
             );
-            let global = output.create_global::<Uwc>(&self.display_handle);
 
             let drm_output = match gpu.manager.initialize_output::<_, UwcElement>(
                 crtc,
@@ -806,7 +819,6 @@ impl Uwc {
                 Ok(o) => o,
                 Err(e) => {
                     tracing::warn!("output {name}: {e}");
-                    self.retire_global(global);
                     continue;
                 }
             };
@@ -819,25 +831,53 @@ impl Uwc {
                 logical.w,
                 logical.h
             );
-            self.add_monitor(output.clone());
-            // Windows already mapped need to know about the (new) output for their scale.
-            for c in &self.clients {
-                if let Some(surface) = c.surface() {
-                    smithay::desktop::utils::output_update(
-                        &output,
-                        Some(smithay::utils::Rectangle::from_size(logical)),
-                        &surface,
-                    );
-                }
-            }
             let (pending, dark, across) = (false, false, None);
             // `UWC_DEBUG_TEARING=1`: try it with a driver that says it cannot, and see how uwc takes the refusal.
             let can_tear = drm_output.with_compositor(|c| c.surface().tearing_supported())
                 || std::env::var_os("UWC_DEBUG_TEARING").is_some();
-            let connector = info.handle();
-            gpu.outs.push(Out { crtc, connector, output, global, drm_output, pending, dark, can_tear, across });
+            let (connector, global, mirrors, mirror) = (info.handle(), None, None, None);
+            gpu.outs.push(Out {
+                crtc,
+                connector,
+                output,
+                global,
+                drm_output,
+                pending,
+                dark,
+                can_tear,
+                across,
+                mirrors,
+                mirror,
+            });
         }
         Ok(())
+    }
+
+    /// Make a monitor of an output that is not one yet, or have it show what another one shows.
+    fn give_place(&mut self, out: &mut Out, mirrors: Option<String>) {
+        let name = out.output.name();
+        if let Some(of) = &mirrors {
+            if let Some(global) = out.global.take() {
+                self.retire_global(global);
+            }
+            if out.mirrors != mirrors {
+                tracing::info!("output {name} shows what {of} shows");
+                if let Err(e) = out.drm_output.with_compositor(|c| c.use_vrr(false)) {
+                    tracing::debug!("output {name}: variable refresh rate off: {e}");
+                }
+            }
+            self.away.mirrors.push((out.output.clone(), of.clone()));
+        } else if out.global.is_none() {
+            out.global = Some(out.output.create_global::<Uwc>(&self.display_handle));
+            self.add_monitor(out.output.clone());
+            // Windows already mapped need to know about the (new) output for their scale.
+            let area = smithay::utils::Rectangle::from_size(crate::monitors::logical_size(&out.output));
+            for surface in self.clients.iter().filter_map(crate::client::Client::surface) {
+                smithay::desktop::utils::output_update(&out.output, Some(area), &surface);
+            }
+        }
+        out.mirrors = mirrors;
+        out.mirror = out.mirror.take().filter(|_| out.mirrors.is_some());
     }
 
     fn udev_vblank(
@@ -933,7 +973,9 @@ impl Uwc {
         if out.pending {
             return true;
         }
-        let m = self.mon_by_output(&out.output).unwrap_or(0);
+        let shows = |m: &crate::monitors::Monitor| Some(&m.output.name()) == out.mirrors.as_ref();
+        let mirrored = self.monitors.iter().position(shows);
+        let m = mirrored.or_else(|| self.mon_by_output(&out.output)).unwrap_or(0);
         // Off: the monitor gets no signal, so its light goes out too.
         if self.monitors.get(m).is_some_and(|m| !m.powered) {
             if !out.dark {
@@ -947,12 +989,22 @@ impl Uwc {
         if std::mem::take(&mut out.dark) {
             out.drm_output.reset_buffers();
         }
-        let elements = self.frame_elements(renderer, m);
-        let clear = self.tag_look().0;
+        let mut elements = self.frame_elements(renderer, m);
+        let mut clear = self.tag_look().0;
         // (What moves by itself would be drawn as often as the monitor takes it.)
-        let tearing = self.monitors.get(m).is_some_and(|m| m.tearing) && !self.animating;
+        let tearing = self.monitors.get(m).is_some_and(|m| m.tearing) && !self.animating && mirrored.is_none();
         out.drm_output.with_compositor(|c| c.surface().use_tearing(tearing));
         let started = Instant::now();
+        if mirrored.is_some() {
+            elements = match mirror_picture(out, renderer, &self.monitors[m].output, &elements, clear) {
+                Ok(picture) => vec![UwcElement::Monitor(picture)],
+                Err(e) => {
+                    tracing::warn!("a picture of {} for {}: {e}", self.monitors[m].output.name(), out.output.name());
+                    Vec::new()
+                }
+            };
+            clear = [0.0, 0.0, 0.0, 1.0];
+        }
         let drawn = match across {
             None => {
                 let frame = out.drm_output.render_frame(renderer, &elements, clear, flags);
@@ -982,7 +1034,7 @@ impl Uwc {
         let output = out.output.clone();
         if queued {
             self.send_frame_callbacks(&output);
-        } else {
+        } else if mirrored.is_none() {
             // Nothing changed on screen: answer frame callbacks one refresh later.
             let refresh = output.current_mode().map(|m| m.refresh).unwrap_or(60_000).max(1000);
             let d = Duration::from_micros(1_000_000_000 / refresh as u64);
@@ -1034,6 +1086,29 @@ impl Uwc {
     }
 }
 
+/// How large the picture of an output is, upright.
+fn picture_of(output: &Output, clear: [f32; 4]) -> Result<Picture, String> {
+    let mode = output.current_mode().ok_or("it has no mode")?;
+    let size = output.current_transform().transform_size(mode.size);
+    Ok(Picture { size, scale: output.current_scale().fractional_scale(), clear })
+}
+
+/// The picture of monitor `of`, for an output that mirrors it.
+fn mirror_picture(
+    out: &mut Out,
+    renderer: &mut GlesRenderer,
+    of: &Output,
+    elements: &[UwcElement],
+    clear: [f32; 4],
+) -> Result<Shown, String> {
+    let picture = picture_of(of, clear)?;
+    if !out.mirror.as_ref().is_some_and(|m| m.fits(picture)) {
+        out.mirror = Some(Mirror::new(renderer, picture)?);
+    }
+    let screen = picture_of(&out.output, clear)?.size;
+    out.mirror.as_mut().unwrap().draw(renderer, elements, picture, screen)
+}
+
 /// Draw what changed with `renderer`, and have `shows`, the GPU the monitor is on, put it there; whether it did.
 fn draw_across(
     out: &mut Out,
@@ -1043,9 +1118,7 @@ fn draw_across(
     elements: &[UwcElement],
     clear: [f32; 4],
 ) -> Result<bool, String> {
-    let mode = out.output.current_mode().ok_or("it has no mode")?;
-    let size = out.output.current_transform().transform_size(mode.size);
-    let picture = Picture { size, scale: out.output.current_scale().fractional_scale(), clear };
+    let picture = picture_of(&out.output, clear)?;
     if !out.across.as_ref().is_some_and(|a| a.fits(picture)) {
         tracing::info!("output {} is on another GPU than the one that draws", out.output.name());
         out.across = Some(Across::new(renderer, gbm, shows, picture)?);

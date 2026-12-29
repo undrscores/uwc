@@ -42,6 +42,7 @@ render_elements! {
     Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
     Layer=WaylandSurfaceRenderElement<GlesRenderer>,
     Ghost=RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
+    Monitor=crate::backend::across::Shown,
     RoundedGhost=RoundedElement<RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>>,
 }
 

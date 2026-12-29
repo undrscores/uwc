@@ -48,6 +48,7 @@ mod layout;
 mod marks;
 mod maximize;
 mod menus;
+mod mirror;
 mod monitors;
 mod notice;
 mod options;

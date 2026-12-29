@@ -240,6 +240,9 @@ options {
 //                                // would overlap are pushed to the right; the pointer steps over gaps
 //     vrr "fullscreen"           // variable refresh rate (FreeSync, G-Sync): off, on, or only while a fullscreen
 //                                // window is on it, which spares monitors that flicker with it (`uwc msg vrr OUTPUT on`)
+//     mirror "HDMI-A-1"          // show what that monitor shows, as large as it fits, instead of a part of the canvas
+//                                // of its own. Without that one it is a monitor like any other
+//                                // (`uwc msg mirror OUTPUT OTHER`, or `OUTPUT off`)
 //     off                        // don't use this output
 // }
 
@@ -503,6 +506,7 @@ binds {
 
     Mod+R { enter-mode "resize"; }      // see `mode` below
     Mod+Shift+P allow-when-locked=true { power-off-monitors; } // until the next input (wake-on-input)
+    XF86Display title="Same picture on all monitors, or not" { mirror-monitors; } // all others show the current one
 
     // Media keys: volume (wireplumber), player (playerctl), backlight (brightnessctl). Each does nothing without
     // its program.

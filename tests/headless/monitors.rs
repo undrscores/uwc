@@ -307,6 +307,71 @@ fn clients_can_turn_a_monitor_off_and_on() {
 }
 
 #[test]
+fn a_monitor_shows_what_another_one_shows() {
+    let mut uwc = Uwc::start_full(
+        "mirror",
+        Some("monitor \"HEADLESS-2\" { mirror \"HEADLESS-1\" }"),
+        &std::env::temp_dir().join(format!("uwc-test-{}-mirror/state", std::process::id())),
+        "1000x600,800x600,640x480",
+    );
+    // The monitors, each with those that show the same.
+    let who = |uwc: &mut Uwc| -> Vec<(String, Vec<String>)> {
+        let word = |v: &Value| v.as_str().unwrap().to_string();
+        let of = |m: &Value| (word(&m["name"]), m["mirrors"].as_array().unwrap().iter().map(word).collect());
+        uwc.state()["monitors"].as_array().unwrap().iter().map(of).collect()
+    };
+    let is = |all: &[(&str, &[&str])]| -> Vec<(String, Vec<String>)> {
+        all.iter()
+            .map(|(m, its)| (format!("HEADLESS-{m}"), its.iter().map(|o| format!("HEADLESS-{o}")).collect()))
+            .collect()
+    };
+    assert_eq!(who(&mut uwc), is(&[("1", &["2"]), ("3", &[])]));
+    let c = uwc.connect();
+    let outputs = |c: &Client| c.globals.contents().clone_list().iter().filter(|g| g.interface == "wl_output").count();
+    assert_eq!(outputs(&c), 2, "programs do not hear of it");
+    assert_eq!(uwc.state()["monitors"][1]["x"], 1000, "it has no place of its own");
+
+    uwc.ok("mirror HEADLESS-3 HEADLESS-2");
+    assert_eq!(who(&mut uwc), is(&[("1", &["2", "3"])]), "a mirror of a mirror");
+    assert!(uwc.cmd("scale HEADLESS-2 2")["error"].as_str().unwrap().contains("mirrors"));
+    uwc.ok("mirror HEADLESS-1 HEADLESS-2");
+    assert_eq!(who(&mut uwc), is(&[("2", &["1", "3"])]), "the other way round");
+    uwc.ok("mirror HEADLESS-1 off");
+    uwc.ok("mirror HEADLESS-3 off");
+    assert_eq!(who(&mut uwc), is(&[("2", &[]), ("1", &[]), ("3", &[])]));
+    for bad in
+        ["mirror HEADLESS-1 HEADLESS-1", "mirror HEADLESS-1 HEADLESS-9", "mirror HEADLESS-9 HEADLESS-1", "mirror"]
+    {
+        assert!(uwc.cmd(bad)["error"].is_string(), "{bad}");
+    }
+
+    // All of them at once, with a key.
+    uwc.ok("action mirror-monitors");
+    assert_eq!(who(&mut uwc)[0].1.len(), 2);
+    assert_eq!(who(&mut uwc).len(), 1);
+    uwc.ok("action mirror-monitors");
+    assert_eq!(who(&mut uwc).len(), 3);
+
+    // To programs that arrange monitors it is one that is off, which they can turn on.
+    uwc.ok("mirror HEADLESS-1 HEADLESS-2");
+    let mut a = Arranger::new(&uwc);
+    assert!(!a.head("HEADLESS-1").enabled);
+    let all = |on: bool| {
+        [
+            Want { name: "HEADLESS-1", off: !on, ..Want::default() },
+            Want { name: "HEADLESS-2", ..Want::default() },
+            Want { name: "HEADLESS-3", ..Want::default() },
+        ]
+    };
+    assert!(a.configure(false, &all(false)));
+    assert_eq!(who(&mut uwc).len(), 2, "as it was");
+    assert_eq!(who(&mut uwc)[0].1, ["HEADLESS-1"]);
+    a.sync();
+    assert!(a.configure(false, &all(true)));
+    assert_eq!(who(&mut uwc).len(), 3);
+}
+
+#[test]
 fn a_game_that_asks_for_it_tears() {
     let rules = r#"rule { match title="game"; tearing "asked" }
         rule { match title="old game"; tearing "on" }"#;
