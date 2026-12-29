@@ -21,11 +21,12 @@ use anyhow::{anyhow, Context, Result};
 use smithay::{
     backend::{
         allocator::{
+            dmabuf::Dmabuf,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
             Fourcc,
         },
         drm::{
-            compositor::{DrmCompositor, FrameFlags},
+            compositor::{DrmCompositor, FrameFlags, PrimaryPlaneElement, RenderFrameResult},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
             DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType, VrrSupport,
@@ -54,7 +55,7 @@ use smithay::{
     },
     utils::{DeviceFd, Transform},
     wayland::{
-        dmabuf::DmabufFeedbackBuilder,
+        dmabuf::{DmabufFeedback, DmabufFeedbackBuilder},
         drm_syncobj::{supports_syncobj_eventfd, DrmSyncobjState},
     },
 };
@@ -102,7 +103,6 @@ pub struct UdevData {
     /// Why the primary GPU could not be opened, for the startup error.
     gpu_error: Option<String>,
     hardware_cursor: bool,
-    direct_scanout: bool,
     explicit_sync: bool,
 }
 
@@ -141,6 +141,8 @@ struct Out {
     /// How to tell the monitor about HDR, or why that cannot be; and what makes its pictures then.
     signal: Result<Signal, String>,
     encoder: Option<Encoder>,
+    /// The buffers it takes from a program (direct.rs).
+    takes: Option<DmabufFeedback>,
 }
 
 impl UdevData {
@@ -152,6 +154,16 @@ impl UdevData {
 
     pub fn renderer_mut(&mut self) -> Option<&mut GlesRenderer> {
         self.gpu.as_mut().map(|g| &mut g.renderer)
+    }
+
+    pub fn import_dmabuf(&mut self, dmabuf: &Dmabuf) -> bool {
+        let Some(gpu) = &mut self.gpu else { return false };
+        let good = gpu.renderer.import_dmabuf(dmabuf, None).is_ok();
+        if good {
+            // Without this smithay never shows it on a monitor itself (direct.rs).
+            dmabuf.set_node(gpu.node);
+        }
+        good
     }
 
     /// The monitor of this name, and the video card it is on.
@@ -242,7 +254,6 @@ impl UdevData {
     }
 
     pub fn config_changed(&mut self, config: &Config) {
-        self.direct_scanout = config.direct_scanout;
         self.pointers = config.pointers.clone();
         if self.monitors != config.monitors {
             self.monitors = config.monitors.clone();
@@ -370,7 +381,6 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> Result<()> {
         reinit: false,
         gpu_error: None,
         hardware_cursor: state.config.hardware_cursor,
-        direct_scanout: state.config.direct_scanout,
         explicit_sync: state.config.explicit_sync,
     }));
 
@@ -678,6 +688,7 @@ impl Uwc {
         }
         self.buffers.dmabuf_global =
             Some(self.buffers.dmabuf.create_global_with_default_feedback::<Uwc>(&self.display_handle, &feedback));
+        self.buffers.feedback = Some(feedback);
         // Output captures into a client's dmabuf: what the renderer can draw to, on this device (`capture-dmabuf`).
         self.captures.dmabuf = Some(crate::capture::DmabufOffer::new(
             node.dev_id(),
@@ -919,6 +930,8 @@ impl Uwc {
             if let Ok(signal) = &signal {
                 signal.reset();
             }
+            let takes = drm_output.with_compositor(|c| c.surface().plane_info().formats.clone());
+            let takes = crate::direct::hint(gpu.node, &gpu.renderer.dmabuf_formats(), &takes);
             let (connector, global, mirrors, mirror, encoder) = (info.handle(), None, None, None, None);
             gpu.outs.push(Out {
                 crtc,
@@ -934,6 +947,7 @@ impl Uwc {
                 mirror,
                 signal,
                 encoder,
+                takes,
             });
         }
         Ok(())
@@ -1005,7 +1019,9 @@ impl Uwc {
             };
             use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
             let vsync = if torn { Kind::empty() } else { Kind::Vsync };
-            self.frame_presented(&output, feedback, time, seq, vsync | Kind::HwClock | Kind::HwCompletion);
+            let direct = self.mon_by_output(&output).is_some_and(|m| self.monitors[m].direct.now);
+            let copied = if direct { Kind::ZeroCopy } else { Kind::empty() };
+            self.frame_presented(&output, feedback, time, seq, vsync | copied | Kind::HwClock | Kind::HwCompletion);
         }
         // The next frame, if one is wanted, is rendered at the end of this event-loop turn.
     }
@@ -1021,23 +1037,18 @@ impl Uwc {
         }
         let Backend::Udev(mut u) = std::mem::take(&mut self.backend) else { unreachable!() };
         let active = u.session.is_active();
-        let frame_flags = if u.direct_scanout {
-            FrameFlags::DEFAULT
-        } else {
-            // Composite everything; only the cursor may still use its plane.
-            FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT
-        };
         let UdevData { gpu, others, .. } = &mut *u;
+        let direct = self.config.direct_scanout;
         if let (true, Some(gpu)) = (active, gpu.as_mut()) {
             let mut waiting = false;
             for out in &mut gpu.outs {
                 let second = gpu.second.as_mut().map(|r| (&gpu.gbm, r));
-                waiting |= self.draw_out(out, frame_flags, &mut gpu.renderer, second);
+                waiting |= self.draw_out(out, direct, &mut gpu.renderer, second);
             }
             for other in others {
                 for out in &mut other.outs {
-                    waiting |=
-                        self.draw_out(out, frame_flags, &mut gpu.renderer, Some((&gpu.gbm, &mut other.renderer)));
+                    let across = Some((&gpu.gbm, &mut other.renderer));
+                    waiting |= self.draw_out(out, direct, &mut gpu.renderer, across);
                 }
             }
             self.redraw = waiting;
@@ -1050,12 +1061,13 @@ impl Uwc {
         self.backend = Backend::Udev(u);
     }
 
-    /// Draw what changed on one monitor with `renderer`; true when that has to wait for the last frame. `across`: the
+    /// Draw what changed on one monitor with `renderer`; true when that has to wait for the last frame. `direct`: the
+    /// picture of a program may go to it as it is, when there is nothing else to see (direct.rs). `across`: the
     /// buffers of the GPU that draws, and the GPU the monitor is on, when that is another one.
     fn draw_out(
         &mut self,
         out: &mut Out,
-        flags: FrameFlags,
+        mut direct: bool,
         renderer: &mut GlesRenderer,
         across: Option<(&GbmDevice<DrmDeviceFd>, &mut GlesRenderer)>,
     ) -> bool {
@@ -1084,16 +1096,34 @@ impl Uwc {
         let tearing = self.monitors.get(m).is_some_and(|m| m.tearing) && !self.animating && mirrored.is_none();
         out.drm_output.with_compositor(|c| c.surface().use_tearing(tearing));
         let started = Instant::now();
+        direct &= mirrored.is_none() && across.is_none() && !self.is_locked() && self.covered(m);
         if let Some(light) = self.monitors.get(m).and_then(|m| m.hdr.on).filter(|_| mirrored.is_none()) {
             let left = self.white_point(&out.output.name()).unwrap_or([1.0; 3]);
-            elements = match hdr_picture(&mut out.encoder, renderer, &out.output, &elements, clear, light, left) {
-                Ok(picture) => vec![UwcElement::Monitor(picture)],
-                Err(e) => {
-                    tracing::warn!("the HDR picture of {}: {e}", out.output.name());
-                    Vec::new()
-                }
+            direct &= left == [1.0; 3];
+            let as_they_are = match picture_of(&out.output, clear) {
+                Ok(p) if direct => crate::direct::as_they_are(elements, light.white, p.size, p.scale),
+                _ => Err(elements),
             };
+            direct = as_they_are.is_ok();
+            elements = as_they_are.unwrap_or_else(|elements| {
+                match hdr_picture(&mut out.encoder, renderer, &out.output, &elements, clear, light, left) {
+                    Ok(picture) => vec![UwcElement::Monitor(picture)],
+                    Err(e) => {
+                        tracing::warn!("the HDR picture of {}: {e}", out.output.name());
+                        Vec::new()
+                    }
+                }
+            });
             clear = [0.0, 0.0, 0.0, 1.0];
+        }
+        if mirrored.is_none() {
+            self.direct_hint(m, direct, out.takes.as_ref());
+        }
+        let mut flags = FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        if direct {
+            // (Of any kind: a game's buffers are seldom just like those uwc draws in. And no overlay planes, for parts
+            // of a picture: drivers get those wrong too often.)
+            flags |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY;
         }
         if mirrored.is_some() {
             elements = match mirror_picture(out, renderer, &self.monitors[m].output, &elements, clear) {
@@ -1108,7 +1138,15 @@ impl Uwc {
         let drawn = match across {
             None => {
                 let frame = out.drm_output.render_frame(renderer, &elements, clear, flags);
-                frame.map(|f| !f.is_empty).map_err(|e| e.to_string())
+                let drawn = |f: RenderFrameResult<_, _, _>| {
+                    (!f.is_empty).then_some(matches!(f.primary_element, PrimaryPlaneElement::Element(_)))
+                };
+                frame.map(drawn).map_err(|e| e.to_string()).map(|now| {
+                    if let Some(now) = now.filter(|_| mirrored.is_none()) {
+                        self.direct_now(m, now);
+                    }
+                    now.is_some()
+                })
             }
             Some((gbm, shows)) => draw_across(out, renderer, gbm, shows, &elements, clear),
         };

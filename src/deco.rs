@@ -783,6 +783,15 @@ where
         }
     }
 
+    /// All that is done to it is turning HDR10 numbers of which white is `white` cd/m² into those uwc draws with.
+    pub fn is_light_with(&self, white: f64) -> bool {
+        self.clip.is_none() && self.color.as_ref().is_some_and(|c| c.how.is_from_light(white))
+    }
+
+    pub fn into_inner(self) -> E {
+        self.inner
+    }
+
     fn is_cut(inner: &E, rect: Rectangle<f64, Physical>, radius: f64, scale: Scale<f64>) -> bool {
         let g = inner.geometry(scale).to_f64();
         let r = radius;

@@ -1253,8 +1253,9 @@ def colors():
     cmd("hdr winit on")
     check("in HDR mode", lambda: (mon()["hdr"] or {}).get("peak"), 812.0)
     room = 812 / 203
-    is_about("a page is as bright as it says", 200, 150, hdr(*[fit(page, room)] * 3))
-    is_about("the sun is brighter", 550, 150, hdr(*[fit(sun, room)] * 3))
+    is_about("a page is as bright as it says", 200, 150, hdr(page, page, page))
+    # (It did not say how bright it gets, so what the monitor cannot do is cut off.)
+    is_about("the sun is as bright as can be", 550, 150, hdr(*[min(sun, room)] * 3))
     is_about("half the light still is", 900, 150, hdr(0.5, 0.5, 0.5))
     is_about("the ordinary window is the same red", 550, 450, hdr(1, 0, 0))
     is_about("the background", 1200, 650, hdr(*[(32 / 255) ** 2.2] * 3))

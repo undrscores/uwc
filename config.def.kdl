@@ -217,7 +217,8 @@ options {
     // wrong (NVIDIA has had trouble with each at some point). hardware-cursor and explicit-sync apply
     // after a restart, direct-scanout at once.
     hardware-cursor true        // draw the pointer on the GPU's cursor plane; false = composite it
-    direct-scanout true         // show a client buffer that covers the output without compositing
+    direct-scanout true         // a fullscreen program's picture goes straight to the monitor, without uwc drawing it
+                                // (`direct` in `uwc msg state` says when that is so)
     explicit-sync true          // linux-drm-syncobj-v1, needed for flicker-free GL/Vulkan apps on NVIDIA
     // The video card that draws, for example "/dev/dri/card1" or one of /dev/dri/by-path; "" is the first with a
     // monitor. Monitors on other cards work too, but every picture has to go there. Applies after a restart.

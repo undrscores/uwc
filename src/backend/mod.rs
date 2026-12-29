@@ -53,7 +53,7 @@ impl Backend {
         use smithay::backend::renderer::ImportDma;
         match self {
             Backend::Winit(w) => w.backend.renderer().import_dmabuf(dmabuf, None).is_ok(),
-            Backend::Udev(u) => u.renderer_mut().is_some_and(|r| r.import_dmabuf(dmabuf, None).is_ok()),
+            Backend::Udev(u) => u.import_dmabuf(dmabuf),
             _ => false,
         }
     }

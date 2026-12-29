@@ -8,7 +8,8 @@ The proprietary driver works through the same GBM/KMS path as Mesa drivers, with
 - **Driver 560 or newer** for explicit sync (`linux-drm-syncobj-v1`). NVIDIA has no implicit sync, so without it
   GL/Vulkan clients (browsers, games, Electron apps) can flicker or show old frames. uwc offers the protocol whenever the
   kernel driver supports syncobj eventfds and logs whether it did.
-- If the pointer or fullscreen apps misbehave, try `hardware-cursor false` or `direct-scanout false` in `options`.
+- If the pointer or fullscreen apps misbehave (flicker, a black screen, a wrong picture), try `hardware-cursor false` or
+  `direct-scanout false` in `options`.
 - Shaders are written for NVIDIA's stricter GLSL compiler: no implicit int/float conversion,
   no redefined builtins (uwm hit this with scenefx's `clamp`).
 
