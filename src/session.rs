@@ -85,7 +85,8 @@ impl From<Viewport> for SavedView {
 
 impl From<SavedView> for Viewport {
     fn from(v: SavedView) -> Self {
-        Viewport { x: v.x, y: v.y, zoom: v.zoom.clamp(crate::canvas::ZOOM_MIN, crate::canvas::ZOOM_MAX) }
+        let (x, y) = crate::canvas::on_canvas((v.x, v.y));
+        Viewport { x, y, zoom: v.zoom.clamp(crate::canvas::ZOOM_MIN, crate::canvas::ZOOM_MAX) }
     }
 }
 

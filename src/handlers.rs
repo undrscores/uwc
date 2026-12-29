@@ -267,7 +267,7 @@ impl Uwc {
             } else {
                 let (x, y) = open.position.unwrap_or(spot);
                 out_of_view = !in_view && open.position.is_none() && parent.is_none();
-                c.canvas = (x.round(), y.round()).into();
+                c.canvas = crate::canvas::on_canvas((x.round(), y.round())).into();
             }
             match open.before {
                 Some(before) => self.clients[i].maximized = Some(before),

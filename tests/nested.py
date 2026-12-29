@@ -1109,6 +1109,8 @@ def main(args):
     if args[:1] == ["--section"]:
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
         SECTIONS[args[1]]()
+        # A lost frame (the GL context was elsewhere at the swap) shows up only here.
+        check("no EGL errors", [l for l in open(SP + "/uwc.log") if "[EGL]" in l][:3], [])
         sys.exit(1 if failed else 0)
     jobs = min(4, os.cpu_count() or 1)
     names = []
