@@ -190,6 +190,7 @@ pub struct Client {
     pub above: bool,
     /// Part of the canvas rather than a window on it (widgets.rs).
     pub widget: bool,
+    pub title_drawn: crate::titles::Title,
     /// Which monitor a fullscreen window covers (its own screen).
     pub fs_mon: usize,
     /// The size to go back to when leaving fullscreen.
@@ -295,6 +296,7 @@ impl Client {
             windowed: false,
             above: false,
             widget: false,
+            title_drawn: Default::default(),
             fs_mon: 0,
             prev_size: None,
             minimized: 0,
@@ -1914,6 +1916,7 @@ impl Uwc {
         self.fling = None;
         self.in_drag_motion = false;
         self.capturing = false;
+        self.carry_reset();
         self.consumed_press = false;
         self.drag_from_client = false;
         self.hints_cancel();

@@ -490,6 +490,9 @@ impl Uwc {
                 let o =
                     crate::menus::Owner { at: origin, scale, zoom: z, inset: g, alpha: look.alpha, fade: c.fx.alpha };
                 out.extend(self.menu_elements(renderer, shaders, &surface, o, &deco));
+                if pl.on_canvas {
+                    out.extend(self.title_element(renderer, c, m, content, scale));
+                }
             }
 
             if let (Some(s), true) = (shaders, decorated && look.dim > 0.0) {

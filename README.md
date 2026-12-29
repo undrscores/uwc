@@ -25,9 +25,9 @@ IPC, improved where uwm was awkward.
   others, maximized, minimized to a scratchpad, or go fullscreen (also inside their own window). Tiling is opt-in per
   tag (master-stack, dwindle, spiral, columns, an endless row, monocle), or a one-off "tidy up".
 - **Find any window.** `Mod+/` labels every window and jumps to the one you type; `Alt+Tab` goes through the ones you
-  used last, with live previews; marks at the screen edges point to what is outside; one key can start a program, bring
-  its window to you or hide it (`toggle-app`); `uwc msg jump firefox` fuzzy-finds by app-id and title on any tag, and
-  `examples/uwc-jump` does it from a launcher.
+  used last, with live previews; zoomed out, windows show their titles in readable letters; marks at the screen edges
+  point to what is outside; one key can start a program, bring its window to you or hide it (`toggle-app`); `uwc msg
+  jump firefox` fuzzy-finds by app-id and title on any tag, and `examples/uwc-jump` does it from a launcher.
 - **Rice it.** Rounded corners, gradient borders, shadows, focus glow, background blur, opacity and dimming, animations
   (open, close, move, tag switch, eased pan and zoom, bars and launchers, touchpad momentum, a spring if you want it),
   and your own GLSL for borders and the background. Rules for windows, bars and launchers, `include`, `vars`, themes

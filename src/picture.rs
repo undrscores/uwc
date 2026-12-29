@@ -192,7 +192,7 @@ impl Uwc {
             self.picture_load(key.clone());
         }
         let p = &mut self.pictures;
-        if p.now == want || !want.as_ref().is_none_or(|k| p.of[k].done) {
+        if p.now == want || !want.as_ref().is_none_or(|k| p.of.get(k).is_some_and(|e| e.done)) {
             return;
         }
         // Going back to the one that is still fading out: the other way round from here.

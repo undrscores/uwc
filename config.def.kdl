@@ -157,6 +157,10 @@ options {
     hot-zone-delay-ms 250       // the pointer has to rest in one this long, so passing by does nothing
     hint-keys "asdfghjkl"       // jump-hints labels windows with these keys (letters and digits; pairs when there are more windows than keys). Not uwm's option
     hint-scale 3                // size of a hint label, in screen px per font pixel
+    // Zoomed out further than this, every window on the canvas shows its title in letters that do not shrink along,
+    // so you see what is what; 0 = never. title-scale: screen px per font pixel.
+    title-below-zoom 0.4
+    title-scale 2
     switcher-windows "all"      // the windows switch-windows (Alt+Tab) goes through: "all", or "tag" for the ones on the tags in view
     switcher-delay-ms 120       // its previews show when the key is held this long, so a quick tap just switches
     switcher-preview-size 150   // how high they are, in screen px

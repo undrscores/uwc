@@ -69,6 +69,7 @@ mod sync;
 mod tablet;
 mod text;
 mod tiling;
+mod titles;
 mod toplevel_drag;
 mod toplevels;
 mod touch;

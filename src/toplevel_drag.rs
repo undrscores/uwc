@@ -79,6 +79,11 @@ impl Uwc {
         t.all.iter_mut().filter(|d| d.window.is_some_and(|(w, _)| w == id)).for_each(|d| d.window = None);
     }
 
+    /// Something went wrong (see `recover` in main.rs): no window may stay out of the pointer's reach.
+    pub fn carry_reset(&mut self) {
+        (self.toplevel_drags.carried, self.toplevel_drags.source) = (None, None);
+    }
+
     /// A drag-and-drop with the pointer began.
     pub fn carry_started(&mut self, source: Option<WlDataSource>) {
         self.toplevel_drags.source = source;
