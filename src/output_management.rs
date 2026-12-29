@@ -8,7 +8,7 @@
 use smithay::reexports::wayland_protocols_wlr::output_management::v1::server::{
     zwlr_output_configuration_head_v1::{self, ZwlrOutputConfigurationHeadV1},
     zwlr_output_configuration_v1::{self, ZwlrOutputConfigurationV1},
-    zwlr_output_head_v1::{self, ZwlrOutputHeadV1},
+    zwlr_output_head_v1::{self, AdaptiveSyncState, ZwlrOutputHeadV1},
     zwlr_output_manager_v1::{self, ZwlrOutputManagerV1},
     zwlr_output_mode_v1::{self, ZwlrOutputModeV1},
 };
@@ -20,7 +20,7 @@ use smithay::{
     utils::Transform,
 };
 
-use crate::state::Uwc;
+use crate::{config::Vrr, state::Uwc};
 
 const MANAGER_VERSION: u32 = 4;
 
@@ -33,6 +33,7 @@ pub struct HeadConfig {
     transform: Option<Transform>,
     scale: Option<f64>,
     position: Option<(i32, i32)>,
+    vrr: Option<Vrr>,
 }
 
 /// The manager state: the bound managers and the head objects each was told about.
@@ -62,6 +63,8 @@ struct HeadInfo {
     mode: Option<Mode>,
     transform: Transform,
     scale: f64,
+    /// Always a variable refresh rate. The protocol has no word for "only with a fullscreen window".
+    vrr: bool,
 }
 
 /// The output name a head resource stands for.
@@ -97,6 +100,7 @@ impl OutputManagement {
             mode: o.current_mode(),
             transform: o.current_transform(),
             scale: o.current_scale().fractional_scale(),
+            vrr: state.vrr_of(&o.name()) == Vrr::On,
         };
         let on = state.monitors.iter().map(|m| {
             let at = m.origin.to_i32_round::<i32>();
@@ -191,6 +195,9 @@ impl HeadState {
             self.head.position(x, y);
             self.head.transform(wl_output::Transform::from(now.transform));
             self.head.scale(now.scale);
+            if self.head.version() >= zwlr_output_head_v1::EVT_ADAPTIVE_SYNC_SINCE {
+                self.head.adaptive_sync(if now.vrr { AdaptiveSyncState::Enabled } else { AdaptiveSyncState::Disabled });
+            }
         }
         self.sent = Some(*now);
     }
@@ -205,8 +212,8 @@ pub fn refresh(state: &mut Uwc) {
 }
 
 impl Uwc {
-    /// IPC `mode` / `scale` / `position`: change one output's video mode (w, h and a refresh rate in Hz, else
-    /// the fastest of that size), scale and/or place, through the same path a client's output-management apply
+    /// IPC `mode` / `scale` / `position` / `vrr`: change one output's video mode (w, h and a refresh rate in Hz,
+    /// else the fastest of that size), scale, place and/or variable refresh rate, through the same path a client's output-management apply
     /// takes.
     pub fn output_set(
         &mut self,
@@ -214,6 +221,7 @@ impl Uwc {
         mode: Option<(i32, i32, Option<f64>)>,
         scale: Option<f64>,
         position: Option<(i32, i32)>,
+        vrr: Option<Vrr>,
     ) -> Result<(), String> {
         let Some(mon) = self.monitors.iter().find(|m| m.output.name() == name) else {
             return Err(format!("no output `{name}`"));
@@ -229,7 +237,7 @@ impl Uwc {
                 Some(best.map(|m| (w, h, m.refresh)).ok_or_else(|| format!("`{name}` has no {w}x{h} mode"))?)
             }
         };
-        let head = HeadConfig { monitor: name.to_string(), enabled: true, mode, transform: None, scale, position };
+        let head = HeadConfig { monitor: name.to_string(), enabled: true, mode, transform: None, scale, position, vrr };
         if self.output_management_apply(vec![head], true) {
             Ok(())
         } else {
@@ -290,6 +298,7 @@ impl Uwc {
                     transform: None,
                     position: None,
                     off: false,
+                    vrr: Vrr::Off,
                 });
                 self.config.monitors.len() - 1
             });
@@ -299,6 +308,7 @@ impl Uwc {
             c.scale = h.scale.or(c.scale);
             c.transform = h.transform.or(c.transform);
             c.position = h.position.or(c.position);
+            c.vrr = h.vrr.unwrap_or(c.vrr);
         }
         if nested {
             for h in &heads {
@@ -407,6 +417,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData, Uwc> for Uwc {
                     transform: None,
                     scale: None,
                     position: None,
+                    vrr: None,
                 });
                 data_init.init(id, ConfigHeadData { heads: data.heads.clone(), index: heads.len() - 1 });
             }
@@ -419,6 +430,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData, Uwc> for Uwc {
                     transform: None,
                     scale: None,
                     position: None,
+                    vrr: None,
                 });
             }
             zwlr_output_configuration_v1::Request::Test => {
@@ -445,7 +457,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigData, Uwc> for Uwc {
 
 impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData, Uwc> for Uwc {
     fn request(
-        _: &mut Uwc,
+        state: &mut Uwc,
         _: &Client,
         _: &ZwlrOutputConfigurationHeadV1,
         request: zwlr_output_configuration_head_v1::Request,
@@ -484,7 +496,16 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigHeadData, Uwc> for Uwc {
                     entry.scale = Some(scale);
                 }
             }
-            zwlr_output_configuration_head_v1::Request::SetAdaptiveSync { .. } => {}
+            zwlr_output_configuration_head_v1::Request::SetAdaptiveSync { state: sync } => {
+                if let (WEnum::Value(sync), Some(entry)) = (sync, heads.get_mut(data.index)) {
+                    entry.vrr = Some(match (sync, state.vrr_of(&entry.monitor)) {
+                        (AdaptiveSyncState::Enabled, _) => Vrr::On,
+                        // It was told "disabled", so it changes nothing.
+                        (_, Vrr::Fullscreen) => Vrr::Fullscreen,
+                        _ => Vrr::Off,
+                    });
+                }
+            }
             _ => unreachable!(),
         }
     }

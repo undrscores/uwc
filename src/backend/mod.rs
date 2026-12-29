@@ -74,6 +74,15 @@ impl Backend {
         }
     }
 
+    /// Turn an output's variable refresh rate on or off; whether that worked, None when it has to wait.
+    pub fn set_vrr(&mut self, output: &str, on: bool) -> Option<bool> {
+        match self {
+            Backend::Headless(_) => Some(true),
+            Backend::Udev(u) => u.set_vrr(output, on),
+            _ => Some(false),
+        }
+    }
+
     pub fn config_changed(&mut self, config: &Config) {
         if let Backend::Udev(u) = self {
             u.config_changed(config);
