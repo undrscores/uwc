@@ -542,6 +542,8 @@ pub struct Monitor {
     /// Variable refresh rate: the setting (off, on, fullscreen), and whether it is on now.
     pub vrr: &'static str,
     pub vrr_active: bool,
+    /// Its frames do not wait for its refresh now: a fullscreen window is on it that `tearing` lets do so.
+    pub tearing: bool,
     /// The white a night light made of it: how much red, green and blue is left (0-1). Null without one.
     pub white_point: Option<[f64; 3]>,
     pub modes: Vec<Mode>,

@@ -82,6 +82,15 @@ impl Backend {
         }
     }
 
+    /// Whether frames can go to an output without waiting for its refresh (tearing.rs).
+    pub fn can_tear(&self, output: &str) -> bool {
+        match self {
+            Backend::Headless(_) => true,
+            Backend::Udev(u) => u.can_tear(output),
+            _ => false,
+        }
+    }
+
     /// Which lights the keyboards have on.
     pub fn set_leds(&mut self, leds: smithay::input::keyboard::LedState) {
         if let Backend::Udev(u) = self {

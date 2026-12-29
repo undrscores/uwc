@@ -383,6 +383,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
 noop!(export_manager::HyprlandToplevelExportManagerV1);
 noop!(sc_manager::ZwlrScreencopyManagerV1);
 noop!(wp_pointer_warp_v1::WpPointerWarpV1);
+noop!(wp_tearing_control_manager_v1::WpTearingControlManagerV1);
+noop!(wp_tearing_control_v1::WpTearingControlV1);
+noop!(wl_subcompositor::WlSubcompositor);
+noop!(wl_subsurface::WlSubsurface);
 noop!(wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer);
 noop!(xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1);
 

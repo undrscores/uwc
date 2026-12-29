@@ -77,6 +77,7 @@ mod switcher;
 mod sync;
 mod tablet;
 mod tags;
+mod tearing;
 mod text;
 mod tiling;
 mod timing;
@@ -345,6 +346,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             event_loop.run(None, &mut *state, |state| {
                 state.vrr_update();
+                state.tearing_update();
                 state.udev_render();
                 state.winit_wake();
                 let started = std::time::Instant::now();

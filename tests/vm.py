@@ -667,6 +667,28 @@ def shared():
     n.check("in a buffer they share", open(SHARE + "/uwc.log").read().count("the cards share a buffer"), 2)
 
 
+def tearing():
+    """Frames that do not wait for the monitor: QEMU's card cannot do that, so uwc is refused and goes on as usual."""
+    os.environ["UWC_DEBUG_TEARING"] = "1"
+    start(TWO % "" + 'rule { match title="A"; tearing "on"; }\n')
+    A, B = paint("A"), paint("B", "00ff00")
+    tears = lambda: [m["tearing"] for m in state()["monitors"]]
+    n.check("not without a fullscreen window", tears, [False, False])
+    n.cmd(f"fullscreen {A}")
+    n.check("on the monitor of the window", tears, [True, False])
+    # (The pointer is not in what is meant to be there: it goes to the other one.)
+    mouse(3000, 0)
+    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
+    n.cmd(f"focus {B}")
+    follows("with a window over it", [B], "Virtual-1", 0, "gpu")
+    for i in range(20):
+        n.cmd("timing")
+        n.cmd(f"move {B} {10 * i} 50")
+        n.need("a frame", lambda: n.cmd("timing")["draw"]["count"])
+    follows("and after moving it about", [B], "Virtual-1", 0, "gpu")
+    n.check("uwc gives up after a while", lambda: open(SHARE + "/uwc.log").read().count("No tearing, the driver keeps refusing it"), 1)
+
+
 def input():
     """Mouse, keyboard, trackpad, touchscreen, pen, lights and the lid, through libinput."""
     start('monitor "Virtual-1" { mode 1024 768 }\nmonitor "Virtual-2" { off }\n'
@@ -729,7 +751,7 @@ def input():
     n.check("and opens", said, "open")
 
 
-SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, input]}
+SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, tearing, input]}
 
 
 def inside(section):

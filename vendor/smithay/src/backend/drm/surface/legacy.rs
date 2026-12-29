@@ -87,6 +87,7 @@ pub struct LegacyDrmSurface {
     state: RwLock<State>,
     pending: RwLock<State>,
     dpms: Mutex<bool>,
+    pub(super) tearing: super::tearing::Tearing,
     pub(super) span: tracing::Span,
 }
 
@@ -116,6 +117,7 @@ impl LegacyDrmSurface {
             state: RwLock::new(state),
             pending: RwLock::new(pending),
             dpms: Mutex::new(true),
+            tearing: Default::default(),
             span,
         };
 
@@ -345,6 +347,17 @@ impl LegacyDrmSurface {
         if !*dpms {
             set_connector_state(&*self.fd, current.connectors.iter().copied(), true)?;
             *dpms = true;
+        }
+
+        // uwc: at once instead of at the next vertical blanking
+        let torn = self.tearing.wanted() && event && {
+            let flags = PageFlipFlags::EVENT | PageFlipFlags::ASYNC;
+            let flip = ControlDevice::page_flip(&*self.fd, self.crtc, framebuffer, flags, None);
+            self.tearing.tried(flip)
+        };
+        self.tearing.torn.store(torn, Ordering::Relaxed);
+        if torn {
+            return Ok(());
         }
 
         ControlDevice::page_flip(

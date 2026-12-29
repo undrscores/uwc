@@ -307,6 +307,60 @@ fn clients_can_turn_a_monitor_off_and_on() {
 }
 
 #[test]
+fn a_game_that_asks_for_it_tears() {
+    let rules = r#"rule { match title="game"; tearing "asked" }
+        rule { match title="old game"; tearing "on" }"#;
+    let mut uwc = Uwc::start("tearing", Some(rules));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let manager: wp_tearing_control_manager_v1::WpTearingControlManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let tears = |uwc: &mut Uwc| uwc.state()["monitors"][0]["tearing"].as_bool().unwrap();
+    let game = c.window("game", 300, 200);
+    let id = win(&uwc.state(), "game")["id"].clone();
+    uwc.ok(&format!("fullscreen {id}"));
+    c.sync();
+    assert!(!tears(&mut uwc), "it did not ask");
+    let control = manager.get_tearing_control(&game.surface, &qh, ());
+    control.set_presentation_hint(wp_tearing_control_v1::PresentationHint::Async);
+    c.sync();
+    assert!(!tears(&mut uwc), "from the next commit on");
+    game.surface.commit();
+    c.sync();
+    uwc.wait("it asks", |s| s["monitors"][0]["tearing"] == true);
+    uwc.ok(&format!("unfullscreen {id}"));
+    uwc.wait("not in a window", |s| s["monitors"][0]["tearing"] == false);
+    uwc.ok(&format!("fullscreen {id}"));
+    uwc.wait("fullscreen again", |s| s["monitors"][0]["tearing"] == true);
+    control.destroy();
+    game.surface.commit();
+    c.sync();
+    uwc.wait("no longer asked", |s| s["monitors"][0]["tearing"] == false);
+
+    // The hint of a part of the window counts, and a window without a rule does not get it.
+    let part = c.app.compositor.create_surface(&qh, ());
+    let subcompositor: wl_subcompositor::WlSubcompositor = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let sub = subcompositor.get_subsurface(&part, &game.surface, &qh, ());
+    sub.set_desync();
+    let again = manager.get_tearing_control(&part, &qh, ());
+    again.set_presentation_hint(wp_tearing_control_v1::PresentationHint::Async);
+    part.commit();
+    game.surface.commit();
+    c.sync();
+    uwc.wait("a part of it", |s| s["monitors"][0]["tearing"] == true);
+    let _plain = c.window("plain", 300, 200);
+    let id = win(&uwc.state(), "plain")["id"].clone();
+    uwc.ok(&format!("fullscreen {id}"));
+    uwc.wait("under another", |s| s["monitors"][0]["tearing"] == false);
+    let _old = c.window("old game", 300, 200);
+    let id = win(&uwc.state(), "old game")["id"].clone();
+    uwc.ok(&format!("fullscreen {id}"));
+    uwc.wait("without asking", |s| s["monitors"][0]["tearing"] == true);
+
+    manager.get_tearing_control(&part, &qh, ());
+    assert!(c.queue.roundtrip(&mut c.app).is_err(), "one for each surface");
+}
+
+#[test]
 fn a_monitor_has_a_variable_refresh_rate_when_asked() {
     let mut uwc = Uwc::start_full(
         "vrr",
