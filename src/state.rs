@@ -1849,6 +1849,7 @@ impl Uwc {
 
     /// Move a window to canvas position `x`, `y`. A pinned window goes where that is on screen now.
     pub fn move_client(&mut self, id: u32, x: f64, y: f64) {
+        let (x, y) = crate::canvas::on_canvas((x, y));
         if let Some(i) = self.client_index(id) {
             if self.clients[i].pin.is_some() {
                 let s = self.viewport().canvas_to_screen((x, y));

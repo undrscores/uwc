@@ -3,6 +3,7 @@
 
 use smithay::{
     backend::{
+        egl::EGLContext,
         renderer::{damage::OutputDamageTracker, gles::GlesRenderer, ImportDma},
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
@@ -66,6 +67,19 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Resul
     Ok(())
 }
 
+impl WinitData {
+    /// Draw to the window again. Drawing into a texture (blur, captures) leaves the GL context on that, and EGL
+    /// neither tells the age of a window's buffer nor swaps it while the context is elsewhere: the frame was lost.
+    fn show_on_window(&mut self) {
+        let context = self.backend.renderer().egl_context() as *const EGLContext;
+        // SAFETY: the context belongs to the renderer, which `self` owns and nothing here touches; it is only used
+        // on this thread.
+        if let Err(e) = unsafe { (*context).make_current_with_surface(self.backend.egl_surface()) } {
+            tracing::error!("window surface: {e}");
+        }
+    }
+}
+
 impl Uwc {
     fn winit_redraw(&mut self) {
         // Check before taking: a failed match must not leave the backend taken.
@@ -74,6 +88,7 @@ impl Uwc {
         }
         let Backend::Winit(mut w) = std::mem::take(&mut self.backend) else { unreachable!() };
         if std::mem::take(&mut self.redraw) {
+            w.show_on_window();
             let age = w.backend.buffer_age().unwrap_or(0);
             let damage = match w.backend.bind() {
                 Ok((renderer, mut fb)) => {
@@ -96,6 +111,7 @@ impl Uwc {
                     None
                 }
             };
+            w.show_on_window();
             if let Err(e) = w.backend.submit(damage.as_deref()) {
                 tracing::error!("submit: {e}");
             }

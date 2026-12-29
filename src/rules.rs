@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::{
-    canvas::TAGCOUNT,
+    canvas::{EDGE, TAGCOUNT},
     config::{parse_color, range, Color, Gradient},
     kdl::{Node, Val},
 };
@@ -385,7 +385,7 @@ impl Open {
                 }
                 "position" => {
                     let [x, y] = nums()?[..] else { bail!("position needs x and y") };
-                    o.position = Some((range(x, -1e9, 1e9)?, range(y, -1e9, 1e9)?));
+                    o.position = Some((range(x, -EDGE, EDGE)?, range(y, -EDGE, EDGE)?));
                 }
                 "pinned" => o.pinned = flag()?,
                 "fullscreen" => o.fullscreen = flag()?,
