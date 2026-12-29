@@ -68,6 +68,13 @@ options {
     // rule, for a password manager or private chats: rule { match app-id="org.keepassxc.KeePassXC"; hide-from-capture true }
     // Window previews in bars are captures too. The window's title is not hidden.
     hide-from-capture false
+    // Tearing: the frames of a fullscreen window go to the monitor the moment they are done, not at its next refresh.
+    // That is the least delay between mouse and screen, but the picture can show parts of two frames. "asked" is for
+    // windows that ask for it, as most games do with their vsync off; "on" also for those that do not. Meant for a rule:
+    //   rule { match app-id="steam_app_*"; tearing "asked" }
+    // Real session only, and only with a driver that can (Linux 6.8 or newer); `uwc msg state` says for each monitor
+    // whether it is `tearing` now.
+    tearing "off"               // "off", "asked" or "on"
     // Swallowing: a program started from a terminal takes the terminal's place until it closes. For a rule on your
     // terminal: rule { match app-id="foot"; swallow true }. A program that should open next to it as before:
     // rule { match app-id="mpv"; open { swallow false } }. The terminal is minimized meanwhile: Mod+Shift+Y brings it
@@ -233,6 +240,14 @@ options {
 //                                // would overlap are pushed to the right; the pointer steps over gaps
 //     vrr "fullscreen"           // variable refresh rate (FreeSync, G-Sync): off, on, or only while a fullscreen
 //                                // window is on it, which spares monitors that flicker with it (`uwc msg vrr OUTPUT on`)
+//     hdr                        // HDR mode (`uwc msg hdr OUTPUT on`, the action toggle-hdr): films and games that
+//                                // are made for it get their brightest parts, the rest looks as it did. Only on the
+//                                // video card that draws. New, and not tried on a real monitor yet
+//     hdr-white 203              // how bright white is in it, in cd/m² (40-10000): the brightness of your desktop
+//     hdr-peak 1000              // the brightest it can, if the monitor does not say or is wrong about it
+//     mirror "HDMI-A-1"          // show what that monitor shows, as large as it fits, instead of a part of the canvas
+//                                // of its own. Without that one it is a monitor like any other
+//                                // (`uwc msg mirror OUTPUT OTHER`, or `OUTPUT off`)
 //     off                        // don't use this output
 // }
 
@@ -360,13 +375,21 @@ options {
 // A key goes by what is on it, or else by what it gives with the modifiers held: `Mod+Shift+1` and `Mod+Shift+exclam`
 // are one key (if both have a bind, the first runs), and `KP_1` is there with Num Lock on.
 // `allow-when-locked=true` before the braces: the bind also works on a locked screen (only spawn, spawn-sh,
-// next-layout and power-off-monitors). `repeat=true` or `repeat=false`: whether it runs again and again while the key is held, at
-// the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows, scale-window and
-// tile-ratio repeat by themselves.
+// next-layout, power-off-monitors and global-shortcut). `repeat=true` or `repeat=false`: whether it runs again and again
+// while the key is held, at the rate of input { keyboard { repeat-rate } }. Panning, zooming, moving and resizing windows,
+// scale-window and tile-ratio repeat by themselves.
 // A modifier alone is a tap: `Mod { spawn "fuzzel"; }` runs when Super is let go and nothing else was pressed,
 // clicked or scrolled meanwhile. `on-release=true` does it for any key, whatever happened since; for push to talk:
 //     F13 { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 0"; }
 //     F13 on-release=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ 1"; }
+//
+// Programs that do not have the keyboard, for as long as the key (or mouse button) is held:
+//     F10 { global-shortcut "*discord*" "*"; }  // what a program offers itself: its app-id and the shortcut, both may
+//                                               // have * and ?. `uwc msg shortcuts` lists what is there now.
+//     Mod+MouseForward { send-key "Ctrl+F9" "com.obsproject.Studio"; }  // any other: the key goes to its window
+// A program offers shortcuts over hyprland-global-shortcuts (Quickshell) or, like browsers and Electron, through the
+// portal, which needs the package xdg-desktop-portal-hyprland (INSTALL.md). send-key needs a window; an X11 program
+// gets the key together with the X11 window that has the focus, if one has.
 binds {
     Mod+T title="Terminal" { spawn "foot"; }
     Mod+Return title="Terminal" { spawn "foot"; }
@@ -496,6 +519,7 @@ binds {
 
     Mod+R { enter-mode "resize"; }      // see `mode` below
     Mod+Shift+P allow-when-locked=true { power-off-monitors; } // until the next input (wake-on-input)
+    XF86Display title="Same picture on all monitors, or not" { mirror-monitors; } // all others show the current one
 
     // Media keys: volume (wireplumber), player (playerctl), backlight (brightnessctl). Each does nothing without
     // its program.

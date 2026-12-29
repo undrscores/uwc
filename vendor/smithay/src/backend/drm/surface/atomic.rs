@@ -34,7 +34,7 @@ use crate::{
 
 use tracing::{debug, info, info_span, instrument, trace, warn};
 
-use super::{PlaneConfig, PlaneState, VrrSupport};
+use super::{tearing::Tearing, PlaneConfig, PlaneState, VrrSupport};
 
 #[derive(Debug, Clone)]
 pub struct State {
@@ -171,7 +171,40 @@ pub struct AtomicDrmSurface {
     prop_mapping: Arc<RwLock<PropMapping>>,
     state: RwLock<State>,
     pending: RwLock<State>,
+    pub(super) tearing: Tearing,
+    // what is on the planes, when that is known
+    shown: Mutex<Option<Vec<Shown>>>,
     pub(super) span: tracing::Span,
+}
+
+/// uwc: what a plane shows
+#[derive(Debug, PartialEq)]
+struct Shown {
+    plane: plane::Handle,
+    src: Rectangle<f64, crate::utils::Buffer>,
+    dst: Rectangle<i32, crate::utils::Physical>,
+    transform: Transform,
+    alpha: f32,
+    fb: framebuffer::Handle,
+}
+
+impl Shown {
+    fn of(planes: &[PlaneState<'_>]) -> Vec<Shown> {
+        planes
+            .iter()
+            .filter_map(|p| {
+                let c = p.config.as_ref()?;
+                Some(Shown {
+                    plane: p.handle,
+                    src: c.src,
+                    dst: c.dst,
+                    transform: c.transform,
+                    alpha: c.alpha,
+                    fb: c.fb,
+                })
+            })
+            .collect()
+    }
 }
 
 impl AtomicDrmSurface {
@@ -218,6 +251,8 @@ impl AtomicDrmSurface {
             prop_mapping,
             state: RwLock::new(state),
             pending: RwLock::new(pending),
+            tearing: Tearing::default(),
+            shown: Mutex::new(None),
             span,
         };
 
@@ -662,6 +697,7 @@ impl AtomicDrmSurface {
                 .is_ok()
             {
                 current.vrr = value;
+                *self.shown.lock().unwrap() = None;
                 pending.vrr = value;
                 return Ok(());
             }
@@ -839,6 +875,7 @@ impl AtomicDrmSurface {
 
         if result.is_ok() {
             *current = pending.clone();
+            *self.shown.lock().unwrap() = None;
             for plane in planes.iter() {
                 if plane.config.is_some() {
                     used_planes.insert(plane.handle);
@@ -867,6 +904,23 @@ impl AtomicDrmSurface {
 
         // page flips work just like commits with fewer parameters..
         let prop_mapping = self.prop_mapping.read().unwrap();
+
+        // uwc: at once instead of at the next vertical blanking. The kernel only takes that when nothing changes but
+        // what the primary plane shows; with anything else, or when the driver refuses, it is an ordinary flip.
+        let shown = Shown::of(&planes);
+        if self.tearing.wanted() && event {
+            if let Some(req) = self.only_new_content(&prop_mapping, &planes, &shown)? {
+                let flags = AtomicCommitFlags::PAGE_FLIP_EVENT
+                    | AtomicCommitFlags::NONBLOCK
+                    | AtomicCommitFlags::PAGE_FLIP_ASYNC;
+                if self.tearing.tried(self.fd.atomic_commit(flags, req)) {
+                    *self.shown.lock().unwrap() = Some(shown);
+                    self.tearing.torn.store(true, Ordering::Relaxed);
+                    return Ok(());
+                }
+            }
+        }
+        self.tearing.torn.store(false, Ordering::Relaxed);
         let req = AtomicRequest::build_request(
             &prop_mapping,
             self.crtc,
@@ -900,6 +954,7 @@ impl AtomicDrmSurface {
             });
 
         if res.is_ok() {
+            *self.shown.lock().unwrap() = Some(shown);
             for plane in planes.iter() {
                 if plane.config.is_some() {
                     used_planes.insert(plane.handle);
@@ -910,6 +965,34 @@ impl AtomicDrmSurface {
         }
 
         res
+    }
+
+    /// uwc: the request that puts another picture on the primary plane, if that is all there is to `planes`.
+    fn only_new_content(
+        &self,
+        mapping: &PropMapping,
+        planes: &[PlaneState<'_>],
+        new: &[Shown],
+    ) -> Result<Option<AtomicModeReq>, Error> {
+        let old = self.shown.lock().unwrap();
+        let Some(old) = old.as_deref() else { return Ok(None) };
+        let same = |a: &Shown, b: &Shown| {
+            (a.plane, a.src, a.dst, a.transform, a.alpha) == (b.plane, b.src, b.dst, b.transform, b.alpha)
+                && (a.fb == b.fb || a.plane == self.plane)
+        };
+        if old.len() != new.len() || !old.iter().zip(new).all(|(a, b)| same(a, b)) {
+            return Ok(None);
+        }
+        let primary = planes.iter().find(|p| p.handle == self.plane);
+        let Some(config) = primary.and_then(|p| p.config.as_ref()) else { return Ok(None) };
+        let mut req = AtomicModeReq::new();
+        let fb = property::Value::Framebuffer(Some(config.fb));
+        req.add_property(self.plane, mapping.plane_prop_handle(self.plane, "FB_ID")?, fb);
+        if let Some(fence) = config.fence.as_ref() {
+            let fence = property::Value::SignedRange(fence.as_raw_fd() as i64);
+            req.add_property(self.plane, mapping.plane_prop_handle(self.plane, "IN_FENCE_FD")?, fence);
+        }
+        Ok(Some(req))
     }
 
     // this helper function disconnects the plane.
@@ -939,6 +1022,7 @@ impl AtomicDrmSurface {
 
         if result.is_ok() {
             self.used_planes.lock().unwrap().remove(&plane);
+            *self.shown.lock().unwrap() = None;
         }
 
         result
@@ -981,6 +1065,7 @@ impl AtomicDrmSurface {
 
         if res.is_ok() {
             self.used_planes.lock().unwrap().clear();
+            *self.shown.lock().unwrap() = None;
             self.state.write().unwrap().clear();
         }
 
@@ -991,6 +1076,7 @@ impl AtomicDrmSurface {
         &self,
         fd: Option<&B>,
     ) -> Result<(), Error> {
+        *self.shown.lock().unwrap() = None;
         *self.state.write().unwrap() = if let Some(fd) = fd {
             State::current_state(fd, self.crtc, &mut self.prop_mapping.write().unwrap())?
         } else {

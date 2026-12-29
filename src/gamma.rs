@@ -39,16 +39,25 @@ impl Uwc {
         Some(std::array::from_fn(|i| ramps[(i + 1) * c.size - 1] as f64 / u16::MAX as f64))
     }
 
+    /// Set the color ramps of an output. In HDR mode its numbers are amounts of light, which ramps would spoil: there
+    /// the picture is made warmer itself (hdr.rs).
+    fn set_ramps(&mut self, output: &str, ramps: Option<&[u16]>) -> bool {
+        let hdr = self.monitors.iter().any(|m| m.output.name() == output && m.hdr.on.is_some());
+        if hdr {
+            self.damage();
+        }
+        self.backend.set_gamma(output, ramps.filter(|_| !hdr))
+    }
+
     /// The output came (back), or its hardware lost what it was told: set its ramps again.
     pub fn gamma_restore(&mut self, output: &str) {
         let Some(i) = self.outputs.gamma.iter().position(|c| c.output == output) else {
-            self.backend.set_gamma(output, None);
+            self.set_ramps(output, None);
             return;
         };
         let c = &self.outputs.gamma[i];
-        if self.backend.gamma_size(output) != Some(c.size)
-            || c.ramps.as_ref().is_some_and(|r| !self.backend.set_gamma(output, Some(r)))
-        {
+        let (size, ramps) = (c.size, c.ramps.clone());
+        if self.backend.gamma_size(output) != Some(size) || ramps.is_some_and(|r| !self.set_ramps(output, Some(&r))) {
             self.outputs.gamma.remove(i).resource.failed();
         }
     }
@@ -134,7 +143,8 @@ impl Dispatch<ZwlrGammaControlV1, ()> for Uwc {
             resource.post_error(zwlr_gamma_control_v1::Error::InvalidGamma, "not three ramps of the size told");
             return;
         };
-        if state.backend.set_gamma(&state.outputs.gamma[i].output, Some(&ramps)) {
+        let output = state.outputs.gamma[i].output.clone();
+        if state.set_ramps(&output, Some(&ramps)) {
             state.outputs.gamma[i].ramps = Some(ramps);
         } else {
             state.outputs.gamma.remove(i).resource.failed();
@@ -145,7 +155,7 @@ impl Dispatch<ZwlrGammaControlV1, ()> for Uwc {
     fn destroyed(state: &mut Uwc, _: ClientId, resource: &ZwlrGammaControlV1, _: &()) {
         if let Some(i) = state.outputs.gamma.iter().position(|c| c.resource == *resource) {
             let c = state.outputs.gamma.remove(i);
-            state.backend.set_gamma(&c.output, None);
+            state.set_ramps(&c.output, None);
             state.ipc.dirty = true;
         }
     }

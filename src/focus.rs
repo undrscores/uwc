@@ -10,7 +10,7 @@ use smithay::{
         keyboard::{KeyboardTarget, KeysymHandle, ModifiersState},
         Seat,
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{backend::ClientId, protocol::wl_surface::WlSurface, Resource},
     utils::{IsAlive, Logical, Point, Rectangle, Serial},
     wayland::seat::WaylandFocus,
     xwayland::X11Surface,
@@ -28,6 +28,11 @@ pub struct KeyTarget {
 impl KeyTarget {
     pub fn new(surface: WlSurface, x11: Option<&X11Surface>) -> KeyTarget {
         KeyTarget { surface, x11: x11.map(|x| Box::new(x.clone())) }
+    }
+
+    /// The program it belongs to.
+    pub fn client(&self) -> Option<ClientId> {
+        Some(Resource::client(&self.surface)?.id())
     }
 }
 

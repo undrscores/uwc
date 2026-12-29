@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARE = "/uwc-vm"   # in the machine: the directory it shares with vm.py
-TWO_CARDS = ["cards", "swapped", "chosen"]   # sections with a second video card
+TWO_CARDS = ["cards", "swapped", "chosen", "mirrored"]   # sections with a second video card
 LIMIT = 240         # seconds for a section
 MODULES = ["virtio_pci", "9pnet_virtio", "9p", "overlay", "virtio_input", "evdev", "uinput", "virtio_gpu"]
 INIT = f"""#!/bin/busybox sh
@@ -100,8 +100,10 @@ echo o > /proc/sysrq-trigger; sleep 60
         with open(share + "/initrd", "wb") as f:
             f.write(initrd)
         shared = lambda path, tag, more="": ["-virtfs", f"local,path={path},mount_tag={tag},security_model=none,multidevs=remap{more}"]
+        # (QEMU 8.2 gets AVX wrong when it emulates it: Mesa's scaled pictures come out with a grid over them.)
+        cpu = "max,-avx,-avx2,-fma,-f16c"
         self.process = subprocess.Popen([
-            "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm", "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2",
+            "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm", "-accel", "tcg,thread=multi", "-cpu", cpu, "-smp", "2",
             "-m", "3G", "-nic", "none", "-display", "none", "-vga", "none", "-no-reboot",
             "-kernel", kernel, "-initrd", share + "/initrd",
             "-append", "console=ttyS0 quiet panic=-1 mitigations=off video=Virtual-2:800x600e",
@@ -426,6 +428,7 @@ def outputs():
     n.check("a scale of 2", lambda: monitors()["Virtual-1"], (512, 384))
     draws("is drawn", 0)
     n.check("a mode it does not have", "error" in n.cmd("mode Virtual-1 1234 567"))
+    n.check("no HDR mode either", "error" in n.cmd("hdr Virtual-1 on"))
     configure(TWO % '; transform "90"')
     n.check("one is turned", lambda: monitors()["Virtual-2"], (600, 800))
     draws("its picture is not", 1)
@@ -667,6 +670,103 @@ def shared():
     n.check("in a buffer they share", open(SHARE + "/uwc.log").read().count("the cards share a buffer"), 2)
 
 
+def mirrored():
+    """One monitor shows what the other shows, and so does one on another card."""
+    from PIL import Image, ImageChops, ImageStat
+    same = 'monitor "Virtual-%d" { mirror "Virtual-%d" }\n'
+    start('monitor "Virtual-1" { mode 1024 768 }\nmonitor "Virtual-2" { mode 1024 768; mirror "Virtual-1" }\n' + same % (3, 1))
+    windows = [paint("A"), paint("B", "00ff00")]
+    n.check("one monitor", monitors, {"Virtual-1": (1024, 768)})
+    n.check("that two others show", lambda: sorted(state()["monitors"][0]["mirrors"]), ["Virtual-2", "Virtual-3"])
+    mouse(-5000, -5000)
+
+    def picture(card, head):
+        outside("screendump", filename=f"{card}{head}.ppm", device=card, head=head)
+        return Image.open(f"{SHARE}/{card}{head}.ppm").convert("RGB")
+
+    def differs(a, b):
+        return max(high for _, high in ImageChops.difference(a, b).getextrema())
+    for x, y in [(10, 10), (300, 200), (500, 400)]:
+        for i, w in enumerate(windows):
+            n.cmd(f"move {w} {x + 90 * i} {y + 40 * i}")
+        n.check(f"the same, windows at {x},{y}", lambda: differs(picture("gpu", 0), picture("gpu", 1)) <= 2)
+        # The small one: about the same as the large one made smaller.
+        small = lambda: ImageStat.Stat(ImageChops.difference(picture("gpu", 0).resize((640, 480), Image.BILINEAR), picture("gpu2", 0)))
+        n.check("and smaller on the other card", lambda: max(small().mean) < 2)
+    # Another shape: black at the sides.
+    configure(f'monitor "Virtual-1" {{ mode 800 600; transform "90" }}\nmonitor "Virtual-2" {{ mode 1024 768; mirror "Virtual-1" }}\n')
+    n.check("turned, and one is a monitor again", monitors, {"Virtual-1": (600, 800), "Virtual-3": (640, 480)})
+    n.cmd("home")
+    want = lambda: picture("gpu", 0).rotate(270, expand=True).resize((576, 768), Image.BILINEAR)
+    n.check("upright on the other", lambda: max(ImageStat.Stat(ImageChops.difference(want(), picture("gpu", 1).crop((224, 0, 800, 768)))).mean) < 2)
+    n.check("with black next to it", lambda: picture("gpu", 1).crop((0, 0, 220, 768)).getcolors(), [(220 * 768, (0, 0, 0))])
+    n.cmd("dpms off Virtual-1")
+    n.check("both go blank", lambda: open("/sys/class/drm/card0-Virtual-2/dpms").read().strip(), "Off")
+    n.cmd("dpms on Virtual-1")
+    n.check("and wake up", lambda: len(picture("gpu", 1).getcolors(1 << 20)) > 2)
+    plug(1, False)
+    n.check("without the one it mirrors it is a monitor", lambda: sorted(monitors()), ["Virtual-2", "Virtual-3"])
+    plug(1, True)
+    n.check("and mirrors again when that is back", lambda: sorted(monitors()), ["Virtual-1", "Virtual-3"])
+    n.cmd("mirror Virtual-2 off")
+    n.check("two monitors on the card", lambda: len(monitors()), 3)
+
+
+def tearing():
+    """Frames that do not wait for the monitor: QEMU's card cannot do that, so uwc is refused and goes on as usual."""
+    os.environ["UWC_DEBUG_TEARING"] = "1"
+    start(TWO % "" + 'rule { match title="A"; tearing "on"; }\n')
+    A, B = paint("A"), paint("B", "00ff00")
+    tears = lambda: [m["tearing"] for m in state()["monitors"]]
+    n.check("not without a fullscreen window", tears, [False, False])
+    n.cmd(f"fullscreen {A}")
+    n.check("on the monitor of the window", tears, [True, False])
+    # (The pointer is not in what is meant to be there: it goes to the other one.)
+    mouse(3000, 0)
+    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
+    n.cmd(f"focus {B}")
+    follows("with a window over it", [B], "Virtual-1", 0, "gpu")
+    for i in range(20):
+        n.cmd("timing")
+        n.cmd(f"move {B} {10 * i} 50")
+        n.need("a frame", lambda: n.cmd("timing")["draw"]["count"])
+    follows("and after moving it about", [B], "Virtual-1", 0, "gpu")
+    n.check("uwc gives up after a while", lambda: open(SHARE + "/uwc.log").read().count("No tearing, the driver keeps refusing it"), 1)
+
+
+def hdr():
+    """A monitor in HDR mode: what it gets, for there is none here that takes it."""
+    os.environ["UWC_DEBUG_HDR"] = "1"
+    start(TWO % "")
+    paint("A")
+    draws("a window", 0)
+    # That red and green in the numbers of HDR10 (tests/nested.py works them out).
+    red, green = (136, 83, 56), (119, 146, 89)
+
+    def much(head, colour):
+        from PIL import Image
+        outside("screendump", filename=f"hdr{head}.ppm", device="gpu", head=head)
+        with Image.open(f"{SHARE}/hdr{head}.ppm") as im:
+            small = im.convert("RGB").resize((im.width // 8, im.height // 8), Image.NEAREST)
+            return sum(k for k, p in small.getcolors(1 << 20) if all(abs(a - b) <= 2 for a, b in zip(p, colour))) > 50
+    n.check("on", n.cmd("hdr Virtual-1 on").get("error"), None)
+    mode = lambda i: state()["monitors"][i]["hdr"]
+    n.check("the mode", lambda: mode(0) is not None and mode(1) is None)
+    n.check("its red is another number", lambda: much(0, red))
+    n.check("the other monitor is as it was", lambda: much(1, RED))
+    paint("B", "00ff00")
+    n.check("what is new is drawn too", lambda: much(0, green))
+    terminal(3)
+    n.need("the other terminal", lambda: in_front() == "tty3")
+    terminal(1)
+    n.check("the mode is there after another terminal", lambda: mode(0) is not None)
+    n.cmd("mode Virtual-1 800 600")
+    n.check("and in another mode", lambda: monitors()["Virtual-1"], (800, 600))
+    n.check("which is drawn", lambda: much(0, green))
+    n.cmd("hdr Virtual-1 off")
+    draws("off", 0, GREEN, (800, 600))
+
+
 def input():
     """Mouse, keyboard, trackpad, touchscreen, pen, lights and the lid, through libinput."""
     start('monitor "Virtual-1" { mode 1024 768 }\nmonitor "Virtual-2" { off }\n'
@@ -729,7 +829,7 @@ def input():
     n.check("and opens", said, "open")
 
 
-SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, input]}
+SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, hdr, input]}
 
 
 def inside(section):

@@ -36,18 +36,26 @@ impl Uwc {
         }
         let super::Backend::Headless(mut outs) = std::mem::take(&mut self.backend) else { unreachable!() };
         self.away.off.clear();
+        self.away.mirrors.clear();
+        let monitors = self.config.monitors.clone();
+        let is_off = |name: &str| monitors.iter().any(|c| c.name == name && c.off);
+        let on: Vec<String> = outs.iter().map(|o| o.output.name()).filter(|name| !is_off(name)).collect();
         for o in &mut outs {
             let name = o.output.name();
-            let cfg = self.config.monitors.iter().find(|c| c.name == name).cloned();
-            if cfg.as_ref().is_some_and(|c| c.off) {
+            let cfg = monitors.iter().find(|c| c.name == name);
+            let mirrors = crate::mirror::source(&monitors, &on, &name);
+            if is_off(&name) || mirrors.is_some() {
                 if let Some(g) = o.global.take() {
                     self.retire_global(g);
                 }
-                self.away.off.push(o.output.clone());
+                match mirrors {
+                    Some(of) => self.away.mirrors.push((o.output.clone(), of)),
+                    None => self.away.off.push(o.output.clone()),
+                }
                 self.remove_monitor(&name);
                 continue;
             }
-            let (scale, transform) = (cfg.as_ref().and_then(|c| c.scale), cfg.as_ref().and_then(|c| c.transform));
+            let (scale, transform) = (cfg.and_then(|c| c.scale), cfg.and_then(|c| c.transform));
             self.set_output_state(&o.output, Some(scale.unwrap_or(1.0)), Some(transform.unwrap_or(Transform::Normal)));
             if o.global.is_none() {
                 o.global = Some(o.output.create_global::<Uwc>(&self.display_handle));

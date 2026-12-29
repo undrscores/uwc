@@ -383,6 +383,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
 noop!(export_manager::HyprlandToplevelExportManagerV1);
 noop!(sc_manager::ZwlrScreencopyManagerV1);
 noop!(wp_pointer_warp_v1::WpPointerWarpV1);
+noop!(wp_tearing_control_manager_v1::WpTearingControlManagerV1);
+noop!(wp_tearing_control_v1::WpTearingControlV1);
+noop!(wl_subcompositor::WlSubcompositor);
+noop!(wl_subsurface::WlSubsurface);
 noop!(wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer);
 noop!(xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1);
 
@@ -800,5 +804,24 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ()> for App {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = e {
             app.frac = Some(scale);
         }
+    }
+}
+
+noop!(shortcuts::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1);
+
+impl Dispatch<shortcuts::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1, String> for App {
+    fn event(
+        app: &mut Self,
+        _: &shortcuts::hyprland_global_shortcut_v1::HyprlandGlobalShortcutV1,
+        e: shortcuts::hyprland_global_shortcut_v1::Event,
+        id: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use shortcuts::hyprland_global_shortcut_v1::Event as E;
+        app.shortcuts.push(match e {
+            E::Pressed { .. } => format!("+{id}"),
+            E::Released { .. } => format!("-{id}"),
+        });
     }
 }

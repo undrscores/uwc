@@ -480,3 +480,145 @@ fn binds_go_by_what_a_key_is_with_its_modifiers_too() {
     assert_eq!(press(&[num_lock], kp_1), 5);
     assert_eq!(press(&[logo, shift], two), 6, "what is on the key goes first");
 }
+
+#[test]
+fn a_program_in_the_background_does_what_it_offers() {
+    let mut uwc = Uwc::start(
+        "shortcuts",
+        Some(
+            "binds {\n Super+A { global-shortcut \"*discord*\" \"talk\" }\n \
+             F9 allow-when-locked=true { global-shortcut \"obs\" \"record\" }\n \
+             Super+MouseBack { global-shortcut \"obs\" \"record\" }\n}\noptions { open-ms 0 }",
+        ),
+    );
+    assert!(uwc.state()["config_error"].is_null(), "{}", uwc.state()["config_error"]);
+    let mut game = uwc.connect();
+    game.keyboard();
+    let _w = game.window("Game", 200, 150);
+    let mut c = uwc.connect();
+    let talk = c.offer("com.discord.App", "talk", "Push to talk", "CTRL+space");
+    let _record = c.offer("obs", "record", "Start recording", "");
+    let _idle = c.offer("obs", "stop", "Stop recording", "");
+    let list = uwc.cmd("shortcuts");
+    assert_eq!(
+        list["shortcuts"][0],
+        serde_json::json!({"app_id": "com.discord.App", "id": "talk", "description": "Push to talk",
+            "trigger": "CTRL+space", "bound": true})
+    );
+    let bound = |v: &Value| v["shortcuts"].as_array().unwrap().iter().map(|s| s["bound"] == true).collect::<Vec<_>>();
+    assert_eq!(bound(&list), [true, true, false]);
+    game.key_log();
+    // For as long as the key is down, whatever becomes of the modifier, and the game never hears of the key.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_A}"));
+    assert_eq!(c.shortcut_log(), ["+talk"]);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert!(c.shortcut_log().is_empty(), "the key is still down");
+    uwc.ok(&format!("key up {K_A}"));
+    assert_eq!(c.shortcut_log(), ["-talk"]);
+    let log = game.key_log();
+    assert!(!log.iter().any(|l| l.ends_with(&format!(" {K_A}")) || l == "leave"), "{log:?}");
+    // From a script, and on a locked screen when the bind says so.
+    uwc.ok("action global-shortcut obs stop");
+    assert_eq!(c.shortcut_log(), ["+stop", "-stop"]);
+    let mut locker = uwc.connect();
+    let output = locker.bind_output();
+    let _lock = locker.lock(&output);
+    locker.wait_lock("locked");
+    uwc.tap(67);
+    assert_eq!(c.shortcut_log(), ["+record", "-record"]);
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.tap(K_A);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    assert!(c.shortcut_log().is_empty(), "nothing else works on a locked screen");
+    talk.destroy();
+    c.sync();
+    assert_eq!(uwc.cmd("shortcuts")["shortcuts"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_shortcut_that_goes_away_while_it_is_held_does_no_harm() {
+    let mut uwc = Uwc::start(
+        "shortcut-gone",
+        Some("binds { Super+A { global-shortcut \"*\" \"talk\" } }\noptions { open-ms 0 }"),
+    );
+    let mut c = uwc.connect();
+    let talk = c.offer("a", "talk", "", "");
+    let mut other = uwc.connect();
+    let _same = other.offer("a", "talk", "", "");
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_A}"));
+    assert_eq!((c.shortcut_log(), other.shortcut_log()), (vec!["+talk".to_string()], vec!["+talk".to_string()]));
+    talk.destroy();
+    c.sync();
+    drop(c);
+    uwc.ok(&format!("key up {K_A}"));
+    assert_eq!(other.shortcut_log(), ["-talk"]);
+}
+
+#[test]
+fn a_key_can_go_to_a_window_that_does_not_have_the_keyboard() {
+    let mut uwc = Uwc::start(
+        "send-key",
+        Some("binds { Super+A { send-key \"Ctrl+M\" \"call*\" } }\noptions { open-ms 0; sloppy-focus false }"),
+    );
+    assert!(uwc.state()["config_error"].is_null(), "{}", uwc.state()["config_error"]);
+    const K_M: u32 = 50;
+    const K_CTRL: u32 = 29;
+    let mut call = uwc.connect();
+    call.keyboard();
+    let w = call.window("Call", 200, 150);
+    w.toplevel.set_app_id("caller".into());
+    call.sync();
+    let mut game = uwc.connect();
+    game.keyboard();
+    let _g = game.window("Game", 200, 150);
+    game.sync();
+    call.key_log();
+    game.key_log();
+    let id = |s: &Value, t| win(s, t)["id"].as_u64().unwrap();
+    let s = uwc.state();
+    let (caller, player) = (id(&s, "Call"), id(&s, "Game"));
+    uwc.ok(&format!("focus {player}"));
+    call.key_log();
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_A}"));
+    let sent = ["enter", &format!("down {K_CTRL}"), "mods 0x4", &format!("down {K_M}")];
+    assert_eq!(call.key_log(), sent);
+    uwc.ok(&format!("key up {K_A}"));
+    let ended = [&format!("up {K_M}"), &format!("up {K_CTRL}"), "mods 0x0", "leave"];
+    assert_eq!(call.key_log(), ended);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    let log = game.key_log();
+    assert!(!log.iter().any(|l| l == "leave" || l.starts_with("down") && l.ends_with(&format!(" {K_A}"))), "{log:?}");
+    assert_eq!(win(&uwc.state(), "Game")["focused"], true, "the focus stays where it is");
+    // Focused while the key is down: it hears that the loan ends before it gets the keyboard for itself.
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_A}"));
+    uwc.ok(&format!("focus {caller}"));
+    let log = call.key_log();
+    let words: Vec<&str> = log.iter().map(|l| l.split(' ').next().unwrap()).collect();
+    assert_eq!(words, ["enter", "down", "mods", "down", "up", "up", "mods", "leave", "enter", "mods"], "{log:?}");
+    uwc.ok(&format!("key up {K_A}"));
+    // It has the keyboard now, and Super is down.
+    uwc.ok(&format!("key down {K_A}"));
+    uwc.ok(&format!("key up {K_A}"));
+    let log = call.key_log();
+    let want = [
+        format!("down {K_CTRL}"),
+        "mods 0x4".into(),
+        format!("down {K_M}"),
+        format!("up {K_M}"),
+        format!("up {K_CTRL}"),
+        "mods 0x40".into(),
+    ];
+    assert_eq!(log, want);
+    // Typing into a window is not for scripts.
+    let refused = uwc.cmd("action send-key M caller")["error"].as_str().unwrap_or_default().to_string();
+    assert!(refused.contains("config file only"), "{refused}");
+    for wrong in ["\"Mod+M\" \"caller\"", "\"M\"", "\"NoSuchKey\" \"caller\""] {
+        std::fs::write(uwc.dir.join("config.kdl"), format!("binds {{ Super+A {{ send-key {wrong} }} }}")).unwrap();
+        uwc.cmd("reload");
+        assert!(!uwc.state()["config_error"].is_null(), "{wrong}");
+    }
+}

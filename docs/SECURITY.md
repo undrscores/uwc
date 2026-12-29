@@ -18,17 +18,17 @@ does not. Report problems privately to the repository owner rather than in a pub
 - **Sandboxed apps get a restricted socket** (`wp_security_context_v1`: Flatpak, bubblewrap setups, anything that
   speaks it). A client that connected through one is not shown the privileged globals at all: layer shell, screencopy,
   both image-capture families and the toplevel lists and export, virtual keyboard and pointer, input methods, data
-  control, session lock, output, power and gamma management, workspaces, and security-context itself. It keeps what an
-  ordinary app needs (xdg-shell, seat, clipboard and drag and drop through the data device, dmabuf, ...).
-  `tests/headless/` checks the list. A **new privileged global must hide itself from sandboxed clients** (a
+  control, global shortcuts, session lock, output, power and gamma management, workspaces, and security-context itself.
+  It keeps what an ordinary app needs (xdg-shell, seat, clipboard and drag and drop through the data device, dmabuf,
+  ...). `tests/headless/` checks the list. A **new privileged global must hide itself from sandboxed clients** (a
   smithay filter, or `can_view` on the `GlobalDispatch`, with `sandbox::is_sandboxed`). Not hidden, because
   they are not dangerous enough to break apps for: idle-notify, xdg-activation, pointer constraints, shortcuts
   inhibit. Screen sharing for a sandboxed app goes through the portal, which runs outside the sandbox.
 - **The control socket** (`$XDG_RUNTIME_DIR/uwc-*.sock`, mode 0600 in a private directory) can move, resize and
   close windows and change options. It cannot run programs: hooks and key binds come from the config file only,
-  `action` refuses the ones that start something, and the commands that simulate a pen, a finger or a key need
-  `UWC_DEBUG_INPUT=1` in uwc's environment. Anything that can write your config can run commands as you, as with any
-  compositor.
+  `action` refuses the ones that start something or send a key to a window, and the commands that simulate a pen, a
+  finger or a key need `UWC_DEBUG_INPUT=1` in uwc's environment. Anything that can write your config can run commands
+  as you, as with any compositor.
 - **Xwayland** is started through smithay with no extra authority setup, so the X server's own defaults apply (I have
   not verified what they allow other local users). X11 clients can read each other's windows and keystrokes, as
   always under X. Turn it off (`xwayland false`) if you do not need X11 apps.

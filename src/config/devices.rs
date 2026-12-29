@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Result};
 use smithay::input::keyboard::xkb;
 
-use super::range;
+use super::{range, Config};
 use crate::kdl::{Node, Val};
 
 /// `input { keyboard { ... } }`. Empty strings mean "from XKB_DEFAULT_*".
@@ -129,7 +129,42 @@ pub struct MonitorConfig {
     /// The top-left corner in the global input space, logical px (else to the right of the others).
     pub position: Option<(i32, i32)>,
     pub off: bool,
+    /// The monitor whose picture it shows (mirror.rs).
+    pub mirror: Option<String>,
     pub vrr: Vrr,
+    /// HDR mode (hdr.rs), the light of white and the most there is, in cd/m².
+    pub hdr: bool,
+    pub hdr_white: Option<f64>,
+    pub hdr_peak: Option<f64>,
+}
+
+impl MonitorConfig {
+    pub fn new(name: &str) -> MonitorConfig {
+        MonitorConfig {
+            name: name.into(),
+            mode: None,
+            scale: None,
+            transform: None,
+            position: None,
+            off: false,
+            mirror: None,
+            vrr: Vrr::Off,
+            hdr: false,
+            hdr_white: None,
+            hdr_peak: None,
+        }
+    }
+}
+
+impl Config {
+    /// The settings of a monitor, to change them while running.
+    pub fn monitor_mut(&mut self, name: &str) -> &mut MonitorConfig {
+        let i = self.monitors.iter().position(|c| c.name == name).unwrap_or_else(|| {
+            self.monitors.push(MonitorConfig::new(name));
+            self.monitors.len() - 1
+        });
+        &mut self.monitors[i]
+    }
 }
 
 /// When a monitor uses a variable refresh rate (vrr.rs).
@@ -282,15 +317,7 @@ pub(super) fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
 pub(super) fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
     use smithay::utils::Transform;
     let name = n.arg_str(0).ok_or_else(|| anyhow!("monitor needs an output name, e.g. monitor \"eDP-1\""))?;
-    let mut m = MonitorConfig {
-        name: name.into(),
-        mode: None,
-        scale: None,
-        transform: None,
-        position: None,
-        off: false,
-        vrr: Vrr::Off,
-    };
+    let mut m = MonitorConfig::new(name);
     for f in &n.kids {
         let num = |i: usize| f.args.get(i).and_then(Val::as_num);
         match f.name.as_str() {
@@ -318,6 +345,10 @@ pub(super) fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
                 });
             }
             "off" => m.off = flag(f)?,
+            "mirror" => {
+                let of = f.arg_str(0).ok_or_else(|| anyhow!("mirror needs an output name, e.g. mirror \"eDP-1\""))?;
+                m.mirror = Some(of.into());
+            }
             "position" => {
                 let (Some(x), Some(y)) = (num(0), num(1)) else { bail!("position needs an x and a y") };
                 let far = crate::monitors::FAR as f64;
@@ -326,6 +357,12 @@ pub(super) fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
             "vrr" => {
                 let word = f.arg_str(0).unwrap_or("");
                 m.vrr = Vrr::parse(word).ok_or_else(|| anyhow!("unknown vrr `{word}` (off, on, fullscreen)"))?;
+            }
+            "hdr" => m.hdr = flag(f)?,
+            "hdr-white" | "hdr-peak" => {
+                let light = num(0).ok_or_else(|| anyhow!("{} needs an amount of light in cd/m²", f.name))?;
+                let light = Some(range(light, 40.0, 10000.0)?);
+                *(if f.name == "hdr-white" { &mut m.hdr_white } else { &mut m.hdr_peak }) = light;
             }
             // uwm settings for its built-in wallpaper; accepted so uwm configs load.
             "wallpaper" | "wallpaper-fit" => {}

@@ -3,6 +3,7 @@
 
 mod capture;
 mod client;
+mod color;
 mod config;
 mod drag;
 mod events;
@@ -41,7 +42,7 @@ use wayland_client::{
     globals::{registry_queue_init, GlobalListContents},
     protocol::{
         wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface, wl_touch,
+        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface, wl_touch,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
@@ -70,6 +71,7 @@ use wayland_protocols::wp::tablet::zv2::client::{
     zwp_tablet_manager_v2 as tablet_manager, zwp_tablet_seat_v2 as tablet_seat, zwp_tablet_tool_v2 as tablet_tool,
     zwp_tablet_v2 as tablet,
 };
+use wayland_protocols::wp::tearing_control::v1::client::{wp_tearing_control_manager_v1, wp_tearing_control_v1};
 use wayland_protocols::wp::{
     commit_timing::v1::client::{wp_commit_timer_v1, wp_commit_timing_manager_v1},
     fifo::v1::client::{wp_fifo_manager_v1, wp_fifo_v1},

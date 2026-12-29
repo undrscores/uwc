@@ -48,3 +48,36 @@ jobs:
         run: python3 tests/nested.py
       - name: Real programs (Xvfb, software GL)
         run: python3 tests/real.py
+
+  # uwc as a real session in a virtual machine: monitors, input devices, video cards, virtual terminals.
+  vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries, QEMU and what the sections use
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libinput-dev libudev-dev \
+            libgbm-dev libseat-dev libegl-dev libgles-dev libdrm-dev libgl1-mesa-dri libegl1-mesa-dev \
+            qemu-system-x86 seabios busybox-static seatd kmod zstd python3-pil xwayland \
+            xdg-desktop-portal xdg-desktop-portal-wlr pipewire wireplumber python3-gi gir1.2-glib-2.0 \
+            gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good dbus-daemon
+      - name: A kernel with virtio-gpu
+        run: |
+          version=$(apt-cache depends linux-image-generic | sed -n 's/.*Depends: linux-image-\(.*-generic\)$/\1/p' | head -n 1)
+          mkdir "$RUNNER_TEMP/debs" "$RUNNER_TEMP/kernel" && cd "$RUNNER_TEMP/debs"
+          apt-get download "linux-image-$version" "linux-modules-$version"
+          for f in *.deb; do dpkg-deb -x "$f" "$RUNNER_TEMP/kernel"; done
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --bins --examples
+      - name: A real session in QEMU
+        shell: bash   # (with pipefail)
+        run: |
+          # As root: for /dev/kvm, and to share the file system with the machine (read-only).
+          sudo python3 tests/vm.py --kernel "$RUNNER_TEMP/kernel" | tee "$RUNNER_TEMP/vm.log"
+          # It says SKIP and is content when something is missing.
+          grep -qx "ALL OK" "$RUNNER_TEMP/vm.log" && ! grep SKIP "$RUNNER_TEMP/vm.log"

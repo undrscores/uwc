@@ -34,7 +34,7 @@ def service(program, *arguments, ready):
     """Start one of the programs, and wait until it is there."""
     log = open(f"{DIR}/{os.path.basename(program)}.log", "w")
     subprocess.Popen([program, *arguments], stdout=log, stderr=log)
-    end = time.monotonic() + 20
+    end = time.monotonic() + 60   # (a virtual machine on a busy computer is slow)
     while not ready():
         if time.monotonic() > end:
             sys.exit(f"share.py: {program} does not start")

@@ -114,6 +114,13 @@ with no portal. Sharing goes through shared memory: fine for a window or one mon
 `capture-dmabuf true` lets the pictures stay on the GPU instead; that is not the default because nobody has tried it on
 a real one. (With xdg-desktop-portal-wlr before 0.8 it is offered anyway, as that shares nothing without.)
 
+## Shortcuts for programs in the background
+
+Push-to-talk in a call, or the record key of OBS while you play: `global-shortcut` and `send-key` in `config.def.kdl`.
+Programs that ask for global shortcuts through the portal (Chromium, Electron) need `xdg-desktop-portal-hyprland`
+installed too; the only portal for wlroots-style compositors that has them. `uwc-portals.conf` uses it for that and
+nothing else. Start the program, let it ask for its shortcuts, and look with `uwc msg shortcuts` for what to bind.
+
 ## Troubleshooting
 
 - **Whatever it is:** start with `uwc doctor`.
