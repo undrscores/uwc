@@ -57,6 +57,8 @@ src/cursor.rs      the pointer image (xcursor theme, animated cursors, client su
 src/output_management.rs  zwlr-output-management-v1: heads and apply
 src/output_power.rs       zwlr-output-power-management-v1: DPMS blanking
 src/extras.rs      small protocols: cursor-shape, data-control, virtual keyboard, shortcuts inhibit, xdg-foreign, ...
+src/notice.rs      messages on the screen: config errors, the key mode
+src/text.rs        the pixel font uwc draws its own text with
 src/maximize.rs    maximizing: filling the view, and going back
 src/resize.rs      resizing by dragging a corner or edge; the pointer's look during uwc's own drags
 src/dnd.rs         the drag-and-drop icon

@@ -33,6 +33,7 @@ mod layer;
 mod layout;
 mod maximize;
 mod monitors;
+mod notice;
 mod options;
 mod output_management;
 mod output_power;
@@ -51,6 +52,7 @@ mod snap;
 mod state;
 mod sync;
 mod tablet;
+mod text;
 mod tiling;
 mod toplevels;
 mod touch;
@@ -187,12 +189,17 @@ fn run() -> Result<()> {
         }
     }
 
-    let cfg = Config::load(path.as_deref()).context("config")?;
+    // A session starts with what is right in the config and shows what is not: see `config_error`.
+    let (cfg, wrong) = Config::load_what_works(path.as_deref());
+    for w in &wrong {
+        tracing::error!("config: {w}");
+    }
     let mut event_loop: EventLoop<Uwc> = EventLoop::try_new()?;
     let display: Display<Uwc> = Display::new()?;
     let mut state = Uwc::new(display, event_loop.handle(), event_loop.get_signal(), cfg, path)?;
     let handle = event_loop.handle();
 
+    state.config_error = Some(wrong.join("\n")).filter(|e| !e.is_empty());
     state.apply_input_config();
 
     let nested = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();

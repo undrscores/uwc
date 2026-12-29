@@ -221,6 +221,7 @@ impl Uwc {
                 .map(UwcElement::Layer),
             );
         }
+        out.extend(self.notice_elements(renderer, m, scale));
         out.extend(self.hint_elements(renderer, m, scale));
         out.extend(self.guide_elements(m, scale));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Overlay]));
@@ -293,6 +294,8 @@ impl Uwc {
             Err(msg) => {
                 tracing::warn!("shader {file}: {msg}");
                 self.shader_errors.insert(file.to_string(), msg);
+                // The next frame shows it (notice.rs).
+                self.animating = true;
                 None
             }
         };

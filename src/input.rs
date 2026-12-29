@@ -561,6 +561,10 @@ impl Uwc {
             return self.deliver_button(pen, button, state, time);
         }
         if state == ButtonState::Pressed {
+            if self.notice_click(self.cursor) {
+                self.consumed_press = true;
+                return;
+            }
             let mods = mods_of(&self.keyboard().modifier_state());
             let hit = self.under(self.cursor);
             let under = hit.as_ref().and_then(Under::window);

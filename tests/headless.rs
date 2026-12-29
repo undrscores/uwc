@@ -5462,3 +5462,39 @@ fn a_maximized_tile_goes_back_to_its_slot() {
     uwc.ok(&format!("unmaximize {id}"));
     apps.wait_rect(&mut uwc, "B", slot);
 }
+
+// ---- a config with mistakes ----------------------------------------------------------------
+
+#[test]
+fn a_session_starts_with_what_is_right_in_a_broken_config() {
+    let config = "options { border-width 5; nonsense 1; corner-radius \"wide\" }
+        input { keyboard { xkb-layout \"xx-no-such\" } }
+        include \"missing.kdl\"
+        binds { Mod+T { frobnicate; }; Mod+Y { view-tag 2; } }";
+    let mut uwc = Uwc::start("broken", Some(config));
+    let error = uwc.state()["config_error"].as_str().unwrap().to_string();
+    for what in ["nonsense", "corner-radius", "keyboard", "missing.kdl", "frobnicate"] {
+        assert!(error.contains(what), "{what} is reported: {error}");
+    }
+    assert_eq!(error.lines().count(), 5, "one line each: {error}");
+    assert_eq!(uwc.cmd("get border-width")["value"], 5, "the good lines count");
+    uwc.ok("key down 125");
+    uwc.tap(21);
+    uwc.ok("key up 125");
+    assert_eq!(uwc.state()["monitors"][0]["tags"][1]["active"], true, "and the good binds");
+    // While it runs, a config with a mistake is refused as a whole; every mistake is named.
+    let r = uwc.cmd("reload");
+    assert!(r["error"].as_str().unwrap().contains("nonsense") && r["error"].as_str().unwrap().contains("frobnicate"));
+}
+
+#[test]
+fn a_config_that_is_not_kdl_gives_the_defaults_and_is_still_watched() {
+    let mut uwc = Uwc::start("not-kdl", Some("options { border-width 5"));
+    let s = uwc.state();
+    assert!(s["config_error"].is_string());
+    assert_eq!(uwc.cmd("get border-width")["value"], 2);
+    // Saving a good one is all it takes.
+    std::fs::write(uwc.dir.join("config.kdl"), "options { border-width 7 }").unwrap();
+    uwc.wait("the fixed config", |s| s["config_error"].is_null());
+    assert_eq!(uwc.cmd("get border-width")["value"], 7);
+}

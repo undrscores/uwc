@@ -356,6 +356,10 @@ pub struct Config {
     pub snap_grid: f64,
     pub snap_color: Color,
     pub hint_scale: f64,
+    /// Screen px per font px of uwc's own messages (notice.rs).
+    pub message_scale: f64,
+    pub show_config_errors: bool,
+    pub show_key_mode: bool,
     pub edge_pan_speed: f64,
     /// A new window fades in and grows from `open_scale` over this long (0 = appears at once).
     pub open_ms: f64,
@@ -443,27 +447,49 @@ pub fn config_path(arg: Option<&str>) -> Option<PathBuf> {
 impl Config {
     /// Built-in defaults overlaid with the user's file (if it exists).
     pub fn load(path: Option<&Path>) -> Result<Config> {
+        whole(Config::load_what_works(path))
+    }
+
+    /// The config file without the lines that are wrong, and what is wrong with them. A session starts with
+    /// this: one typo must not lock anyone out.
+    pub fn load_what_works(path: Option<&Path>) -> (Config, Vec<String>) {
         let Some(path) = path.filter(|p| p.exists()) else {
-            return Ok(Config::default());
+            return (Config::default(), Vec::new());
         };
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        Config::parse(&text, Some(path))
+        match std::fs::read_to_string(path) {
+            Ok(text) => Config::parse_what_works(&text, Some(path)),
+            Err(e) => (Config::defaults_for(Some(path)), vec![format!("reading {}: {e}", path.display())]),
+        }
     }
 
     /// Parse `text` on top of the built-in defaults. `path` is where includes are resolved from.
     pub fn parse(text: &str, path: Option<&Path>) -> Result<Config> {
+        whole(Config::parse_what_works(text, path))
+    }
+
+    /// The defaults in place of a file that cannot be read, which is watched all the same.
+    fn defaults_for(path: Option<&Path>) -> Config {
+        Config { files: path.iter().map(|p| p.to_path_buf()).collect(), ..Config::default() }
+    }
+
+    /// `parse`, going on after an error. A file that is not KDL at all gives the defaults.
+    fn parse_what_works(text: &str, path: Option<&Path>) -> (Config, Vec<String>) {
+        let mut doc = match kdl::parse(text) {
+            Ok(d) => d,
+            Err(e) => return (Config::defaults_for(path), vec![e.to_string()]),
+        };
+        let mut wrong = Problems::default();
         let mut files = Vec::new();
         let defaults = if path.is_some() {
-            Some(kdl::parse(DEFAULT_CONFIG).map_err(|e| anyhow!("built-in config: {e}"))?)
+            Some(kdl::parse(DEFAULT_CONFIG).expect("built-in config.def.kdl must be valid"))
         } else {
             None
         };
-        let mut doc = kdl::parse(text).map_err(|e| anyhow!("{e}"))?;
         if let Some(p) = path {
             files.push(p.to_path_buf());
             let dir = p.parent().unwrap_or(Path::new("."));
             let mut depth = 0;
-            expand_includes(&mut doc, dir, &mut files, &mut depth)?;
+            expand_includes(&mut doc, dir, &mut files, &mut depth, &mut wrong);
         }
 
         // The user's binds replace the default section as a whole, like in uwm; options merge.
@@ -477,8 +503,11 @@ impl Config {
         let mut vars = HashMap::new();
         for n in nodes.iter().filter(|n| n.name == "vars") {
             for v in &n.kids {
-                let val = v.arg_str(0).ok_or_else(|| anyhow!("vars: `{}` needs a color string", v.name))?;
-                vars.insert(v.name.clone(), val.to_string());
+                let val =
+                    v.arg_str(0).ok_or_else(|| anyhow!("vars: `{}` needs a color string (line {})", v.name, v.line));
+                if let Some(val) = wrong.unless(val) {
+                    vars.insert(v.name.clone(), val.to_string());
+                }
             }
         }
 
@@ -507,6 +536,9 @@ impl Config {
             snap_grid: 0.0,
             snap_color: [1.0, 0.416, 0.757, 1.0],
             hint_scale: 3.0,
+            message_scale: 2.0,
+            show_config_errors: true,
+            show_key_mode: true,
             edge_pan_speed: 900.0,
             open_ms: 160.0,
             open_scale: 0.92,
@@ -555,57 +587,63 @@ impl Config {
                 "grid" => {}
                 "hot-zones" => {
                     for z in &n.kids {
-                        let zone = crate::hotzones::Zone::parse(&z.name).ok_or_else(|| {
-                            anyhow!("unknown hot zone `{}` (line {}); known: top-left, top-right, bottom-left, bottom-right, top, bottom, left, right", z.name, z.line)
-                        })?;
-                        let act = z.kids.first().ok_or_else(|| {
-                            anyhow!("hot zone `{}` needs an action in braces (line {})", z.name, z.line)
-                        })?;
-                        let action =
-                            parse_action(act).with_context(|| format!("hot zone `{}` (line {})", z.name, z.line))?;
-                        cfg.hot_zones.retain(|(h, _)| *h != zone);
-                        cfg.hot_zones.push((zone, action));
+                        let what = || format!("hot zone `{}` (line {})", z.name, z.line);
+                        if let Some((zone, action)) = wrong.unless(parse_hot_zone(z).with_context(what)) {
+                            cfg.hot_zones.retain(|(h, _)| *h != zone);
+                            cfg.hot_zones.push((zone, action));
+                        }
                     }
                 }
                 "tag" => {
-                    let (i, look) = parse_tag_look(n, &vars).with_context(|| format!("tag (line {})", n.line))?;
-                    cfg.tag_looks[i] = look;
+                    let look = parse_tag_look(n, &vars).with_context(|| format!("tag (line {})", n.line));
+                    if let Some((i, look)) = wrong.unless(look) {
+                        cfg.tag_looks[i] = look;
+                    }
                 }
                 "hooks" => {
-                    cfg.hooks = crate::hooks::Hooks::parse(n).with_context(|| format!("hooks (line {})", n.line))?
+                    let hooks = crate::hooks::Hooks::parse(n).with_context(|| format!("hooks (line {})", n.line));
+                    cfg.hooks = wrong.unless(hooks).unwrap_or_default();
                 }
                 "gestures" => {
                     for g in &n.kids {
-                        cfg.add_gesture(g).with_context(|| format!("gesture `{}` (line {})", g.name, g.line))?;
+                        let what = || format!("gesture `{}` (line {})", g.name, g.line);
+                        wrong.unless(cfg.add_gesture(g).with_context(what));
                     }
                 }
                 "rule" => {
-                    let r = crate::rules::Rule::parse(n, &vars).with_context(|| format!("rule (line {})", n.line))?;
-                    cfg.rules.push(r);
+                    let r = crate::rules::Rule::parse(n, &vars).with_context(|| format!("rule (line {})", n.line));
+                    cfg.rules.extend(wrong.unless(r));
                 }
                 "options" => {
                     for o in &n.kids {
-                        cfg.set_option(o, &vars).with_context(|| format!("option `{}` (line {})", o.name, o.line))?;
+                        let what = || format!("option `{}` (line {})", o.name, o.line);
+                        wrong.unless(cfg.set_option(o, &vars).with_context(what));
                     }
                 }
                 "input" => {
                     for s in &n.kids {
-                        let what = format!("input {} (line {})", s.name, s.line);
-                        match s.name.as_str() {
-                            "keyboard" => parse_keyboard(s, &mut cfg.keyboard).with_context(|| what)?,
-                            "touchpad" => parse_pointer(s, &mut cfg.touchpad).with_context(|| what)?,
-                            "mouse" => parse_pointer(s, &mut cfg.mouse_input).with_context(|| what)?,
-                            other => bail!("unknown input section `{other}` (line {})", s.line),
-                        }
+                        let r = match s.name.as_str() {
+                            // All or nothing: half a keymap may not compile.
+                            "keyboard" => {
+                                let mut k = cfg.keyboard.clone();
+                                parse_keyboard(s, &mut k).map(|()| cfg.keyboard = k)
+                            }
+                            "touchpad" => parse_pointer(s, &mut cfg.touchpad),
+                            "mouse" => parse_pointer(s, &mut cfg.mouse_input),
+                            _ => Err(anyhow!("unknown input section")),
+                        };
+                        wrong.unless(r.with_context(|| format!("input {} (line {})", s.name, s.line)));
                     }
                 }
                 "monitor" => {
-                    let m = parse_monitor(n).with_context(|| format!("monitor (line {})", n.line))?;
-                    // A later section for the same output replaces the earlier one.
-                    cfg.monitors.retain(|o| o.name != m.name);
-                    cfg.monitors.push(m);
+                    let m = parse_monitor(n).with_context(|| format!("monitor (line {})", n.line));
+                    if let Some(m) = wrong.unless(m) {
+                        // A later section for the same output replaces the earlier one.
+                        cfg.monitors.retain(|o| o.name != m.name);
+                        cfg.monitors.push(m);
+                    }
                 }
-                other => bail!("unknown section `{other}` (line {})", n.line),
+                other => wrong.add(format!("unknown section `{other}` (line {})", n.line)),
             }
         }
         // Shader files are watched like includes: saving one reloads the config, which recompiles it.
@@ -624,17 +662,21 @@ impl Config {
         }
         for n in nodes.iter().filter(|n| n.name == "binds") {
             for b in &n.kids {
-                cfg.add_bind(b).with_context(|| format!("bind `{}` (line {})", b.name, b.line))?;
+                wrong.unless(cfg.add_bind(b).with_context(|| format!("bind `{}` (line {})", b.name, b.line)));
             }
         }
         for n in nodes.iter().filter(|n| n.name == "mode") {
-            let name = n.arg_str(0).ok_or_else(|| anyhow!("mode needs a name (line {})", n.line))?;
+            let Some(name) = n.arg_str(0) else {
+                wrong.add(format!("mode needs a name (line {})", n.line));
+                continue;
+            };
             let mut keys = Vec::new();
             for b in &n.kids {
                 let what = || format!("mode \"{name}\", bind `{}` (line {})", b.name, b.line);
-                match parse_bind(b, cfg.mod_key).with_context(what)? {
-                    Bind::Key(k) => keys.push(k),
-                    Bind::Mouse(_) => bail!("{}: only keys can be bound in a mode", what()),
+                match wrong.unless(parse_bind(b, cfg.mod_key).with_context(what)) {
+                    Some(Bind::Key(k)) => keys.push(k),
+                    Some(Bind::Mouse(_)) => wrong.add(format!("{}: only keys can be bound in a mode", what())),
+                    None => {}
                 }
             }
             // A later section replaces an earlier one of that name (the default's).
@@ -645,11 +687,11 @@ impl Config {
         for action in binds.chain(cfg.mouse.iter().map(|b| &b.action)) {
             if let Action::EnterMode(m) = action {
                 if cfg.mode(m).is_none() {
-                    bail!("enter-mode \"{m}\": there is no `mode \"{m}\" {{ ... }}` section");
+                    wrong.add(format!("enter-mode \"{m}\": there is no `mode \"{m}\" {{ ... }}` section"));
                 }
             }
         }
-        Ok(cfg)
+        (cfg, wrong.0)
     }
 
     /// The key binds of a mode.
@@ -1007,28 +1049,67 @@ pub fn resolve(file: &str, dir: &Path) -> PathBuf {
     }
 }
 
-fn expand_includes(doc: &mut Vec<Node>, dir: &Path, files: &mut Vec<PathBuf>, depth: &mut u32) -> Result<()> {
+fn expand_includes(doc: &mut Vec<Node>, dir: &Path, files: &mut Vec<PathBuf>, depth: &mut u32, wrong: &mut Problems) {
     *depth += 1;
-    if *depth > 8 {
-        bail!("include nested too deeply");
-    }
     let mut out = Vec::new();
     for n in std::mem::take(doc) {
         if n.name != "include" {
             out.push(n);
             continue;
         }
-        let file = n.arg_str(0).ok_or_else(|| anyhow!("include needs a file name (line {})", n.line))?;
+        if *depth > 8 {
+            wrong.add("include nested too deeply".into());
+            break;
+        }
+        let Some(file) = n.arg_str(0) else {
+            wrong.add(format!("include needs a file name (line {})", n.line));
+            continue;
+        };
         let path = resolve(file, dir);
-        let text = std::fs::read_to_string(&path).with_context(|| format!("include {}", path.display()))?;
-        let mut inc = kdl::parse(&text).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+        // Watched even when it cannot be read: making it reloads the config.
         files.push(path.clone());
-        expand_includes(&mut inc, path.parent().unwrap_or(dir), files, depth)?;
-        out.extend(inc);
+        let nodes = std::fs::read_to_string(&path)
+            .with_context(|| format!("include {}", path.display()))
+            .and_then(|text| kdl::parse(&text).map_err(|e| anyhow!("{}: {e}", path.display())));
+        if let Some(mut inc) = wrong.unless(nodes) {
+            expand_includes(&mut inc, path.parent().unwrap_or(dir), files, depth, wrong);
+            out.extend(inc);
+        }
     }
     *doc = out;
     *depth -= 1;
-    Ok(())
+}
+
+/// What is wrong with a config, one line each.
+#[derive(Default)]
+struct Problems(Vec<String>);
+
+impl Problems {
+    fn add(&mut self, what: String) {
+        self.0.push(what);
+    }
+
+    /// The value, unless there is an error: then that is noted.
+    fn unless<T>(&mut self, r: Result<T>) -> Option<T> {
+        r.map_err(|e| self.add(format!("{e:#}"))).ok()
+    }
+}
+
+/// All or nothing.
+fn whole((cfg, wrong): (Config, Vec<String>)) -> Result<Config> {
+    if wrong.is_empty() {
+        Ok(cfg)
+    } else {
+        bail!("{}", wrong.join("\n"))
+    }
+}
+
+fn parse_hot_zone(z: &Node) -> Result<(crate::hotzones::Zone, Action)> {
+    let zone = crate::hotzones::Zone::parse(&z.name).ok_or_else(|| {
+        anyhow!("unknown; known: top-left, top-right, bottom-left, bottom-right, top, bottom, left, right")
+    })?;
+    let act = z.kids.first().ok_or_else(|| anyhow!("needs an action in braces"))?;
+    Ok((zone, parse_action(act)?))
 }
 
 pub fn parse_color(s: &str, vars: &HashMap<String, String>) -> Result<Color> {
