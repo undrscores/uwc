@@ -118,6 +118,9 @@ options {
     hot-zone-delay-ms 250       // the pointer has to rest in one this long, so passing by does nothing
     hint-keys "asdfghjkl"       // jump-hints labels windows with these keys (letters and digits; pairs when there are more windows than keys). Not uwm's option
     hint-scale 3                // size of a hint label, in screen px per font pixel
+    switcher-windows "all"      // the windows switch-windows (Alt+Tab) goes through: "all", or "tag" for the ones on the tags in view
+    switcher-delay-ms 120       // its previews show when the key is held this long, so a quick tap just switches
+    switcher-preview-size 150   // how high they are, in screen px
     // A bar at the edge of the screen for every window that is outside it, where it would come in: in its border color
     // (focus-color, urgent-color), fainter when it is far away. "urgent": only windows that want attention; "off".
     // Not uwm's option.
@@ -345,6 +348,10 @@ binds {
     Mod+Alt+Shift+9 { bookmark-save 9; }
 
     Mod+Tab { view-previous; }
+    // To the window used before this one: hold Alt and press Tab again for the ones before that, Shift for the other
+    // way round, the arrow keys too; let go of Alt to go there, Escape to stay. The switcher-* options are about this.
+    Alt+Tab { switch-windows; }
+    Alt+Shift+Tab { switch-windows-back; }
     // Back to the view (and tags) before the last move, and forward again; also with the buttons at the side of a mouse.
     Mod+bracketleft { view-back; }
     Mod+bracketright { view-forward; }

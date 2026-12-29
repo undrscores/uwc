@@ -72,6 +72,7 @@ impl SessionLockHandler for Uwc {
 
     fn lock(&mut self, confirmation: SessionLocker) {
         self.session_lock.locked = Some(Locked { surfaces: Vec::new(), confirmation: Some(confirmation) });
+        self.switch_key(crate::switcher::SwitchKey::Cancel);
         self.update_keyboard_focus();
         self.damage();
     }

@@ -99,7 +99,7 @@ def start(config=""):
     # The session file and the icon cache must not touch the user's. One llvmpipe thread per section: the
     # sections already keep the cores busy.
     env = dict(os.environ, DISPLAY=":" + display, XDG_RUNTIME_DIR=run, XDG_STATE_HOME=SP + "/state",
-               XDG_CACHE_HOME=SP + "/cache", LIBGL_ALWAYS_SOFTWARE="1", LP_NUM_THREADS="1", RUST_LOG=os.environ.get("UWC_TEST_LOG", "error"))
+               XDG_CACHE_HOME=SP + "/cache", LIBGL_ALWAYS_SOFTWARE="1", UWC_DEBUG_INPUT="1", LP_NUM_THREADS="1", RUST_LOG=os.environ.get("UWC_TEST_LOG", "error"))
     env.pop("WAYLAND_DISPLAY", None)
     with open(SP + "/scen.kdl", "w") as f:
         f.write('tag 2 { root-color "#003366" }\noptions { mod-key "Alt"\n border-width 0\n corner-radius 0\n'
@@ -686,6 +686,32 @@ def cover():
     check("and is there when that is gone", lambda: px(200, 500), (0x30, 0xa0, 0x30))
 
 
+def switcher():
+    """Alt+Tab: previews of the windows, live and in their colors, where the picked one has a frame."""
+    start("switcher-delay-ms 0\n view-ms 0\n open-ms 0\n focus-color \"#30c050\" }\nbinds { Alt+Tab { switch-windows; }")
+    A = paint("A", 1200, 600, "d03030")
+    B = paint("B", 300, 200, "3050d0")
+    cmd(f"focus {A}"); cmd("panto 9000 9000"); settled()
+    check("neither is in view", lambda: (color(px(520, 380)), color(px(760, 380))), ("root", "root"))
+    down = lambda key: cmd(f"key down {key}")
+    up = lambda key: cmd(f"key up {key}")
+    down(56); down(15); up(15)
+    # Two cells of 264 wide: the last used first, A at the left, fitted in 240 x 150.
+    check("previews of both", lambda: (color(px(508, 380)), color(px(772, 380))), ("red", "blue"))
+    check("the big one is as wide as fits, no higher", (color(px(396, 380)), color(px(508, 320)) == "red"), ("red", False))
+    green = lambda x, y: (lambda p: p[1] > 150 and p[0] < 80)(px(x, y))
+    check("the frame is around the second", (green(642, 380), green(378, 380)), (True, False))
+    down(15); up(15)
+    check("and then the first", lambda: (green(642, 380), green(378, 380)), (False, True))
+    B2 = paint("B", 300, 200, "d03030")
+    check("a new window does not disturb it", len(cmd("state")["switcher"]["windows"]), 2)
+    move(772, 380); xdo("click", 1)
+    now = lambda: (cmd("state")["switcher"], cmd("state")["keyboard_focus"])
+    check("a click goes there", now, (None, {"window": B}))
+    up(56)
+    check("and letting go changes nothing", now(), (None, {"window": B}))
+
+
 def marks():
     """Bars at the edges for windows outside the screen; the look of one that wants attention."""
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n offscreen-mark-size 6\n"
@@ -781,7 +807,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, marks, dnd, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, switcher, marks, dnd, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 

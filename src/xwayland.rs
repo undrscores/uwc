@@ -76,6 +76,7 @@ impl Uwc {
             scale: 1.0,
             fx: Fx::REST,
             commits: 0,
+            used: 0,
             sent_scale: None,
             border_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),
             deco_ids: std::array::from_fn(|_| smithay::backend::renderer::element::Id::new()),

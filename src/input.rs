@@ -568,7 +568,7 @@ impl Uwc {
             return self.deliver_button(pen, button, state, time);
         }
         if state == ButtonState::Pressed {
-            if self.notice_click(self.cursor) {
+            if self.switch_click(self.cursor) || self.notice_click(self.cursor) {
                 self.consumed_press = true;
                 return;
             }

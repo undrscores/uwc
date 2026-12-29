@@ -200,6 +200,8 @@ pub struct Client {
     pub scale: f64,
     /// Open, move and tag-switch animation state (drawing only).
     pub fx: Fx,
+    /// When it last got the keyboard, as a number that counts up (`Uwc::uses`); 0 = never.
+    pub used: u64,
     /// Counts the window's commits (new content), for captures that wait for damage.
     pub commits: u64,
     /// The render scale it was last told (fractional scale / preferred buffer scale).
@@ -570,6 +572,10 @@ pub struct Uwc {
     /// The xcursor theme, loaded lazily per image.
     pub cursor_theme: crate::cursor::CursorTheme,
     pub cursor_presence: crate::cursor::Presence,
+    /// The window switcher, while it is up.
+    pub switcher: Option<crate::switcher::Switcher>,
+    /// How often a window got the keyboard.
+    pub uses: u64,
     pub drag: Option<Drag>,
     /// The touchpad gesture in progress, when it is ours.
     pub gesture: Option<Gesture>,
@@ -761,6 +767,8 @@ impl Uwc {
             cursor_status: CursorImageStatus::default_named(),
             cursor_theme: crate::cursor::CursorTheme::new(&config.cursor_theme, config.cursor_size),
             cursor_presence: Default::default(),
+            switcher: None,
+            uses: 0,
             seat_state,
             seat,
             display_handle: dh.clone(),
@@ -1452,6 +1460,10 @@ impl Uwc {
             let c = self.clients.remove(i);
             self.clients.push(c);
         }
+        if let Some(i) = id.and_then(|id| self.client_index(id)).filter(|_| changed) {
+            self.uses += 1;
+            self.clients[i].used = self.uses;
+        }
         if changed && id.is_some() {
             self.run_hook(crate::hooks::Hook::Focus, id.and_then(|id| self.client_index(id)));
         }
@@ -1618,6 +1630,7 @@ impl Uwc {
         }
         let gone = self.clients.remove(i);
         self.export_on_close(gone.id);
+        self.switch_forget(gone.id);
         if self.focus == Some(gone.id) {
             self.focus = None;
             let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
@@ -2005,6 +2018,7 @@ impl Uwc {
                 self.view_history(*back);
             }
             Action::FocusNext => self.focus_visible_cycle(true),
+            Action::SwitchWindows(by) => self.switch_windows(*by, None),
             Action::FocusPrevious => self.focus_visible_cycle(false),
             Action::FocusDirection(d) => self.focus_direction(*d),
             Action::MoveWindow(d) => {

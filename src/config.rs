@@ -77,6 +77,8 @@ pub enum Action {
     },
     FocusNext,
     FocusPrevious,
+    /// Go to another window by when it was last used (switcher.rs): 1 = the one before this, -1 = the oldest.
+    SwitchWindows(i32),
     FocusDirection(Dir),
     MoveWindow(Dir),
     ResizeWindow(Dir),
@@ -169,6 +171,7 @@ impl KeyBind {
                 | Action::ResizeWindow(_)
                 | Action::ScaleWindow(_)
                 | Action::TileRatio(_)
+                | Action::SwitchWindows(_)
         );
         self.repeat.unwrap_or(by_itself)
     }
@@ -375,6 +378,10 @@ pub struct Config {
     pub swipe_threshold: f64,
     pub edge_pan_size: f64,
     pub hint_keys: String,
+    /// The window switcher: which windows, how long it waits before it shows, how high the previews are.
+    pub switcher_windows: crate::switcher::Offer,
+    pub switcher_delay_ms: f64,
+    pub switcher_preview_size: f64,
     pub tile_gap: i32,
     pub tile_inner_gap: i32,
     /// Canvas px between a maximized window and what it fills.
@@ -570,6 +577,9 @@ impl Config {
             swipe_threshold: 60.0,
             edge_pan_size: 12.0,
             hint_keys: "asdfghjkl".into(),
+            switcher_windows: crate::switcher::Offer::All,
+            switcher_delay_ms: 120.0,
+            switcher_preview_size: 150.0,
             maximize_gap: 0.0,
             tile_gap: 12,
             tile_inner_gap: 12,
@@ -1304,6 +1314,8 @@ fn parse_action(n: &Node) -> Result<Action> {
         "view-forward" => Action::ViewHistory { back: false },
         "focus-next-window" => Action::FocusNext,
         "focus-previous-window" => Action::FocusPrevious,
+        "switch-windows" => Action::SwitchWindows(1),
+        "switch-windows-back" => Action::SwitchWindows(-1),
         "focus-direction" => Action::FocusDirection(dir()?),
         "move-window" => Action::MoveWindow(dir()?),
         "resize-window" => Action::ResizeWindow(dir()?),

@@ -16,6 +16,7 @@ use crate::{
     marks::Which,
     placement::Placement,
     rules::{parse_gradient, Deco},
+    switcher::Offer,
 };
 
 pub type Vars = HashMap<String, String>;
@@ -147,6 +148,7 @@ macro_rules! words {
 
 words!(Which: "all" => Which::All, "urgent" => Which::Urgent, "off" => Which::Off);
 words!(FocusOn: "input" => FocusOn::Input, "always" => FocusOn::Always, "never" => FocusOn::Never);
+words!(Offer: "all" => Offer::All, "tag" => Offer::Tag);
 words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
 
 impl OptValue for ModKey {
@@ -234,6 +236,9 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "swipe-threshold" => swipe_threshold (0, 1000),
     "edge-pan-size" => edge_pan_size (0, 500),
     "hint-keys" => hint_keys,
+    "switcher-windows" => switcher_windows,
+    "switcher-delay-ms" => switcher_delay_ms (0, 5000),
+    "switcher-preview-size" => switcher_preview_size (40, 1000),
     "per-window-layout" => per_window_layout,
     "hot-zone-size" => hot_zone_size (0, 50),
     "hot-zone-delay-ms" => hot_zone_delay_ms (0, 5000),

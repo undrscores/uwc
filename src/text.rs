@@ -189,6 +189,86 @@ pub fn wrap(text: &str, columns: usize) -> Vec<String> {
     out
 }
 
+/// `text` with what the font does not have written another way: letters without their accents, plain dashes and
+/// quotes. What is left stays, and is drawn as a box.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let plain = match c {
+            ' '..='~' => {
+                out.push(c);
+                continue;
+            }
+            'À'..='Å' | 'Ā' | 'Ă' | 'Ą' => "A",
+            'à'..='å' | 'ā' | 'ă' | 'ą' => "a",
+            'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' => "C",
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+            'Ď' | 'Đ' | 'Ð' => "D",
+            'ď' | 'đ' | 'ð' => "d",
+            'È'..='Ë' | 'Ē' | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => "E",
+            'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+            'Ĝ' | 'Ğ' | 'Ġ' | 'Ģ' => "G",
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+            'Ì'..='Ï' | 'Ĩ' | 'Ī' | 'Ĭ' | 'Į' | 'İ' => "I",
+            'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+            'Ĺ' | 'Ļ' | 'Ľ' | 'Ŀ' | 'Ł' => "L",
+            'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
+            'Ñ' | 'Ń' | 'Ņ' | 'Ň' => "N",
+            'ñ' | 'ń' | 'ņ' | 'ň' => "n",
+            'Ò'..='Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' => "O",
+            'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
+            'Ŕ' | 'Ŗ' | 'Ř' => "R",
+            'ŕ' | 'ŗ' | 'ř' => "r",
+            'Ś' | 'Ŝ' | 'Ş' | 'Š' | 'Ș' => "S",
+            'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
+            'Ţ' | 'Ť' | 'Ŧ' | 'Ț' => "T",
+            'ţ' | 'ť' | 'ŧ' | 'ț' => "t",
+            'Ù'..='Ü' | 'Ũ' | 'Ū' | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' => "U",
+            'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+            'Ý' | 'Ŷ' | 'Ÿ' => "Y",
+            'ý' | 'ŷ' | 'ÿ' => "y",
+            'Ź' | 'Ż' | 'Ž' => "Z",
+            'ź' | 'ż' | 'ž' => "z",
+            'Æ' => "AE",
+            'æ' => "ae",
+            'Œ' => "OE",
+            'œ' => "oe",
+            'ß' => "ss",
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => "-",
+            '\u{2018}'..='\u{201b}' => "'",
+            '\u{201c}'..='\u{201f}' | '«' | '»' => "\"",
+            '…' => "...",
+            '•' | '·' | '●' => "*",
+            '→' => "->",
+            '←' => "<-",
+            '€' => "EUR",
+            // Spaces of all sorts; marks that only change the letter before them or how it is shown are left out.
+            '\t' | '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' => " ",
+            c if c.is_control() => "",
+            '\u{300}'..='\u{36f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' => "",
+            c => {
+                out.push(c);
+                continue;
+            }
+        };
+        out.push_str(plain);
+    }
+    out
+}
+
+/// At most `columns` characters of `text`, with dots where it was cut.
+pub fn shorten(text: &str, columns: usize) -> String {
+    if text.chars().count() <= columns {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(columns.saturating_sub(3)).collect();
+    format!("{}...", start.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +279,15 @@ mod tests {
         assert_eq!(wrap("a/very/long/path/without/spaces", 12), ["a/very/long/", "path/without", "/spaces"]);
         assert_eq!(wrap("two\nlines", 20), ["two", "lines"]);
         assert_eq!(wrap("", 20), [""; 0]);
+    }
+
+    #[test]
+    fn titles_are_written_with_the_letters_there_are() {
+        assert_eq!(plain("Café “Zoë” — naïve… Łódź"), "Cafe \"Zoe\" - naive... Lodz");
+        assert_eq!(plain("e\u{301}t\u{a0}x\u{200b}y"), "et xy");
+        assert_eq!(plain("日本"), "日本", "boxes, one for each");
+        assert_eq!(shorten("abcdefghij", 10), "abcdefghij");
+        assert_eq!(shorten("abcdef hijkl", 10), "abcdef...");
     }
 
     #[test]
