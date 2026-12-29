@@ -37,6 +37,9 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 x11rb = "0.13"
+# examples/capture asks for pictures in the GPU's memory with it (the version smithay has). Its default features would
+# have uwc use the C libwayland in tests, where a panic in a handler ends it.
+gbm = { version = "0.18", default-features = false }
 
 [lints.rust]
 unused_qualifications = "warn"

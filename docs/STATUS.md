@@ -132,8 +132,8 @@ proven.
 |---|---|
 | Output capture: wlr-screencopy (grim, screen recorders, Quickshell's monitor `ScreencopyView`): the whole output or a region, pointer optional, `copy_with_damage` answered on the next drawn frame | done |
 | Window previews: hyprland-toplevel-export-v1 (what Quickshell's `ScreencopyView` uses for a `ToplevelManager` toplevel; also by uwc window id): the window alone at the output scale, no decoration or zoom, into an shm buffer; damage-waiting copies are answered on the window's next commit, so live previews follow the app's frame rate | done |
-| Screen capture for portals: ext-foreign-toplevel-list, ext-image-capture-source, ext-image-copy-capture (outputs and windows, shm, `paint_cursors`); with wlr-screencopy this is what xdg-desktop-portal-wlr, OBS and browsers' screen sharing use. `uwc-portals.conf` (installed by `make install`) picks the wlr portal for ScreenCast and Screenshot | done; dmabuf for outputs behind `capture-dmabuf` (above) |
-| Output capture into dmabufs (`capture-dmabuf`, off by default; udev only): wlr-screencopy (`linux_dmabuf`) and ext-image-copy-capture (`dmabuf_device`, `dmabuf_format`) offer the render node and the 8-bit RGB formats with the modifiers the renderer draws to; a client's dmabuf (checked for size, format and modifier) is rendered into directly and waited for. Window captures stay shm | written against smithay's API, builds, and the announcements are tested with a fake GPU; **the rendering into a dmabuf has never run** (no GPU here), which is why it is off |
+| Screen capture for portals: ext-foreign-toplevel-list, ext-image-capture-source, ext-image-copy-capture (outputs and windows, `paint_cursors`); with wlr-screencopy this is what xdg-desktop-portal-wlr, OBS and browsers' screen sharing use. `uwc-portals.conf` (installed by `make install`) picks the wlr portal for ScreenCast and Screenshot | done; tested with xdg-desktop-portal, xdg-desktop-portal-wlr 0.7 and 0.8 and PipeWire, from `Start` to the picture; dmabufs with `capture-dmabuf` (below) |
+| Captures into dmabufs (`capture-dmabuf`: `"auto"`, true or false; udev only): wlr-screencopy (`linux_dmabuf`), ext-image-copy-capture (`dmabuf_device`, `dmabuf_format`) and hyprland-toplevel-export, for outputs, regions and windows; a client's dmabuf (checked for size and format) is rendered into directly and waited for. By default only screencopy offers them: xdg-desktop-portal-wlr before 0.8 refuses to share a screen otherwise | in a virtual machine the pictures are the same as in shared memory, also of a turned monitor; **not on a real GPU yet**, which is why it is not on for all |
 | Secret windows (`hide-from-capture`, for a rule): a black box in screenshots, recordings, shared screens and window previews (screencopy, both image-capture families); menus and the closing fade are left out. Titles still show in window lists | done |
 
 ### Underneath
@@ -173,8 +173,8 @@ resizing, zooming and closing. Not tried: Blender on Wayland (pointer warp), way
 
 Not yet (roughly in the order to do them):
 
-1. **Try the dmabuf capture path** (`capture-dmabuf true`) with OBS, wf-recorder and a portal screen share on a real
-   GPU, fix what it turns up and make it the default. Window captures are shm only.
+1. **Dmabuf captures on a real GPU**: `capture-dmabuf true` with OBS, wf-recorder and a portal screen share, fix what
+   it turns up and make it the default.
 2. **Real hardware for what only simulations have tested**: several monitors (positions, hotplug, one with another
    scale) and a drawing tablet.
 3. **Multi-GPU.**

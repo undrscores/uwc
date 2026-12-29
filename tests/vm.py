@@ -11,7 +11,7 @@ in software, and there is no colour table, no variable refresh rate and no way t
     python3 tests/vm.py outputs            # only these
     python3 tests/vm.py --keep DIR input   # keep the logs and pictures in DIR
 
-Needs: qemu-system-x86, busybox-static, seatd, kmod, zstd, python3-pil, and a kernel with its modules: the one of this
+Needs: qemu-system-x86, busybox-static, seatd, kmod, zstd, python3-pil (for `sharing` what tests/share.py says too), and a kernel with its modules: the one of this
 machine, or one unpacked somewhere (`--kernel DIR`). In a container, for example:
 
     apt-get download linux-image-6.8.0-100-generic linux-modules-6.8.0-100-generic
@@ -431,6 +431,51 @@ def outputs():
         n.check(f"capture {what}", r.returncode == 0 and r.stdout.strip() in ["1024x768", "800x600"])
 
 
+def captures():
+    """Pictures in the memory of the video card (`capture-dmabuf`) are those in shared memory."""
+    from PIL import Image, ImageChops
+    start(TWO % '; transform "90"' + "options { capture-dmabuf true; }")
+    A, B = paint("A"), paint("B", "00ff00")
+    n.cmd(f"move {A} 20 30"); n.cmd(f"resize {A} 300 200"); n.cmd(f"move {B} 350 100"); n.cmd(f"resize {B} 120 400")
+    n.settle()
+
+    def picture(*arguments, on):
+        path = f"{SHARE}/{on}{'-'.join(arguments)}.ppm"
+        r = subprocess.run([n.CAPTURE, *arguments, path], env=dict(n.wenv, CAPTURE_ON=on), capture_output=True, text=True, timeout=30)
+        print(r.stdout + r.stderr, end="")
+        return Image.open(path).convert("RGB") if r.returncode == 0 else None
+
+    part, both = ["--region", "10", "20", "300", "250"], ["Virtual-1", "Virtual-2"]
+    shots = [(what, on) for on in both for what in [["--output"], part, ["--ext-output"]]]
+    shots += [(["--ext-title", "A"], both[0]), (["--title", "B"], both[0])]
+    with ThreadPoolExecutor(4) as pool:
+        shm = list(pool.map(lambda s: picture(*s[0], on=s[1]), shots))
+        gpu = list(pool.map(lambda s: picture("--dmabuf", *s[0], on=s[1]), shots))
+    for shot, a, b in zip(shots, shm, gpu):
+        n.check(f"capture {shot}", a and b and a.size == b.size and len(a.getcolors(1 << 20)) > 1
+            and max(high for _, high in ImageChops.difference(a, b).getextrema()) <= 2)
+    n.check("the turned one, as it is on its wire and upright", [shm[3].size, shm[5].size], [(800, 600), (600, 800)])
+
+
+def sharing():
+    """The screen shared through xdg-desktop-portal, as in browsers and OBS."""
+    from PIL import Image
+    needs = ["dbus-run-session", "pipewire", "wireplumber", "gst-launch-1.0"]
+    if missing := [p for p in needs if not shutil.which(p)]:
+        print("SKIP sharing: no", ", ".join(missing))
+        sys.exit(0)
+    start('monitor "Virtual-1" { mode 1024 768; }\nmonitor "Virtual-2" { off; }\n')
+    A = paint("A")
+    n.cmd(f"resize {A} 300 200")
+    # (xdg-desktop-portal-wlr before 0.8 refuses unless uwc offers memory of the video card.)
+    got = n.share(A)
+    n.check("it arrives", got, n.SP + "/shared.png")
+    if os.path.exists(got):
+        with Image.open(got) as im:
+            red = {c: count for count, c in im.convert("RGB").getcolors(1 << 20)}.get(RED, 0)
+        n.check("all of it, with the window", (im.size, red > 40000), ((1024, 768), True))
+
+
 def terminals():
     """Going to another virtual terminal and back, and stopping."""
     start(TWO % "")
@@ -567,7 +612,7 @@ def input():
     n.check("and opens", said, "open")
 
 
-SECTIONS = {f.__name__: f for f in [outputs, terminals, card, input]}
+SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, input]}
 
 
 def inside(section):

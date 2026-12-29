@@ -111,7 +111,8 @@ Browsers, OBS and video-call apps share the screen through xdg-desktop-portal. I
 `share/xdg-desktop-portal/`) selects the wlr backend for ScreenCast and Screenshot. The session script imports
 `WAYLAND_DISPLAY` and `XDG_CURRENT_DESKTOP=uwc` into D-Bus and systemd so the portals see the session. `grim` works
 with no portal. Sharing goes through shared memory: fine for a window or one monitor, heavier at high resolutions.
-`capture-dmabuf true` lets whole monitors stay on the GPU instead; it is off because nobody has tried it on a real one.
+`capture-dmabuf true` lets the pictures stay on the GPU instead; that is not the default because nobody has tried it on
+a real one. (With xdg-desktop-portal-wlr before 0.8 it is offered anyway, as that shares nothing without.)
 
 ## Troubleshooting
 
