@@ -38,7 +38,7 @@ impl Primaries {
 
     /// The matrix to CIE XYZ, white having a Y of 1; None if these are no colors to make others of.
     fn to_xyz(self) -> Option<Matrix> {
-        let xyz = |[x, y]: [f64; 2]| (y > 0.0).then(|| [x / y, 1.0, (1.0 - x - y) / y]);
+        let xyz = |[x, y]: [f64; 2]| (y > 0.0).then_some([x / y, 1.0, (1.0 - x - y) / y]);
         let [r, g, b, w] = self.0;
         let (r, g, b, w) = (xyz(r)?, xyz(g)?, xyz(b)?, xyz(w)?);
         let columns: Matrix = std::array::from_fn(|row| [r[row], g[row], b[row]]);
