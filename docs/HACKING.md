@@ -67,6 +67,7 @@ src/notice.rs      messages on the screen: config errors, the key mode
 src/text.rs        the pixel font uwc draws its own text with
 src/placement.rs   where new windows open
 src/marks.rs       bars at the edges of the screen for windows outside it
+src/group.rs       moving windows that lie together (drag-move-group, move-group)
 src/history.rs     the views you had, for view-back and view-forward
 src/maximize.rs    maximizing: filling the view, and going back
 src/resize.rs      resizing by dragging a corner or edge; the pointer's look during uwc's own drags

@@ -134,6 +134,7 @@ options {
     view-ms 180                 // eased view moves (pan and zoom keys, scroll zoom, center/fit, reveal, bookmarks, home) take about this long; 0 = jump. Dragging is always instant
     view-history-ms 600         // view-back returns to views that were still for this long before they moved. Not uwm's option
     move-step 50                // canvas px for move-window / resize-window
+    group-gap 24                // drag-move-group and move-group take along the windows next to the one you move: with at most this many canvas px between them, and the ones next to those
     zoom-scroll 1.1             // zoom factor per scroll notch with Mod held
     // Sharp zoom: windows are asked to render at output scale x zoom (fractional scale), so zooming in
     // shows more detail instead of stretched pixels. They are asked once the zoom has stayed put for
@@ -414,6 +415,7 @@ binds {
 
     // mouse
     Mod+MouseLeft { drag-move; }
+    Mod+Shift+MouseLeft { drag-move-group; }    // with the windows next to it (group-gap); move-group "left" does it with keys
     Mod+MouseMiddle { drag-pan; }
     Mod+MouseRight { drag-resize; }     // by the corner nearest to the pointer; the opposite one stays
 

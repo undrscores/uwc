@@ -576,6 +576,8 @@ pub struct Uwc {
     pub switcher: Option<crate::switcher::Switcher>,
     /// The app-id `toggle-app` last started a program for.
     pub app_started: Option<(String, std::time::Instant)>,
+    /// The windows that move along with the one being dragged.
+    pub drag_along: crate::group::Along,
     /// How often a window got the keyboard.
     pub uses: u64,
     pub drag: Option<Drag>,
@@ -772,6 +774,7 @@ impl Uwc {
             switcher: None,
             uses: 0,
             app_started: None,
+            drag_along: Default::default(),
             seat_state,
             seat,
             display_handle: dh.clone(),
@@ -2017,6 +2020,10 @@ impl Uwc {
             Action::SwitchWindows(by) => self.switch_windows(*by, None),
             Action::FocusPrevious => self.focus_visible_cycle(false),
             Action::FocusDirection(d) => self.focus_direction(*d),
+            Action::MoveGroup(d) => {
+                let (v, s) = (d.vec(), self.config.move_step);
+                self.move_group(v.0 * s, v.1 * s);
+            }
             Action::MoveWindow(d) => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let v = d.vec();
@@ -2125,7 +2132,7 @@ impl Uwc {
                 self.bookmark_goto(*n);
             }
             // Mouse-only actions are handled where the button press is.
-            Action::DragMove | Action::DragResize | Action::DragPan => {}
+            Action::DragMove | Action::DragMoveGroup | Action::DragResize | Action::DragPan => {}
             Action::SwitchVt(vt) => self.backend.switch_vt(*vt),
         }
     }

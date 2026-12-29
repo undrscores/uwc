@@ -203,12 +203,8 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, u32> for Uwc {
         }
         match request {
             R::Activate { .. } => {
-                let i = state.client_index(id).unwrap();
-                if state.clients[i].minimized != 0 {
-                    state.set_minimized(id, false);
-                } else {
-                    state.focus_and_reveal(id);
-                }
+                // On another tag, minimized or far away: go there.
+                state.go_to(id);
             }
             R::Close => state.close_client(id),
             R::SetMinimized => state.set_minimized(id, true),
