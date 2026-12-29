@@ -215,11 +215,13 @@ impl Config {
     /// The config file without the lines that are wrong, and what is wrong with them. A session starts with
     /// this: one typo must not lock anyone out.
     pub fn load_what_works(path: Option<&Path>) -> (Config, Vec<String>) {
-        let Some(path) = path.filter(|p| p.exists()) else {
+        let Some(path) = path else {
             return (Config::default(), Vec::new());
         };
         match std::fs::read_to_string(path) {
             Ok(text) => Config::parse_what_works(&text, Some(path)),
+            // There is none yet: as if it were empty, so that it is watched and works from when it is made.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::parse_what_works("", Some(path)),
             Err(e) => (Config::defaults_for(Some(path)), vec![format!("reading {}: {e}", path.display())]),
         }
     }
