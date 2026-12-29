@@ -497,8 +497,8 @@ impl Uwc {
                 let (dx, dy) = delta(start, zooms(self, id).1);
                 self.drag_resize(id, orig, edges, dx, dy);
             }
-            Drag::TileResize { region, start, ratio0, zoom } => {
-                self.tile_resize_to(region, ratio0, (pos.x - start.x) / zoom.max(1e-6));
+            Drag::TileResize { id, region, start, ratio0, zoom } => {
+                self.tile_resize_to(region, id, ratio0, (pos.x - start.x) / zoom.max(1e-6));
             }
             Drag::Pan => {
                 let (dx, dy) = (pos.x - self.drag_last.x, pos.y - self.drag_last.y);

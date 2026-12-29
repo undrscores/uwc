@@ -22,10 +22,13 @@ pub enum Layout {
     Spiral,
     /// Equal columns side by side.
     Columns,
+    /// Side by side, each as wide as you like, on past the edge of the area for as long as it takes: the view goes
+    /// along it. (Each window's width is in `tiling::TileState::widths`; see `row`.)
+    Row,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 4] = [Layout::MasterStack, Layout::Dwindle, Layout::Spiral, Layout::Columns];
+    pub const ALL: [Layout; 5] = [Layout::MasterStack, Layout::Dwindle, Layout::Spiral, Layout::Columns, Layout::Row];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -33,6 +36,7 @@ impl Layout {
             Layout::Dwindle => "dwindle",
             Layout::Spiral => "spiral",
             Layout::Columns => "columns",
+            Layout::Row => "row",
         }
     }
 
@@ -176,25 +180,44 @@ fn stack(r: Rect, mins: &[i32], gap: i32, vertical: bool) -> Vec<Rect> {
         .collect()
 }
 
+/// The area without the gap around the windows.
+fn inner(area: Rect, o: Opts) -> Rect {
+    let outer = o.outer.max(0);
+    let size = (area.size.w - 2 * outer, area.size.h - 2 * outer);
+    rect(area.loc.x + outer, area.loc.y + outer, size.0.max(1), size.1.max(1))
+}
+
+/// `Layout::Row`: one window after the other from the left of `area`, at its height. Each takes its share of the
+/// width; shares that come to 1 fit exactly, with their gaps.
+pub fn row(area: Rect, shares: &[f64], o: Opts, mins: &[Min]) -> Vec<Rect> {
+    let a = inner(area, o);
+    let gap = o.inner.max(0);
+    let mut x = a.loc.x;
+    let slot = |(i, share): (usize, &f64)| {
+        let w = ((a.size.w + gap) as f64 * share).round() as i32 - gap;
+        let out = rect(x, a.loc.y, w.max(min_of(mins, i).0).max(1), a.size.h);
+        x += out.size.w + gap;
+        out
+    };
+    shares.iter().enumerate().map(slot).collect()
+}
+
 /// Where each of `count` windows goes inside `area`.
 pub fn arrange(layout: Layout, area: Rect, count: usize, o: Opts, mins: &[Min]) -> Vec<Rect> {
     if count == 0 {
         return Vec::new();
     }
-    let outer = o.outer.max(0);
     let gap = o.inner.max(0);
     let ratio = if o.ratio.is_nan() { 0.5 } else { o.ratio.clamp(0.1, 0.9) };
-    let area = rect(
-        area.loc.x + outer,
-        area.loc.y + outer,
-        (area.size.w - 2 * outer).max(1),
-        (area.size.h - 2 * outer).max(1),
-    );
+    if layout == Layout::Row {
+        return row(area, &vec![ratio; count], o, mins);
+    }
+    let area = inner(area, o);
     let mins: Vec<Min> = (0..count).map(|i| min_of(mins, i)).collect();
     let along =
         |ms: &[Min], vertical: bool| -> Vec<i32> { ms.iter().map(|m| if vertical { m.1 } else { m.0 }).collect() };
     match layout {
-        Layout::Columns => stack(area, &along(&mins, false), gap, false),
+        Layout::Columns | Layout::Row => stack(area, &along(&mins, false), gap, false),
         Layout::MasterStack => {
             let masters = o.masters.clamp(1, count);
             if masters == count {
@@ -249,6 +272,8 @@ mod tests {
             && r.loc.y + r.size.h <= area.loc.y + area.size.h
     }
 
+    /// The ones that keep to the area.
+    const FITTING: [Layout; 4] = [Layout::MasterStack, Layout::Dwindle, Layout::Spiral, Layout::Columns];
     const AREA: (i32, i32, i32, i32) = (500, -300, 1921, 1081);
 
     fn area() -> Rect {
@@ -256,8 +281,21 @@ mod tests {
     }
 
     #[test]
+    fn a_row_goes_on_past_the_area() {
+        let o = Opts { outer: 10, inner: 20, ..Opts::default() };
+        let area = rect(100, 50, 1020, 520);
+        let got = row(area, &[0.5, 0.5, 0.25, 1.0], o, &[(0, 0), (0, 0), (400, 0)]);
+        // Two halves are the whole width with the gap between them.
+        assert_eq!((got[0].loc.x, got[1].loc.x + got[1].size.w), (110, 1110));
+        assert_eq!(got[1].loc.x - (got[0].loc.x + got[0].size.w), 20);
+        assert_eq!((got[2].loc.x, got[2].size.w), (1130, 400), "its smallest size");
+        assert_eq!((got[3].loc.x, got[3].size.w), (1550, 1000));
+        assert!(got.iter().all(|r| (r.loc.y, r.size.h) == (60, 500)));
+    }
+
+    #[test]
     fn windows_stay_inside_and_never_overlap() {
-        for layout in Layout::ALL {
+        for layout in FITTING {
             for (outer, inner) in [(0, 0), (16, 12), (7, 5), (0, 9)] {
                 for masters in 1..4 {
                     // Dwindle and spiral halve the space with every window: 13 would be a few px each.
@@ -283,7 +321,7 @@ mod tests {
     /// With no gaps the windows are the area exactly: nothing lost to rounding.
     #[test]
     fn without_gaps_the_windows_cover_the_area() {
-        for layout in Layout::ALL {
+        for layout in FITTING {
             for count in 1..=14 {
                 let rects = arrange(layout, area(), count, Opts::default(), &[]);
                 let covered: i64 = rects.iter().map(|r| r.size.w as i64 * r.size.h as i64).sum();
@@ -338,7 +376,7 @@ mod tests {
 
     #[test]
     fn odd_sizes_and_silly_options_do_not_panic() {
-        for layout in Layout::ALL {
+        for layout in FITTING {
             for count in [0, 1, 2, 9, 40] {
                 for (w, h) in [(0, 0), (1, 1), (3, 2), (100, 100)] {
                     let o = Opts { outer: 50, inner: 80, ratio: 7.0, masters: 0 };
@@ -367,7 +405,7 @@ mod tests {
         let r = arrange(Layout::Dwindle, a, 3, o, &[(800, 0)]);
         assert_eq!(r[0].size.w, 800);
         // Nothing overlaps while it fits, and the others keep a pixel at least.
-        for layout in Layout::ALL {
+        for layout in FITTING {
             let r = arrange(layout, a, 4, Opts { inner: 10, ..o }, &[(300, 150), (0, 0), (250, 100), (0, 0)]);
             for (i, x) in r.iter().enumerate() {
                 assert!(x.size.w >= 1 && x.size.h >= 1);
@@ -386,7 +424,7 @@ mod tests {
         assert!(r.iter().all(|x| x.size.w == 600));
         assert_eq!((r[1].loc.x, r[2].loc.x), (600, 1200));
         // Never a panic, whatever is asked for.
-        for layout in Layout::ALL {
+        for layout in FITTING {
             let r =
                 arrange(layout, rect(0, 0, 50, 50), 5, Opts { inner: 9, ..Opts::default() }, &[(i32::MAX / 8, -4); 5]);
             assert_eq!(r.len(), 5);

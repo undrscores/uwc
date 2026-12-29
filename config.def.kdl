@@ -113,19 +113,23 @@ options {
     // Maximizing (toggle-maximize, or an app's own button): the window fills what the screen shows of the canvas at
     // that moment, minus bars, and goes back to where it was afterwards. It stays on the canvas when the view moves on.
     maximize-gap 0              // canvas px around a maximized window
-    // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns) lays the
+    // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns, row) lays the
     // tag's windows out over what the screen shows now and keeps doing it as windows open and close; the area is fixed
     // on the canvas, so panning moves and resizes nothing (run `tile` again to re-anchor it where you are). A window
     // float (toggle-float, `open { float }` in a rule), or move or resize with the keys, leaves the layout; so does a
     // window with one fixed size. With the mouse a tile is lifted: drop it on another tile to swap, inside the area to
     // put it back, anywhere else to float it; resizing one moves the main split
     // (the ratio) with the pointer. A window that cannot get as small as its slot is given the room it needs.
+    // `tile "row"` is an endless strip: windows side by side at full height, on past the edge of the screen, and the view
+    // goes along with the keyboard focus. A new window opens right of the one in use. move-window left / right steps
+    // a window along the row, resize-window, tile-ratio and the mouse make it wider or narrower.
     // `tile-once` arranges once and leaves the windows floating. `uwc msg tile ...` does the same from a
     // script. Not uwm's.
     tile-gap 12                 // px between the windows and the edge of the tile area
     tile-inner-gap 12           // px between neighbouring tiled windows
     tile-ratio 0.55             // the share the master column (or the first split) takes, 0.1 to 0.9; tile-ratio in binds changes it per tag
     tile-masters 1              // master-stack: windows in the master column
+    tile-row-width 0.5          // row: the share of the screen's width a window gets, 0.1 to 1
     per-window-layout false     // each window keeps the keyboard layout it was typed in (with several layouts in input { keyboard { xkb-layout "us,de" } }). Not uwm's option
     hot-zone-size 2             // hot zones (below) are this many px deep at the screen's corners and edges; 0 = off
     hot-zone-delay-ms 250       // the pointer has to rest in one this long, so passing by does nothing
@@ -353,7 +357,7 @@ binds {
     Mod+E { toggle-fullscreen; }
     Mod+Shift+E { toggle-windowed-fullscreen; } // the program thinks it is fullscreen, its window stays as it is
     Mod+Shift+M { toggle-maximize; }    // fill what the screen shows, under the bar; again: back to where it was
-    // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns and off for the tag in
+    // Tiling (see tile-gap above): Mod+G steps through master-stack, dwindle, spiral, columns, row and off for the tag in
     // use; windows tile over what the screen shows now. Mod+Shift+G floats or re-tiles the focused window.
     Mod+G { tile-cycle; }
     Mod+Alt+G { tile-once "master-stack"; }     // arrange once, then leave the windows floating

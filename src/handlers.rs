@@ -313,6 +313,9 @@ impl Uwc {
         }
         // A new window goes straight to its slot; the others glide to theirs.
         self.retile_all_with(if first_map { crate::tiling::Glide::InstantFor(id) } else { crate::tiling::Glide::Ease });
+        if self.focus == Some(id) && self.hints.is_none() && self.row_of(id).is_some() {
+            self.reveal(id);
+        }
         self.refresh_pointer();
         self.damage();
     }
@@ -341,24 +344,9 @@ impl Uwc {
 
     /// The client took its buffer back (a NULL attach): hide it until it maps again.
     fn unmap_client(&mut self, i: usize) {
-        let terminal = self.swallowed_back(i);
+        let next = self.focus_after(i);
         self.clients[i].mapped = false;
-        let id = self.clients[i].id;
-        self.export_on_close(id);
-        self.switch_forget(id);
-        if self.focus == Some(id) {
-            self.focus = None;
-            let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
-            self.focus_client(terminal.or(top));
-        }
-        if let Some(crate::state::Drag::Move { id: d, .. } | crate::state::Drag::Resize { id: d, .. }) = self.drag {
-            if d == id {
-                self.drag = None;
-            }
-        }
-        self.retile_all();
-        self.refresh_pointer();
-        self.damage();
+        self.is_gone(self.clients[i].id, next);
     }
 }
 

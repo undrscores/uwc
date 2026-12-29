@@ -17,6 +17,10 @@
 //! it floats. Resizing a tile with the mouse moves the main
 //! split (the ratio) with the pointer's horizontal travel.
 //!
+//! The row layout is an endless strip: each window has its own share of the width, a new one opens right of the one
+//! used last, and the view moves along with the keyboard focus. There the keys that move a window step it along the
+//! row, and the ones that resize it change its share.
+//!
 //! Windows keep an order per region (the order they opened in, until swapped), so focusing and
 //! raising never shuffles a layout. A window that will not get as small as its slot (a minimum size
 //! it announces, or one it shows by drawing bigger than it was told) gets the room it needs and the
@@ -25,10 +29,13 @@
 //! The session keeps each tag's layout, split, tile area and window order, and which windows were floated:
 //! a restart brings the layout back and windows return to their places in it as their apps open.
 
+use std::collections::BTreeMap;
+
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::{
     canvas::{lowest_tag, TAGCOUNT},
+    config::Dir,
     layout::{self, Layout},
     state::{Drag, Shell, Uwc},
 };
@@ -50,6 +57,21 @@ pub struct TileState {
     /// The windows in layout order, first = master. Windows not listed go after, in the order they
     /// opened. After a restart it also has stand-ins for windows that are not back yet (session.rs).
     pub order: Vec<u32>,
+    /// The row layout: the share of the width of the windows that do not have the usual one (`tile-row-width`).
+    pub widths: BTreeMap<u32, f64>,
+}
+
+impl TileState {
+    /// Window `new` takes the place of `old`.
+    pub fn rename(&mut self, old: u32, new: u32) {
+        if self.order.contains(&old) {
+            self.order.retain(|&x| x != new);
+            self.order.iter_mut().filter(|x| **x == old).for_each(|x| *x = new);
+        }
+        if let Some(w) = self.widths.remove(&old) {
+            self.widths.insert(new, w);
+        }
+    }
 }
 
 /// A tag's tiling: the state and the canvas rect it works in.
@@ -196,9 +218,18 @@ impl Uwc {
         let expected = |id| self.client_index(id).is_some() || self.session_pool.iter().any(|w| w.stand_in == id);
         let mut stored: Vec<u32> = known.into_iter().filter(|&id| expected(id)).collect();
         let newcomers: Vec<u32> = ids.iter().copied().filter(|id| !stored.contains(id)).collect();
-        stored.extend(newcomers);
+        let mut at = stored.len();
+        if layout == Layout::Row {
+            // Right of where you are.
+            let used = |id: u32| self.client_index(id).map_or(0, |i| self.clients[i].used);
+            let last = (0..stored.len()).filter(|&i| ids.contains(&stored[i])).max_by_key(|&i| used(stored[i]));
+            at = last.map_or(at, |i| i + 1);
+        }
+        stored.splice(at..at, newcomers);
         let ordered: Vec<u32> = stored.iter().copied().filter(|id| ids.contains(id)).collect();
+        let shares: Vec<f64> = ordered.iter().map(|&id| self.tile_share(region, id)).collect();
         if let Some(s) = self.tile_state_mut(region) {
+            s.widths.retain(|id, _| stored.contains(id));
             s.order = stored;
         }
         // What each window needs at least, in canvas px.
@@ -211,7 +242,11 @@ impl Uwc {
                 (px(c.limits.0 .0.max(c.tile_min.0)), px(c.limits.0 .1.max(c.tile_min.1)))
             })
             .collect();
-        let slots = layout::arrange(layout, area, ordered.len(), self.tile_opts(region), &mins);
+        let opts = self.tile_opts(region);
+        let slots = match layout {
+            Layout::Row => layout::row(area, &shares, opts, &mins),
+            _ => layout::arrange(layout, area, ordered.len(), opts, &mins),
+        };
         // The window being carried by the mouse keeps its slot but is not put into it.
         let lifted = match self.drag {
             Some(Drag::Move { id, .. }) => Some(id),
@@ -277,6 +312,9 @@ impl Uwc {
             t.state = TileState::default();
         }
         self.retile(Region::Tag(tag), Glide::Ease);
+        if let (Some(Layout::Row), Some(id)) = (layout, self.focus) {
+            self.reveal(id);
+        }
         self.tiling_changed();
     }
 
@@ -302,12 +340,18 @@ impl Uwc {
     }
 
     pub fn tile_ratio(&mut self, delta: f64) {
+        if let Some((r, id)) = self.focused_in_row() {
+            return self.tile_set_share(r, id, self.tile_share(r, id) + delta, Glide::Ease);
+        }
         let r = self.tile_focus_region();
         let now = self.tile_opts(r).ratio;
         self.tile_region_set_ratio(r, now + delta, Glide::Ease);
     }
 
     pub fn tile_set_ratio(&mut self, ratio: f64) {
+        if let Some((r, id)) = self.focused_in_row() {
+            return self.tile_set_share(r, id, ratio, Glide::Ease);
+        }
         let r = self.tile_focus_region();
         self.tile_region_set_ratio(r, ratio, Glide::Ease);
     }
@@ -337,6 +381,121 @@ impl Uwc {
         }
         self.retile(r, Glide::Ease);
         self.tiling_changed();
+    }
+
+    // ---- the row layout ----------------------------------------------------------------------
+
+    /// The region whose row window `id` is in, if any.
+    pub fn row_of(&self, id: u32) -> Option<Region> {
+        let r = self.tile_region(self.client_index(id)?)?;
+        (self.tile_state(r)?.layout == Some(Layout::Row)).then_some(r)
+    }
+
+    fn focused_in_row(&self) -> Option<(Region, u32)> {
+        let id = self.focus?;
+        Some((self.row_of(id)?, id))
+    }
+
+    /// The share of the width a window has in a row.
+    fn tile_share(&self, r: Region, id: u32) -> f64 {
+        self.tile_state(r).and_then(|s| s.widths.get(&id).copied()).unwrap_or(self.config.tile_row_width)
+    }
+
+    fn tile_set_share(&mut self, r: Region, id: u32, share: f64, glide: Glide) {
+        if let Some(s) = self.tile_state_mut(r) {
+            s.widths.insert(id, share.clamp(MIN_RATIO, 1.0));
+        }
+        self.retile(r, glide);
+        if glide == Glide::Ease {
+            self.reveal(id);
+        }
+        self.tiling_changed();
+    }
+
+    /// The windows that are in a region's layout now, in order. (`order` also has ones that floated away or have not
+    /// come back yet.)
+    fn row(&self, r: Region) -> Vec<u32> {
+        let here = |x: &u32| self.client_index(*x).is_some_and(|i| self.tile_region(i) == Some(r));
+        self.tile_state(r).map(|s| s.order.iter().copied().filter(here).collect()).unwrap_or_default()
+    }
+
+    /// The window next to one in a row: the one that takes its place when it goes, or the one before it.
+    pub fn row_neighbour(&self, id: u32) -> Option<u32> {
+        let row = self.row(self.row_of(id)?);
+        let at = row.iter().position(|&x| x == id)?;
+        row.get(at + 1).or_else(|| row.get(at.checked_sub(1)?)).copied()
+    }
+
+    /// `move-window` for a window in a row: past its neighbour. False if it is not in one, or the way is up or down.
+    pub fn row_step(&mut self, id: u32, dir: Dir) -> bool {
+        let by = match dir {
+            Dir::Left => -1,
+            Dir::Right => 1,
+            _ => return false,
+        };
+        let Some(region) = self.row_of(id) else { return false };
+        let row = self.row(region);
+        let Some(at) = row.iter().position(|&x| x == id) else { return false };
+        if let Some(&other) = at.checked_add_signed(by).and_then(|i| row.get(i)) {
+            if let Some(s) = self.tile_state_mut(region) {
+                for x in &mut s.order {
+                    *x = if *x == id {
+                        other
+                    } else if *x == other {
+                        id
+                    } else {
+                        *x
+                    };
+                }
+            }
+            self.retile(region, Glide::Ease);
+            self.reveal(id);
+            self.tiling_changed();
+        }
+        true
+    }
+
+    /// `resize-window` for a window in a row: wider or narrower by `by` canvas px.
+    pub fn row_resize(&mut self, id: u32, by: f64) -> bool {
+        let Some(region) = self.row_of(id) else { return false };
+        if by != 0.0 {
+            let share = self.tile_share(region, id) + by / self.row_width(region);
+            self.tile_set_share(region, id, share, Glide::Ease);
+        }
+        true
+    }
+
+    /// The canvas px that a share of 1 is.
+    fn row_width(&self, r: Region) -> f64 {
+        let o = self.tile_opts(r);
+        let w = self.tile_area(r).map_or(0, |a| a.size.w) - 2 * o.outer + o.inner;
+        w.max(1) as f64
+    }
+
+    /// Bring a window of a row into view: along the row, just as far as it takes, at the height of the row.
+    pub fn row_reveal(&mut self, id: u32) {
+        let (Some(region), Some(i)) = (self.row_of(id), self.client_index(id)) else { return };
+        let Some(area) = self.tile_area(region) else { return };
+        let c = &self.clients[i];
+        let m = self.mon_of(c);
+        // It may not have drawn itself at the size of its slot yet.
+        let w = c.tile_want.map_or(c.size().w, |w| w.0) as f64 * c.scale;
+        let (x, outer) = (c.canvas.x, self.config.tile_gap as f64);
+        let (ax, ay, aw, ah) = self.work_area_of(m);
+        let vp = self.target_viewport_of(m);
+        let (left, top) = vp.screen_to_canvas((ax, ay));
+        let (shown_w, shown_h) = (aw / vp.zoom, ah / vp.zoom);
+        let dx = if x - outer < left || w + 2.0 * outer > shown_w {
+            x - outer - left
+        } else {
+            (x + w + outer - (left + shown_w)).max(0.0)
+        };
+        let (y, h) = (area.loc.y as f64, area.size.h as f64);
+        // (A pixel over is rounding, not something to move for.)
+        let dy = if y < top - 1.0 || y + h > top + shown_h + 1.0 { y - top } else { 0.0 };
+        if dx != 0.0 || dy != 0.0 {
+            self.with_viewport_eased_on(m, |v, _| (v.x, v.y) = (vp.x + dx, vp.y + dy));
+        }
     }
 
     // ---- floating, dragging ------------------------------------------------------------------
@@ -370,10 +529,7 @@ impl Uwc {
 
     /// Window `new` takes the slot of `old` in every layout that has it.
     pub fn tile_replace(&mut self, old: u32, new: u32) {
-        for order in self.tiling.tags.iter_mut().map(|t| &mut t.state.order).filter(|o| o.contains(&old)) {
-            order.retain(|&x| x != new);
-            order.iter_mut().filter(|x| **x == old).for_each(|x| *x = new);
-        }
+        self.tiling.tags.iter_mut().for_each(|t| t.state.rename(old, new));
     }
 
     /// The mouse let go of a window it was moving. A tile was lifted out of its slot: it goes where
@@ -382,6 +538,9 @@ impl Uwc {
         let Some(i) = self.client_index(id) else { return };
         let Some(region) = self.tile_region(i) else { return };
         let p = self.cursor_on_canvas();
+        if self.tile_state(region).and_then(|s| s.layout) == Some(Layout::Row) {
+            return self.row_drop(region, id, p);
+        }
         // Over another tile of the same region: swap places.
         let other = (0..self.clients.len())
             .filter(|&j| j != i && self.tile_region(j) == Some(region))
@@ -413,6 +572,28 @@ impl Uwc {
         }
     }
 
+    /// Let go at `p` over a row: between the windows there. Above or below it the window floats.
+    fn row_drop(&mut self, region: Region, id: u32, p: Point<f64, Logical>) {
+        let Some(area) = self.tile_area(region) else { return };
+        if p.y < area.loc.y as f64 || p.y >= (area.loc.y + area.size.h) as f64 {
+            return self.set_floating(id, true);
+        }
+        let mut order = self.tile_state(region).map(|s| s.order.clone()).unwrap_or_default();
+        order.retain(|&x| x != id);
+        let middle = |x: u32| {
+            let i = self.client_index(x).filter(|&i| self.tile_region(i) == Some(region))?;
+            let r = self.clients[i].rect();
+            Some(r.loc.x + r.size.w / 2.0)
+        };
+        let at = order.iter().position(|&x| middle(x).is_some_and(|m| p.x < m)).unwrap_or(order.len());
+        order.insert(at, id);
+        if let Some(s) = self.tile_state_mut(region) {
+            s.order = order;
+        }
+        self.retile(region, Glide::Ease);
+        self.tiling_changed();
+    }
+
     /// Resizing a tile with the mouse: the pointer's horizontal travel (canvas px) moves the main
     /// split. Columns have no split to move, so the window is floated instead. Returns whether the
     /// resize became a tile resize (and its starting ratio).
@@ -423,11 +604,17 @@ impl Uwc {
             self.set_floating(id, true);
             return None;
         }
+        if self.row_of(id).is_some() {
+            return Some((region, self.tile_share(region, id)));
+        }
         Some((region, self.tile_opts(region).ratio))
     }
 
-    /// The ratio that follows a drag of `dx` canvas px from `ratio0`.
-    pub fn tile_resize_to(&mut self, region: Region, ratio0: f64, dx: f64) {
+    /// The ratio that follows a drag of `dx` canvas px from `ratio0`, by window `id`.
+    pub fn tile_resize_to(&mut self, region: Region, id: u32, ratio0: f64, dx: f64) {
+        if self.row_of(id) == Some(region) {
+            return self.tile_set_share(region, id, ratio0 + dx / self.row_width(region), Glide::Instant);
+        }
         let Some(area) = self.tile_area(region) else { return };
         let o = self.tile_opts(region);
         let space = (area.size.w - 2 * o.outer - o.inner).max(1) as f64;

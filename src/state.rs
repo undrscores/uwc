@@ -384,8 +384,10 @@ pub enum Drag {
         edges: crate::resize::Edges,
     },
     Pan,
-    /// Resizing a tile moves its region's main split: `ratio0` is the ratio when the drag began.
+    /// Resizing a tile moves its region's main split, or changes its own share of a row: `ratio0` is what that was
+    /// when the drag began.
     TileResize {
+        id: u32,
         region: crate::tiling::Region,
         start: Point<f64, Logical>,
         ratio0: f64,
@@ -1574,6 +1576,9 @@ impl Uwc {
         if !self.place_on(m, &self.clients[i], &Fx::REST).on_canvas {
             return;
         }
+        if self.row_of(id).is_some() {
+            return self.row_reveal(id);
+        }
         let r = self.clients[i].rect();
         let (ax, ay, aw, ah) = self.work_area_of(m);
         let vp = self.target_viewport_of(m);
@@ -1693,21 +1698,39 @@ impl Uwc {
             }
             self.damage();
         }
-        let terminal = self.swallowed_back(i);
+        let next = self.focus_after(i);
         let gone = self.clients.remove(i);
-        self.export_on_close(gone.id);
-        self.switch_forget(gone.id);
-        if self.focus == Some(gone.id) {
+        self.is_gone(gone.id, next);
+    }
+
+    /// The window for the keyboard once `i` is not there any more: the terminal it took the place of, else its
+    /// neighbour in a row, else the topmost one.
+    pub fn focus_after(&mut self, i: usize) -> Option<u32> {
+        let id = self.clients[i].id;
+        let near = self.swallowed_back(i).or_else(|| self.row_neighbour(id));
+        near.or_else(|| self.clients.iter().rev().find(|c| c.id != id && self.visible(c)).map(|c| c.id))
+    }
+
+    /// Window `id` closed, or hid itself.
+    pub fn is_gone(&mut self, id: u32, next: Option<u32>) {
+        self.export_on_close(id);
+        self.switch_forget(id);
+        let focused = self.focus == Some(id);
+        if focused {
             self.focus = None;
-            let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
-            self.focus_client(terminal.or(top));
+            self.focus_client(next);
         }
-        if let Some(Drag::Move { id, .. } | Drag::Resize { id, .. }) = self.drag {
-            if id == gone.id {
+        if let Some(Drag::Move { id: d, .. } | Drag::Resize { id: d, .. } | Drag::TileResize { id: d, .. }) = self.drag
+        {
+            if d == id {
                 self.drag = None;
             }
         }
         self.retile_all();
+        // The rest of a row closed up; the view should not be left past its end.
+        if let Some(next) = next.filter(|&n| focused && self.row_of(n).is_some()) {
+            self.reveal(next);
+        }
         self.refresh_pointer();
         self.damage();
     }
@@ -2105,6 +2128,9 @@ impl Uwc {
                     let s = self.config.move_step;
                     let c = self.clients[i].canvas;
                     let id = self.clients[i].id;
+                    if self.row_step(id, *d) {
+                        return;
+                    }
                     self.release_from_tiling(id);
                     self.move_client_eased(id, c.x + v.0 * s, c.y + v.1 * s);
                 }
@@ -2115,6 +2141,9 @@ impl Uwc {
                     let s = self.config.move_step;
                     let sz = self.clients[i].size();
                     let id = self.clients[i].id;
+                    if self.row_resize(id, v.0 * s) {
+                        return;
+                    }
                     self.release_from_tiling(id);
                     self.resize_client(id, sz.w + (v.0 * s) as i32, sz.h + (v.1 * s) as i32);
                 }
