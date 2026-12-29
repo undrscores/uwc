@@ -139,7 +139,7 @@ options {
     view-history-ms 600         // view-back returns to views that were still for this long before they moved. Not uwm's option
     move-step 50                // canvas px for move-window / resize-window
     group-gap 24                // drag-move-group and move-group take along the windows next to the one you move: with at most this many canvas px between them, and the ones next to those
-    zoom-scroll 1.1             // zoom factor per scroll notch with Mod held
+    zoom-scroll 1.1             // zoom factor per scroll notch with Mod held (a Mod+WheelUp bind goes first)
     // Sharp zoom: windows are asked to render at output scale x zoom (fractional scale), so zooming in
     // shows more detail instead of stretched pixels. They are asked once the zoom has stayed put for
     // zoom-settle-ms. The zoom factor they render for is kept between zoom-render-scale-min (below 1:
@@ -422,6 +422,10 @@ binds {
     Mod+Shift+MouseLeft { drag-move-group; }    // with the windows next to it (group-gap); move-group "left" does it with keys
     Mod+MouseMiddle { drag-pan; }
     Mod+MouseRight { drag-resize; }     // by the corner nearest to the pointer; the opposite one stays
+    // Scrolling: WheelUp, WheelDown, WheelLeft and WheelRight take any action, once per notch (or 50 px on a touchpad).
+    // `cycle-tag "next" "used"` skips the tags without windows.
+    Mod+Shift+WheelUp { cycle-tag "previous"; }
+    Mod+Shift+WheelDown { cycle-tag "next"; }
 
     // VT switching (in a real session); do not remove unless you know what a VT is
     Ctrl+Alt+XF86Switch_VT_1 { switch-vt 1; }

@@ -74,6 +74,11 @@ pub enum Action {
     SendToTag(usize),
     ViewAll,
     ViewPrevious,
+    /// The next tag (`by` 1) or the one before; `used`: only those with windows.
+    CycleTag {
+        by: i32,
+        used: bool,
+    },
     PowerOffMonitors,
     ViewHistory {
         back: bool,
@@ -464,6 +469,7 @@ pub struct Config {
     pub dir: PathBuf,
     pub keys: Vec<KeyBind>,
     pub mouse: Vec<MouseBind>,
+    pub wheel: Vec<crate::wheel::WheelBind>,
     /// `mode "NAME" { }` sections.
     pub modes: Vec<(String, Vec<KeyBind>)>,
     /// All of them, to show.
@@ -644,6 +650,7 @@ impl Config {
             dir: path.and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default(),
             keys: Vec::new(),
             mouse: Vec::new(),
+            wheel: Vec::new(),
             modes: Vec::new(),
             bind_lines: Vec::new(),
             gestures: default_gestures(),
@@ -760,7 +767,9 @@ impl Config {
                         cfg.bind_lines.extend(BindLine::new(b, Some(name), cfg.mod_key));
                         keys.push(k);
                     }
-                    Some(Bind::Mouse(_)) => wrong.add(format!("{}: only keys can be bound in a mode", what())),
+                    Some(Bind::Mouse(_) | Bind::Wheel(_)) => {
+                        wrong.add(format!("{}: only keys can be bound in a mode", what()))
+                    }
                     None => {}
                 }
             }
@@ -769,7 +778,7 @@ impl Config {
             cfg.modes.push((name.to_string(), keys));
         }
         let binds = cfg.keys.iter().chain(cfg.modes.iter().flat_map(|(_, k)| k)).map(|b| &b.action);
-        for action in binds.chain(cfg.mouse.iter().map(|b| &b.action)) {
+        for action in binds.chain(cfg.mouse.iter().map(|b| &b.action)).chain(cfg.wheel.iter().map(|b| &b.action)) {
             if let Action::EnterMode(m) = action {
                 if cfg.mode(m).is_none() {
                     wrong.add(format!("enter-mode \"{m}\": there is no `mode \"{m}\" {{ ... }}` section"));
@@ -815,6 +824,7 @@ impl Config {
         match parse_bind(n, self.mod_key)? {
             Bind::Key(k) => self.keys.push(k),
             Bind::Mouse(m) => self.mouse.push(m),
+            Bind::Wheel(w) => self.wheel.push(w),
         }
         self.bind_lines.extend(BindLine::new(n, None, self.mod_key));
         Ok(())
@@ -1251,6 +1261,7 @@ pub fn parse_combo(combo: &str, mod_key: ModKey) -> Result<(Mods, &str)> {
 enum Bind {
     Key(KeyBind),
     Mouse(MouseBind),
+    Wheel(crate::wheel::WheelBind),
 }
 
 /// One line of `binds { }`: `Mod+T { spawn "foot"; }`, `XF86AudioMute allow-when-locked=true { ... }`.
@@ -1270,10 +1281,25 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
         "MouseForward" => Some(BTN_EXTRA),
         _ => None,
     };
-    if let Some(button) = button {
+    let wheel = match key {
+        "WheelUp" => Some(Dir::Up),
+        "WheelDown" => Some(Dir::Down),
+        "WheelLeft" => Some(Dir::Left),
+        "WheelRight" => Some(Dir::Right),
+        _ => None,
+    };
+    if button.is_some() || wheel.is_some() {
         if let Some((p, _)) = n.props.iter().find(|(p, _)| p != "title") {
-            bail!("`{p}` is for keys, not mouse buttons");
+            bail!("`{p}` is for keys, not the mouse");
         }
+    }
+    if let Some(dir) = wheel {
+        if matches!(action, Action::DragMove | Action::DragMoveGroup | Action::DragResize | Action::DragPan) {
+            bail!("`{}` needs a mouse button to hold", act.name);
+        }
+        return Ok(Bind::Wheel(crate::wheel::WheelBind { mods, dir, action }));
+    }
+    if let Some(button) = button {
         return Ok(Bind::Mouse(MouseBind { mods, button, action }));
     }
     let sym = xkb::keysym_from_name(key, xkb::KEYSYM_CASE_INSENSITIVE);
@@ -1337,6 +1363,21 @@ fn parse_action(n: &Node) -> Result<Action> {
         "send-to-tag" => Action::SendToTag(tag()?),
         "view-all" => Action::ViewAll,
         "view-previous" => Action::ViewPrevious,
+        "cycle-tag" => {
+            let words = strs()?;
+            let mut words = words.iter().map(String::as_str);
+            let by = match words.next() {
+                Some("next") => 1,
+                Some("previous") => -1,
+                _ => bail!("needs `next` or `previous`"),
+            };
+            let used = match words.next() {
+                None => false,
+                Some("used") => true,
+                Some(other) => bail!("`{other}`: only `used` can follow, for the tags with windows"),
+            };
+            Action::CycleTag { by, used }
+        }
         "power-off-monitors" => Action::PowerOffMonitors,
         "view-back" => Action::ViewHistory { back: true },
         "view-forward" => Action::ViewHistory { back: false },

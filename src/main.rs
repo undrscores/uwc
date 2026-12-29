@@ -67,6 +67,7 @@ mod toplevels;
 mod touch;
 mod virtual_pointer;
 mod vrr;
+mod wheel;
 mod workspace;
 mod xwayland;
 
