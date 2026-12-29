@@ -684,7 +684,7 @@ impl Uwc {
                     T::Set(l) => self.tile_set(Some(l)),
                     T::Once(l) => self.tile_once(l),
                     T::Off => self.tile_set(None),
-                    T::Cycle => self.tile_cycle(),
+                    T::Cycle => self.tile_cycle(&[]),
                     T::Ratio(r) => self.tile_set_ratio(r),
                     T::Masters(n) => self.tile_set_masters(n),
                 }

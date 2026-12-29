@@ -444,6 +444,38 @@ pub enum Pass {
     Canvas,
 }
 
+/// The one of `others` that is next to `r` on that side: the nearest and straightest within 45 degrees, else the
+/// nearest that `r` would run into going that way (a tall window beside a stack of small ones).
+pub fn neighbour(
+    r: Rectangle<f64, Logical>,
+    dir: Dir,
+    others: impl Iterator<Item = (u32, Rectangle<f64, Logical>)> + Clone,
+) -> Option<u32> {
+    let d = dir.vec();
+    let centre = |r: Rectangle<f64, Logical>| (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
+    let from = centre(r);
+    let to = |o: Rectangle<f64, Logical>| {
+        let c = centre(o);
+        let to = (c.0 - from.0, c.1 - from.1);
+        (to.0 * d.0 + to.1 * d.1, (to.0 * d.1 - to.1 * d.0).abs())
+    };
+    let nearest = |it: &mut dyn Iterator<Item = (u32, f64)>| it.min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| b.0);
+    let straight = others.clone().filter_map(|(id, o)| {
+        let (along, across) = to(o);
+        (along > 0.0 && across <= along).then_some((id, along + 2.0 * across))
+    });
+    let ahead = others.filter_map(|(id, o)| {
+        let level = if d.0 != 0.0 {
+            r.loc.y < o.loc.y + o.size.h && o.loc.y < r.loc.y + r.size.h
+        } else {
+            r.loc.x < o.loc.x + o.size.w && o.loc.x < r.loc.x + r.size.w
+        };
+        let (along, across) = to(o);
+        (level && along > 0.0).then_some((id, along + 0.01 * across))
+    });
+    nearest(&mut { straight }).or_else(|| nearest(&mut { ahead }))
+}
+
 /// Where a ghost is in the stack: with the windows of a pass, or in a layer of the layer shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Plane {
@@ -1712,24 +1744,8 @@ impl Uwc {
         if let Some(id) = self.monocle_step(self.clients[cur].id, dir) {
             return self.focus_and_reveal(id);
         }
-        let r = self.clients[cur].rect();
-        let from = (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
-        let d = dir.vec();
-        let best = self
-            .clients
-            .iter()
-            .enumerate()
-            .filter(|(i, c)| *i != cur && self.visible(c) && !c.fullscreen)
-            .filter_map(|(_, c)| {
-                let r = c.rect();
-                let to = (r.loc.x + r.size.w / 2.0 - from.0, r.loc.y + r.size.h / 2.0 - from.1);
-                let along = to.0 * d.0 + to.1 * d.1;
-                let across = (to.0 * d.1 - to.1 * d.0).abs();
-                // Within 45 degrees of the wanted direction; nearer and straighter wins.
-                (along > 0.0 && across <= along).then_some((c.id, along + 2.0 * across))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((id, _)) = best {
+        let others = self.clients.iter().enumerate().filter(|(i, c)| *i != cur && self.visible(c) && !c.fullscreen);
+        if let Some(id) = neighbour(self.clients[cur].rect(), dir, others.map(|(_, c)| (c.id, c.rect()))) {
             self.focus_and_reveal(id);
         }
     }
@@ -2207,7 +2223,7 @@ impl Uwc {
                     let s = self.config.move_step;
                     let c = self.clients[i].canvas;
                     let id = self.clients[i].id;
-                    if self.row_step(id, *d) {
+                    if self.tile_step(id, *d) {
                         return;
                     }
                     self.release_from_tiling(id);
@@ -2220,7 +2236,7 @@ impl Uwc {
                     let s = self.config.move_step;
                     let sz = self.clients[i].size();
                     let id = self.clients[i].id;
-                    if self.row_resize(id, v.0 * s) {
+                    if self.tile_widen(id, v.0 * s) {
                         return;
                     }
                     self.release_from_tiling(id);
@@ -2262,7 +2278,8 @@ impl Uwc {
             Action::Tile(l) => self.tile_set(Some(*l)),
             Action::TileOnce(l) => self.tile_once(*l),
             Action::TileOff => self.tile_set(None),
-            Action::TileCycle => self.tile_cycle(),
+            Action::TileCycle(these) => self.tile_cycle(these),
+            Action::TilePromote => self.tile_promote(),
             Action::TileRatio(d) => self.tile_ratio(*d),
             Action::TileMasters(d) => self.tile_masters(*d),
             Action::ToggleFloat => {

@@ -12,7 +12,8 @@
 //! Tiled: mapped, not pinned, not fullscreen or maximized, not minimized, not a dialog (it has a parent), not a
 //! fixed-size window (its minimum and maximum size are the same), not floating. A window is
 //! floating when a rule says `open { float }`, `toggle-float` (or IPC `float ID`) says so, or it was
-//! moved or resized with the keys or IPC. With the mouse a tile is *lifted*: let go over another
+//! moved or resized over IPC. The keys that move a tile swap it with its neighbour on that side, and those that resize
+//! it move the main split. With the mouse a tile is *lifted*: let go over another
 //! tile of its region and the two swap places; inside its own region and it goes back; anywhere else
 //! it floats. Resizing a tile with the mouse moves the main
 //! split (the ratio) with the pointer's horizontal travel.
@@ -37,7 +38,7 @@ use crate::{
     canvas::{lowest_tag, Area, Viewport, TAGCOUNT},
     config::Dir,
     layout::{self, Layout},
-    state::{Drag, Shell, Uwc},
+    state::{neighbour, Drag, Shell, Uwc},
 };
 
 /// Something that has a layout: a tag's tile area.
@@ -389,13 +390,13 @@ impl Uwc {
         self.tiling_changed();
     }
 
-    /// The next layout, and off after the last.
-    pub fn tile_cycle(&mut self) {
-        let next = match self.tiling.tags[self.tile_target()].state.layout {
-            None => Some(Layout::ALL[0]),
-            Some(l) => l.next(),
-        };
-        self.tile_set(next);
+    /// The next one of `these` layouts (None = off), or of all and off.
+    pub fn tile_cycle(&mut self, these: &[Option<Layout>]) {
+        let all: Vec<Option<Layout>> = Layout::ALL.iter().copied().map(Some).chain([None]).collect();
+        let these = if these.is_empty() { &all[..] } else { these };
+        let now = self.tiling.tags[self.tile_target()].state.layout;
+        let at = these.iter().position(|l| *l == now).map_or(0, |i| (i + 1) % these.len());
+        self.tile_set(these[at]);
     }
 
     pub fn tile_ratio(&mut self, delta: f64) {
@@ -497,41 +498,86 @@ impl Uwc {
         row.get(next?).copied()
     }
 
-    /// `move-window` for a window in a row: past its neighbour. False if it is not in one, or the way is up or down.
-    pub fn row_step(&mut self, id: u32, dir: Dir) -> bool {
-        let by = match dir {
-            Dir::Left => -1,
-            Dir::Right => 1,
-            _ => return false,
-        };
-        let Some(region) = self.row_of(id) else { return false };
+    /// The tile next to tile `id` on that side.
+    fn tile_beside(&self, id: u32, dir: Dir) -> Option<u32> {
+        let i = self.client_index(id)?;
+        let region = self.tile_region(i)?;
         let row = self.row(region);
-        let Some(at) = row.iter().position(|&x| x == id) else { return false };
-        if let Some(&other) = at.checked_add_signed(by).and_then(|i| row.get(i)) {
-            if let Some(s) = self.tile_state_mut(region) {
-                for x in &mut s.order {
-                    *x = if *x == id {
-                        other
-                    } else if *x == other {
-                        id
-                    } else {
-                        *x
-                    };
-                }
+        if matches!(self.tile_state(region)?.layout, Some(Layout::Row | Layout::Monocle)) {
+            let at = row.iter().position(|&x| x == id)?;
+            let by = match dir {
+                Dir::Left => -1,
+                Dir::Right => 1,
+                // One after the other: there is nothing above or below.
+                _ => return None,
+            };
+            return row.get(at.checked_add_signed(by)?).copied();
+        }
+        let others =
+            row.iter().filter(|&&x| x != id).filter_map(|&x| Some((x, self.clients[self.client_index(x)?].rect())));
+        neighbour(self.clients[i].rect(), dir, others)
+    }
+
+    /// Two windows of a layout change places, or one moves to the front of it.
+    fn tile_reorder(&mut self, region: Region, id: u32, other: Option<u32>) {
+        if let Some(s) = self.tile_state_mut(region) {
+            let at = |x: u32| s.order.iter().position(|&o| o == x);
+            match (at(id), other.and_then(at)) {
+                (Some(a), Some(b)) => s.order.swap(a, b),
+                (Some(a), None) => s.order[..=a].rotate_right(1),
+                _ => {}
             }
-            self.retile(region, Glide::Ease);
+        }
+        self.retile(region, Glide::Ease);
+        self.tiling_changed();
+    }
+
+    /// `move-window` for a tile: it changes places with the one on that side, if there is one. False if it is not in a
+    /// layout.
+    pub fn tile_step(&mut self, id: u32, dir: Dir) -> bool {
+        let Some(region) = self.client_index(id).and_then(|i| self.tile_region(i)) else { return false };
+        if let Some(other) = self.tile_beside(id, dir) {
+            self.tile_reorder(region, id, Some(other));
             self.reveal(id);
-            self.tiling_changed();
         }
         true
     }
 
-    /// `resize-window` for a window in a row: wider or narrower by `by` canvas px.
-    pub fn row_resize(&mut self, id: u32, by: f64) -> bool {
-        let Some(region) = self.row_of(id) else { return false };
-        if by != 0.0 {
-            let share = self.tile_share(region, id) + by / self.row_width(region);
-            self.tile_set_share(region, id, share, Glide::Ease);
+    /// `tile-promote`: the focused tile becomes the first of its layout (the master); if it is that, the next one does.
+    pub fn tile_promote(&mut self) {
+        let Some(id) = self.focus else { return };
+        let Some(region) = self.client_index(id).and_then(|i| self.tile_region(i)) else { return };
+        let row = self.row(region);
+        let id = if row.first() == Some(&id) { row.get(1).copied() } else { Some(id) };
+        if let Some(id) = id {
+            self.tile_reorder(region, id, None);
+            self.focus_and_reveal(id);
+        }
+    }
+
+    /// `resize-window` for a tile: wider or narrower by `by` canvas px. In a row it alone, else with all on its side of
+    /// the main split. False if it is not in a layout.
+    pub fn tile_widen(&mut self, id: u32, by: f64) -> bool {
+        let Some(i) = self.client_index(id) else { return false };
+        let Some(region) = self.tile_region(i) else { return false };
+        if by == 0.0 {
+            return true;
+        }
+        match self.tile_state(region).and_then(|s| s.layout) {
+            Some(Layout::Row) => {
+                let share = self.tile_share(region, id) + by / self.row_width(region);
+                self.tile_set_share(region, id, share, Glide::Ease);
+            }
+            Some(Layout::MasterStack | Layout::Dwindle | Layout::Spiral) => {
+                let Some(area) = self.tile_area(region) else { return true };
+                let o = self.tile_opts(region);
+                let left = self.clients[i].rect().loc.x < (area.loc.x + o.outer) as f64 + 1.0;
+                let space = (area.size.w - 2 * o.outer - o.inner).max(1) as f64;
+                let by = if left { by } else { -by } / space;
+                self.tile_region_set_ratio(region, o.ratio + by, Glide::Ease);
+            }
+            // All as wide as each other.
+            _ => {}
         }
         true
     }
@@ -617,16 +663,8 @@ impl Uwc {
             .filter(|&j| j != i && self.tile_region(j) == Some(region))
             .find(|&j| contains(self.clients[j].rect(), p))
             .map(|j| self.clients[j].id);
-        if let Some(other) = other {
-            if let Some(s) = self.tile_state_mut(region) {
-                let (a, b) = (s.order.iter().position(|&x| x == id), s.order.iter().position(|&x| x == other));
-                if let (Some(a), Some(b)) = (a, b) {
-                    s.order.swap(a, b);
-                }
-            }
-            self.retile(region, Glide::Ease);
-            self.tiling_changed();
-            return;
+        if other.is_some() {
+            return self.tile_reorder(region, id, other);
         }
         // Inside its own region: back into the slot. Anywhere else: floating where it was dropped.
         let own = self.tile_area(region).is_some_and(|a| {
@@ -666,12 +704,12 @@ impl Uwc {
     }
 
     /// Resizing a tile with the mouse: the pointer's horizontal travel (canvas px) moves the main
-    /// split. Columns have no split to move, so the window is floated instead. Returns whether the
+    /// split. Columns have no split to move (nor is there one in monocle), so the window is floated instead. Returns whether the
     /// resize became a tile resize (and its starting ratio).
     pub fn tile_begin_resize(&mut self, id: u32) -> Option<(Region, f64)> {
         let i = self.client_index(id)?;
         let region = self.tile_region(i)?;
-        if self.tile_state(region)?.layout == Some(Layout::Columns) {
+        if matches!(self.tile_state(region)?.layout, Some(Layout::Columns | Layout::Monocle)) {
             self.set_floating(id, true);
             return None;
         }

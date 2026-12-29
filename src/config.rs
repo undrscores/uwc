@@ -128,7 +128,9 @@ pub enum Action {
     Tile(crate::layout::Layout),
     TileOnce(crate::layout::Layout),
     TileOff,
-    TileCycle,
+    /// (None is off; no list is all of them.)
+    TileCycle(Vec<Option<crate::layout::Layout>>),
+    TilePromote,
     /// Change the share the master column / first split takes, or the number of masters, by this much.
     TileRatio(f64),
     TileMasters(i32),
@@ -1593,6 +1595,7 @@ pub const ACTIONS: &[&str] = &[
     "tile",
     "tile-once",
     "tile-off",
+    "tile-promote",
     "tile-cycle",
     "tile-ratio",
     "tile-masters",
@@ -1717,7 +1720,16 @@ fn parse_action(n: &Node) -> Result<Action> {
             }
         }
         "tile-off" => Action::TileOff,
-        "tile-cycle" => Action::TileCycle,
+        "tile-promote" => Action::TilePromote,
+        "tile-cycle" => {
+            let one = |name: String| match crate::layout::Layout::parse(&name) {
+                None if name != "off" => {
+                    Err(anyhow!("tile-cycle takes layouts ({}) and off", crate::layout::Layout::names()))
+                }
+                l => Ok(l),
+            };
+            Action::TileCycle(strs()?.into_iter().map(one).collect::<Result<_>>()?)
+        }
         "tile-ratio" => {
             let d =
                 args.first().and_then(Val::as_num).ok_or_else(|| anyhow!("tile-ratio needs a change, e.g. 0.05"))?;
