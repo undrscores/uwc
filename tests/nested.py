@@ -240,6 +240,9 @@ def basics():
     check("fullscreen-bg behind it", at(1000, 600), "black")
     check("hover fullscreen A", move(100, 100), {"window": A})
     check("pinned B hidden under fullscreen takes no pointer", move(900, 250), {"window": A})
+    cmd("view 2"); settled()
+    check("a fullscreen window is on its own tag only", lambda: px(1000, 600), (0x00, 0x33, 0x66))
+    cmd("view 1"); settled()
     cmd(f"unfullscreen {A}"); settled()
     check("bar back on top", at(600, 10), "bar")
     # Eased view moves: IPC reports the target at once, the drawn view gets there over view-ms through the

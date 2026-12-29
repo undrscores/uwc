@@ -25,7 +25,7 @@ use smithay::{
             compositor::FrameFlags,
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, VrrSupport,
         },
         egl::{EGLContext, EGLDisplay},
         input::InputEvent,
@@ -150,6 +150,29 @@ impl UdevData {
             tracing::warn!("output {output}: setting the color ramps: {e}");
         }
         res.is_ok()
+    }
+
+    pub fn set_vrr(&mut self, output: &str, on: bool) -> Option<bool> {
+        let out = self.gpu.as_ref()?.outs.iter().find(|o| o.output.name() == output)?;
+        if out.pending || out.dark || !self.session.is_active() {
+            return None;
+        }
+        let connector = out.connector;
+        Some(out.drm_output.with_compositor(|c| {
+            match c.vrr_supported(connector) {
+                Ok(VrrSupport::NotSupported) if on => {
+                    tracing::info!("output {output} says it has no variable refresh rate");
+                    return false;
+                }
+                Err(e) => tracing::debug!("output {output}: asking about variable refresh rate: {e}"),
+                _ => {}
+            }
+            match c.use_vrr(on) {
+                Ok(()) => tracing::info!("output {output}: variable refresh rate {}", if on { "on" } else { "off" }),
+                Err(ref e) => tracing::warn!("output {output}: variable refresh rate: {e}"),
+            }
+            c.vrr_enabled() == on
+        }))
     }
 
     pub fn config_changed(&mut self, config: &Config) {

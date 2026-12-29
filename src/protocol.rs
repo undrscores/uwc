@@ -5,7 +5,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::canvas::TAGCOUNT;
+use crate::{canvas::TAGCOUNT, config::Vrr};
 
 /// `tile ...`: the tiling of the tag in use (tiling.rs).
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +102,8 @@ pub enum Request {
     Scale(String, f64),
     /// `position OUTPUT X Y`: where an output sits next to the others (logical px).
     Position(String, i32, i32),
+    /// `vrr OUTPUT off|on|fullscreen`: when an output has a variable refresh rate.
+    Vrr(String, Vrr),
     /// Per-tag canvas bounds and windows (ids for previews, rects, icons) plus each monitor's view
     /// per tag: everything an overview strip / minimap needs, in canvas px.
     Minimap,
@@ -160,6 +162,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("mode OUTPUT W H [HZ]", "change an output's video mode (the fastest refresh rate of that size without HZ; real session only)"),
     ("scale OUTPUT S", "change an output's scale (0.1-10)"),
     ("position OUTPUT X Y", "place an output next to the others (its top-left corner, logical px)"),
+    ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
     ("reload | quit", ""),
 ];
@@ -379,6 +382,10 @@ impl Request {
                 }
                 Request::Position(name, x as i32, y as i32)
             }
+            "vrr" => match (args.first(), args.get(1).and_then(|w| Vrr::parse(w)), args.len()) {
+                (Some(name), Some(vrr), 2) => Request::Vrr(name.to_string(), vrr),
+                _ => return Err("vrr OUTPUT off|on|fullscreen".into()),
+            },
             "reload" => none(Request::Reload)?,
             "quit" => none(Request::Quit)?,
             other => return Err(format!("unknown command `{other}` (`uwc msg --help` lists them)")),
@@ -471,6 +478,9 @@ pub struct Monitor {
     pub scale: f64,
     /// Whether the output is lit (`dpms`).
     pub powered: bool,
+    /// Variable refresh rate: the setting (off, on, fullscreen), and whether it is on now.
+    pub vrr: &'static str,
+    pub vrr_active: bool,
     /// The white a night light made of it: how much red, green and blue is left (0-1). Null without one.
     pub white_point: Option<[f64; 3]>,
     pub modes: Vec<Mode>,
@@ -601,6 +611,10 @@ mod tests {
         for bad in ["position", "position DP-1", "position DP-1 5", "position DP-1 1e9 0", "position DP-1 x y"] {
             assert!(Request::parse(bad).is_err(), "{bad}");
         }
+        assert_eq!(Request::parse("vrr DP-1 fullscreen"), Ok(Request::Vrr("DP-1".into(), Vrr::Fullscreen)));
+        for bad in ["vrr", "vrr DP-1", "vrr DP-1 maybe", "vrr DP-1 on now"] {
+            assert!(Request::parse(bad).is_err(), "{bad}");
+        }
         assert_eq!(Request::parse("zoom 2 10 20"), Ok(Request::Zoom(2.0, Some((10.0, 20.0)))));
         assert_eq!(Request::parse("view 3"), Ok(Request::View(2)));
         assert_eq!(Request::parse("unpin 4"), Ok(Request::Pin(4, false)));
@@ -721,6 +735,7 @@ mod tests {
             "mode",
             "scale",
             "position",
+            "vrr",
             "minimap",
             "reload",
             "quit",

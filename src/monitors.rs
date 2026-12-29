@@ -198,6 +198,8 @@ impl Uwc {
         if let Some(i) = self.monitors.iter().position(|m| m.output.name() == name) {
             let old = std::mem::replace(&mut self.monitors[i].output, output.clone());
             self.monitors[i].size = size;
+            self.monitors[i].vrr = false;
+            self.monitors[i].vrr_wanted = false;
             self.move_layers(&old, &output);
         } else {
             let gone = self.gone_monitors.iter().position(|m| m.output.name() == name);
@@ -215,11 +217,15 @@ impl Uwc {
                     settled_zoom: 1.0,
                     seen_zoom: 1.0,
                     powered: true,
+                    vrr: false,
+                    vrr_wanted: false,
                 },
             };
             m.output = output;
             m.size = size;
             m.powered = true;
+            m.vrr = false;
+            m.vrr_wanted = false;
             self.monitors.push(m);
             if self.monitors.len() == 1 {
                 self.cur = 0;

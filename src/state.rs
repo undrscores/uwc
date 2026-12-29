@@ -392,6 +392,9 @@ pub struct Monitor {
     pub history: crate::history::History,
     /// Sharp zoom: the zoom this monitor's windows are told, once it has settled.
     pub settled_zoom: f64,
+    /// Whether it has a variable refresh rate now, and what the output was last told to do (vrr.rs).
+    pub vrr: bool,
+    pub vrr_wanted: bool,
     /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
     pub powered: bool,
     /// The zoom seen last turn, and a counter so only the last zoom change of a burst settles.
@@ -909,16 +912,13 @@ impl Uwc {
 
     /// Whether the window is drawn on monitor `m`.
     pub fn visible_on(&self, m: usize, c: &Client) -> bool {
-        if !c.mapped || c.minimized != 0 {
+        if !self.visible(c) {
             return false;
         }
         if c.fullscreen {
             return m == c.fs_mon;
         }
-        if c.pin.is_some() {
-            return m == c.pin_mon;
-        }
-        c.tags & self.tagset != 0
+        c.pin.is_none() || m == c.pin_mon
     }
 
     /// Where a window is drawn and hit right now (on the cursor monitor): its placement with the

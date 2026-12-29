@@ -4363,6 +4363,7 @@ mod outputs {
         pub scale: f64,
         pub finished: bool,
         pub modes: Vec<mode::ZwlrOutputModeV1>,
+        pub adaptive_sync: bool,
     }
 
     #[derive(Default)]
@@ -4383,6 +4384,7 @@ mod outputs {
         pub off: bool,
         pub at: Option<(i32, i32)>,
         pub scale: Option<f64>,
+        pub vrr: Option<bool>,
     }
 
     pub struct Arranger {
@@ -4439,6 +4441,10 @@ mod outputs {
                 }
                 if let Some(s) = w.scale {
                     ch.set_scale(s);
+                }
+                if let Some(on) = w.vrr {
+                    use head::AdaptiveSyncState::{Disabled, Enabled};
+                    ch.set_adaptive_sync(if on { Enabled } else { Disabled });
                 }
             }
             self.state.result = None;
@@ -4513,6 +4519,9 @@ mod outputs {
                 head::Event::Scale { scale } => h.scale = scale,
                 head::Event::Mode { mode } => h.modes.push(mode),
                 head::Event::Finished => h.finished = true,
+                head::Event::AdaptiveSync { state } => {
+                    h.adaptive_sync = state == wayland_client::WEnum::Value(head::AdaptiveSyncState::Enabled)
+                }
                 _ => {}
             }
         }
@@ -5853,4 +5862,42 @@ fn clients_can_turn_a_monitor_off_and_on() {
     assert_eq!(l.state.power_failed, 1);
     let _third = l.power(1);
     assert_eq!(l.state.power_failed, 2, "an output that is not there any more");
+}
+
+#[test]
+fn a_monitor_has_a_variable_refresh_rate_when_asked() {
+    let mut uwc = Uwc::start_full(
+        "vrr",
+        Some("monitor \"HEADLESS-1\" { vrr \"fullscreen\" }"),
+        &std::env::temp_dir().join(format!("uwc-test-{}-vrr/state", std::process::id())),
+        "1000x600,800x600",
+    );
+    let vrr = |uwc: &mut Uwc| -> Vec<(String, bool)> {
+        let s = uwc.state();
+        let of = |m: &Value| (m["vrr"].as_str().unwrap().to_string(), m["vrr_active"].as_bool().unwrap());
+        s["monitors"].as_array().unwrap().iter().map(of).collect()
+    };
+    let (fullscreen, on, off) = ("fullscreen".to_string(), "on".to_string(), "off".to_string());
+    let mut c = uwc.connect();
+    let _w = c.window("game", 300, 200);
+    let id = win(&uwc.wait("game", |s| s["windows"][0]["title"] == "game"), "game")["id"].clone();
+    assert_eq!(vrr(&mut uwc), [(fullscreen.clone(), false), (off.clone(), false)]);
+    uwc.ok(&format!("fullscreen {id}"));
+    uwc.wait("on with a fullscreen window", |s| s["monitors"][0]["vrr_active"] == true);
+    uwc.ok("view 2");
+    uwc.wait("off when it is not in view", |s| s["monitors"][0]["vrr_active"] == false);
+    uwc.ok("vrr HEADLESS-2 on");
+    uwc.wait("always on", |s| s["monitors"][1]["vrr_active"] == true);
+    // Monitor settings programs see "on" and can change it; "fullscreen" is not theirs to lose.
+    let mut a = Arranger::new(&uwc);
+    assert_eq!((a.head("HEADLESS-1").adaptive_sync, a.head("HEADLESS-2").adaptive_sync), (false, true));
+    let want = |name, vrr| Want { name, vrr: Some(vrr), ..Want::default() };
+    assert!(a.configure(false, &[want("HEADLESS-1", false), want("HEADLESS-2", false)]));
+    uwc.wait("off again", |s| s["monitors"][1]["vrr_active"] == false);
+    assert_eq!(vrr(&mut uwc), [(fullscreen, false), (off, false)]);
+    a.sync();
+    assert!(!a.head("HEADLESS-2").adaptive_sync);
+    assert!(a.configure(false, &[want("HEADLESS-1", true)]));
+    uwc.wait("on", |s| s["monitors"][0]["vrr_active"] == true);
+    assert_eq!(vrr(&mut uwc)[0].0, on);
 }

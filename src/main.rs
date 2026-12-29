@@ -61,6 +61,7 @@ mod tiling;
 mod toplevels;
 mod touch;
 mod virtual_pointer;
+mod vrr;
 mod workspace;
 mod xwayland;
 
@@ -305,6 +306,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
     loop {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             event_loop.run(None, &mut *state, |state| {
+                state.vrr_update();
                 state.udev_render();
                 state.sync_scales();
                 state.workspace_refresh();

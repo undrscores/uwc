@@ -325,6 +325,29 @@ pub struct MonitorConfig {
     /// The top-left corner in the global input space, logical px (else to the right of the others).
     pub position: Option<(i32, i32)>,
     pub off: bool,
+    pub vrr: Vrr,
+}
+
+/// When a monitor uses a variable refresh rate (vrr.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Vrr {
+    #[default]
+    Off,
+    On,
+    /// While a fullscreen window is on it.
+    Fullscreen,
+}
+
+impl Vrr {
+    pub const WORDS: [(&'static str, Vrr); 3] = [("off", Vrr::Off), ("on", Vrr::On), ("fullscreen", Vrr::Fullscreen)];
+
+    pub fn parse(word: &str) -> Option<Vrr> {
+        Self::WORDS.iter().find(|(w, _)| *w == word).map(|(_, v)| *v)
+    }
+
+    pub fn word(self) -> &'static str {
+        Self::WORDS.iter().find(|(_, v)| *v == self).map_or("", |(w, _)| w)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1019,8 +1042,15 @@ fn parse_pointer(n: &Node, p: &mut Pointer) -> Result<()> {
 fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
     use smithay::utils::Transform;
     let name = n.arg_str(0).ok_or_else(|| anyhow!("monitor needs an output name, e.g. monitor \"eDP-1\""))?;
-    let mut m =
-        MonitorConfig { name: name.into(), mode: None, scale: None, transform: None, position: None, off: false };
+    let mut m = MonitorConfig {
+        name: name.into(),
+        mode: None,
+        scale: None,
+        transform: None,
+        position: None,
+        off: false,
+        vrr: Vrr::Off,
+    };
     for f in &n.kids {
         let num = |i: usize| f.args.get(i).and_then(Val::as_num);
         match f.name.as_str() {
@@ -1052,6 +1082,10 @@ fn parse_monitor(n: &Node) -> Result<MonitorConfig> {
                 let (Some(x), Some(y)) = (num(0), num(1)) else { bail!("position needs an x and a y") };
                 let far = crate::monitors::FAR as f64;
                 m.position = Some((range(x, -far, far)? as i32, range(y, -far, far)? as i32));
+            }
+            "vrr" => {
+                let word = f.arg_str(0).unwrap_or("");
+                m.vrr = Vrr::parse(word).ok_or_else(|| anyhow!("unknown vrr `{word}` (off, on, fullscreen)"))?;
             }
             // uwm settings for its built-in wallpaper; accepted so uwm configs load.
             "wallpaper" | "wallpaper-fit" => {}
