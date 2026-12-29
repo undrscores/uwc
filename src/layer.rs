@@ -128,20 +128,8 @@ impl Uwc {
             location: h.location,
         };
         // Override-redirect X11 windows (menus, tooltips) are on top of everything.
-        for w in self.or_windows.iter().rev() {
-            if let Some(r) = self.or_geometry(w) {
-                if r.contains((p_global.x, p_global.y)) {
-                    if let Some(surface) = w.wl_surface() {
-                        return Some(Under::Layer {
-                            root: surface.clone(),
-                            surface,
-                            origin: r.loc - self.origin_of(m),
-                            interactive: false,
-                            background: false,
-                        });
-                    }
-                }
-            }
+        if let Some(u) = self.or_under(m, p) {
+            return Some(u);
         }
         if let Some(mut u) = self.ime_popup_under(p_global) {
             if let Under::Layer { origin, .. } = &mut u {

@@ -318,6 +318,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.udev_render();
                 if state.turn_changed() {
                     state.sync_scales();
+                    state.x11_sync();
                     state.workspace_refresh();
                     state.toplevels_refresh();
                     state.idle_update();

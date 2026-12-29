@@ -169,9 +169,7 @@ impl Uwc {
             })
             .collect();
         let local = self.cursor - self.origin_of(self.cur);
-        let mut moved = false;
         for (m, r) in self.monitors.iter_mut().zip(place(&wanted)) {
-            moved |= m.origin != r.loc.to_f64();
             m.origin = r.loc.to_f64();
             if m.output.current_location() != r.loc {
                 m.output.change_current_state(None, None, None, Some(r.loc));
@@ -179,14 +177,6 @@ impl Uwc {
         }
         if let Some(r) = self.monitor_rects().get(self.cur) {
             self.cursor = closest(r, local + r.loc.to_f64());
-        }
-        if moved {
-            // X11 windows know their place in the global space.
-            for c in &self.clients {
-                if let (Some(s), Some(_)) = (c.x11(), c.pin) {
-                    let _ = s.configure(Rectangle::new(self.x11_screen_pos(c), s.geometry().size));
-                }
-            }
         }
     }
 

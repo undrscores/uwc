@@ -224,20 +224,17 @@ impl Uwc {
         out.extend(self.ime_popup_elements(renderer, m, scale));
         // Override-redirect X11 windows (menus, tooltips) sit on top of everything, under the input method's popup.
         for w in self.or_windows.iter().rev() {
-            let Some(r) = self.or_geometry(w) else { continue };
-            let at = (r.loc.x - self.origin_of(m).x, r.loc.y - self.origin_of(m).y);
-            out.extend(
-                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    &w.wl_surface().expect("or window with a surface"),
-                    Point::<f64, Physical>::from((at.0 * scale, at.1 * scale)).to_i32_round(),
-                    Scale::from(scale),
-                    1.0,
-                    Kind::Unspecified,
-                )
-                .into_iter()
-                .map(UwcElement::Layer),
+            let (Some(pl), Some(surface)) = (self.or_place(m, w), w.surface.wl_surface()) else { continue };
+            let at = Point::<f64, Physical>::from((pl.origin.x * scale, pl.origin.y * scale)).to_i32_round();
+            let els = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                renderer,
+                &surface,
+                at,
+                Scale::from(scale),
+                1.0,
+                Kind::Unspecified,
             );
+            out.extend(els.into_iter().map(|e| RescaleRenderElement::from_element(e, at, pl.zoom).into()));
         }
         out.extend(self.switcher_elements(renderer, shaders.as_ref(), m, scale));
         out.extend(self.notice_elements(renderer, m, scale));

@@ -254,6 +254,44 @@ impl Client {
         }
     }
 
+    /// A window that is not on the screen yet.
+    pub fn new(id: u32, shell: Shell, tags: u32) -> Client {
+        Client {
+            id,
+            shell,
+            canvas: (0.0, 0.0).into(),
+            tags,
+            mapped: false,
+            ever_mapped: false,
+            floating: false,
+            limits: ((0, 0), (0, 0)),
+            anchor: None,
+            maximized: None,
+            tile_min: (0, 0),
+            tile_want: None,
+            urgent: false,
+            pin: None,
+            pin_mon: 0,
+            fullscreen: false,
+            fs_mon: 0,
+            prev_size: None,
+            minimized: 0,
+            swallowed_by: None,
+            waiting: false,
+            open: Default::default(),
+            scale: 1.0,
+            fx: Fx::REST,
+            sent_scale: None,
+            commits: 0,
+            used: 0,
+            border_ids: std::array::from_fn(|_| Id::new()),
+            deco_ids: std::array::from_fn(|_| Id::new()),
+            icon_name: None,
+            icon_path: None,
+            icon_hash: 0,
+        }
+    }
+
     pub fn title(&self) -> String {
         match &self.shell {
             Shell::X11(s) => s.title(),
@@ -496,7 +534,9 @@ pub struct Uwc {
     /// `DISPLAY` for the programs uwc starts, once it has an X server.
     pub x11_display: Option<String>,
     /// Override-redirect X11 windows (menus, tooltips): drawn on top, not managed.
-    pub or_windows: Vec<smithay::xwayland::X11Surface>,
+    pub or_windows: Vec<crate::xwayland::OrWindow>,
+    /// X11 windows get to know their place on the screen soon (`x11_sync`).
+    pub x11_armed: bool,
     /// zwp-pointer-gestures-v1 (clients that want touchpad gestures); held so the global stays
     /// alive.
     #[allow(dead_code)]
@@ -754,6 +794,7 @@ impl Uwc {
             xwayland: None,
             x11_display: None,
             or_windows: Vec::new(),
+            x11_armed: false,
             pointer_gestures: smithay::wayland::pointer_gestures::PointerGesturesState::new::<Uwc>(&dh),
             text_input: smithay::wayland::text_input::TextInputManagerState::new::<Uwc>(&dh),
             input_method: smithay::wayland::input_method::InputMethodManagerState::new::<Uwc, _>(&dh, |c| {
@@ -1719,13 +1760,6 @@ impl Uwc {
                 }
             }
         }
-    }
-
-    /// An X11 window's top-left corner in the global input space (its pinned screen spot).
-    pub fn x11_screen_pos(&self, c: &Client) -> Point<i32, Logical> {
-        let p = c.pin.unwrap_or_else(|| self.monitors.first().map(|m| m.origin).unwrap_or((0.0, 0.0).into()));
-        let o = self.origin_of(c.pin_mon);
-        Point::<f64, Logical>::from((p.x + o.x, p.y + o.y)).to_i32_round()
     }
 
     /// Re-send the pointer position so focus follows what is under it after the scene moved.
