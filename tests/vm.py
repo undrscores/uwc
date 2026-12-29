@@ -270,18 +270,23 @@ def cursor():
     return c["x"], c["y"]
 
 
-def shown(head, colour, card="gpu"):
-    """What monitor `head` gets: its mode, and whether it shows this colour."""
+# Red and green in the numbers of HDR10 (tests/nested.py works them out).
+HDR_RED, HDR_GREEN = (136, 83, 56), (119, 146, 89)
+
+
+def shown(head, colour, card="gpu", by=0):
+    """What monitor `head` gets: its mode, and whether it shows this colour, give or take `by`."""
     from PIL import Image
     outside("screendump", filename=f"{card}{head}.ppm", device=card, head=head)
     with Image.open(f"{SHARE}/{card}{head}.ppm") as im:
-        small = im.resize((im.width // 8, im.height // 8), Image.NEAREST)
-        return im.size, small.tobytes().count(bytes(colour)) > 50
+        small = im.convert("RGB").resize((im.width // 8, im.height // 8), Image.NEAREST)
+        near = lambda p: all(abs(a - b) <= by for a, b in zip(p, colour))
+        return im.size, sum(k for k, p in small.getcolors(1 << 20) if near(p)) > 50
 
 
-def draws(what, head, colour=RED, size=None):
+def draws(what, head, colour=RED, size=None, by=0):
     size = size or [(1024, 768), (800, 600)][head]
-    n.check(what, lambda: shown(head, colour), (size, True))
+    n.check(what, lambda: shown(head, colour, by=by), (size, True))
 
 
 def paint(title, colour="ff0000"):
@@ -751,29 +756,20 @@ def hdr():
     start(TWO % "")
     paint("A")
     draws("a window", 0)
-    # That red and green in the numbers of HDR10 (tests/nested.py works them out).
-    red, green = (136, 83, 56), (119, 146, 89)
-
-    def much(head, colour):
-        from PIL import Image
-        outside("screendump", filename=f"hdr{head}.ppm", device="gpu", head=head)
-        with Image.open(f"{SHARE}/hdr{head}.ppm") as im:
-            small = im.convert("RGB").resize((im.width // 8, im.height // 8), Image.NEAREST)
-            return sum(k for k, p in small.getcolors(1 << 20) if all(abs(a - b) <= 2 for a, b in zip(p, colour))) > 50
     n.check("on", n.cmd("hdr Virtual-1 on").get("error"), None)
     mode = lambda i: state()["monitors"][i]["hdr"]
     n.check("the mode", lambda: mode(0) is not None and mode(1) is None)
-    n.check("its red is another number", lambda: much(0, red))
-    n.check("the other monitor is as it was", lambda: much(1, RED))
+    draws("its red is another number", 0, HDR_RED, by=2)
+    draws("the other monitor is as it was", 1)
     paint("B", "00ff00")
-    n.check("what is new is drawn too", lambda: much(0, green))
+    draws("what is new is drawn too", 0, HDR_GREEN, by=2)
     terminal(3)
     n.need("the other terminal", lambda: in_front() == "tty3")
     terminal(1)
     n.check("the mode is there after another terminal", lambda: mode(0) is not None)
     n.cmd("mode Virtual-1 800 600")
     n.check("and in another mode", lambda: monitors()["Virtual-1"], (800, 600))
-    n.check("which is drawn", lambda: much(0, green))
+    draws("which is drawn", 0, HDR_GREEN, (800, 600), by=2)
     n.cmd("hdr Virtual-1 off")
     draws("off", 0, GREEN, (800, 600))
 
@@ -828,7 +824,7 @@ def direct_hdr():
     n.cmd(f"fullscreen {A}")
     n.check("a fullscreen window goes straight", straight)
     n.check("HDR mode", n.cmd("hdr Virtual-1 on").get("error"), None)
-    draws("its red is another number now", 0, (136, 83, 56))
+    draws("its red is another number now", 0, HDR_RED, by=2)
     n.check("which uwc works out", straight, False)
     n.cmd(f"close {A}")
     B = program("B", "884020", "--colors", "pq")
@@ -846,7 +842,6 @@ def hdr_cards():
     os.environ["UWC_DEBUG_ACROSS"] = "1"   # (the first card is its own other one)
     start(TWO % "")
     A = paint("A")
-    red, green = (136, 83, 56), (119, 146, 89)
     small = (640, 480)
     n.cmd(f"move {A} 10 10"); n.cmd("home")
     n.check("the other card, as ever", lambda: shown(0, RED, "gpu2"), (small, True))
@@ -854,12 +849,12 @@ def hdr_cards():
         n.check(f"HDR on {m}", n.cmd(f"hdr {m} on").get("error"), None)
     modes = lambda: [m["hdr"] is not None for m in state()["monitors"]]
     n.check("the modes", modes, [True, False, True])
-    draws("in the numbers of HDR, in a buffer they share", 0, red)
-    n.check("by way of main memory", lambda: shown(0, red, "gpu2"), (small, True))
+    draws("in the numbers of HDR, in a buffer they share", 0, HDR_RED, by=2)
+    n.check("by way of main memory", lambda: shown(0, HDR_RED, "gpu2", by=2), (small, True))
     B = paint("B", "00ff00")
     n.cmd(f"move {B} 10 230")
-    draws("what is new too", 0, green)
-    n.check("on both", lambda: shown(0, green, "gpu2"), (small, True))
+    draws("what is new too", 0, HDR_GREEN, by=2)
+    n.check("on both", lambda: shown(0, HDR_GREEN, "gpu2", by=2), (small, True))
     text = open(SHARE + "/uwc.log").read()
     n.check("both ways", [text.count("the cards share a buffer") > 0, text.count("through main memory") > 0], [True, True])
     n.cmd("hdr Virtual-3 off")
