@@ -12,8 +12,8 @@ check:
 	$(CARGO) clippy --all-targets -- -D warnings
 	$(CARGO) test
 
-# Drawing and real programs in Xvfb, as CI does, and a real session in a virtual machine (what to install is at the top
-# of the scripts; what is missing is skipped).
+# What CI does: also drawing and real programs in Xvfb, and a real session in a virtual machine (what to install is at
+# the top of the scripts; what is missing is skipped).
 check-all: check
 	$(CARGO) build --bins --examples
 	python3 tests/nested.py

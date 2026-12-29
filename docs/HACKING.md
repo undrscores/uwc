@@ -21,7 +21,7 @@ python3 tests/nested.py              # drawing and real pointer input, nested in
 python3 tests/real.py                # the same with real programs; one that is not installed is skipped
 python3 tests/speed.py               # no test: what a frame costs with 10, 50 and 200 windows
 python3 tests/vm.py                  # a real session in a virtual machine (DRM, libinput, seatd); see its top
-make check-all                       # all of it; CI does this without vm.py
+make check-all                       # all of it, as CI does
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
