@@ -6,7 +6,7 @@ What works (covered by `cargo test`; rendering also checked by eye nested under 
 
 | Area | State |
 |---|---|
-| Canvas, viewport, zoom (about the pointer), pan, overview, fit/center | done |
+| Canvas, viewport, zoom (about the pointer), pan, overview, fit/center; views and windows stay within 100 million px of the middle | done |
 | Per-window scale: a window can be smaller or larger on the canvas than its size (a sticky note), still usable and sharp; `scale-window F` / `scale-window-reset` (Mod+Ctrl+minus/equal/0), Mod+Ctrl+scroll on a window, IPC `window-scale ID S`, rule `open { scale }`; pinned windows keep theirs | done |
 | Your own shaders: `border-shader` (per window through rules) and `background-shader` GLSL files, a small documented contract (`border(p, size, time, color, focused)`, `background(p, size, time, view, zoom)`); reloaded on save, redrawn every frame only if they use time, built-in fallback with the GLSL compiler's own message (line numbers into your file) in the log and the IPC state (`shader_errors`); examples in `shaders/` (neon border, canvas dot grid, aurora) | done |
 | A picture on the canvas (picture.rs): `background-image` (PNG, JPEG), global or per tag, tiled over the canvas, once, or filling the monitor; `background-image-scale`, `background-image-parallax`; read in a thread, smooth when zoomed out, another one fades over, reloaded when the file changes | done |

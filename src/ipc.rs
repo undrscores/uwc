@@ -336,7 +336,7 @@ impl Uwc {
                     "name": m.output.name(),
                     "rect": {"x": m.origin.x as i64, "y": m.origin.y as i64, "width": m.size.w as i64, "height": m.size.h as i64},
                     "views": (0..TAGCOUNT).map(|i| {
-                        let v = m.view_of(i, ts);
+                        let v = m.view_of(i);
                         json!({"tag": i + 1, "x": v.x.round() as i64, "y": v.y.round() as i64, "zoom": v.zoom})
                     }).collect::<Vec<_>>(),
                 })
@@ -404,7 +404,7 @@ impl Uwc {
                             active: ts & (1 << i) != 0,
                             occupied: occ & (1 << i) != 0,
                             urgent: urg & (1 << i) != 0,
-                            viewport: view(&m.view_of(i, ts)),
+                            viewport: view(&m.view_of(i)),
                             bookmarks: m.bookmarks[i]
                                 .iter()
                                 .enumerate()
