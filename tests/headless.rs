@@ -283,6 +283,8 @@ struct App {
     lock_serial: Option<u32>,
     /// Of the last time the keyboard came to this client.
     key_serial: u32,
+    /// The locked modifiers (Num Lock is 0x10, Caps Lock 0x2).
+    locked_mods: u32,
     /// zwp-pointer-constraints: the events so far ("confined", "locked", "unconfined",
     /// "unlocked").
     constraint_events: Vec<String>,
@@ -384,6 +386,7 @@ impl Client {
             lock_events: vec![],
             lock_serial: None,
             key_serial: 0,
+            locked_mods: 0,
             constraint_events: vec![],
             ti_enter: false,
             ti_leave: false,
@@ -1043,7 +1046,10 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
             }
             E::Leave { .. } => "leave".into(),
             E::Key { key, state, .. } => format!("{} {key}", if down(state) { "down" } else { "up" }),
-            E::Modifiers { mods_depressed, .. } => format!("mods {mods_depressed:#x}"),
+            E::Modifiers { mods_depressed, mods_locked, .. } => {
+                app.locked_mods = mods_locked;
+                format!("mods {mods_depressed:#x}")
+            }
             _ => return,
         });
     }
@@ -2271,6 +2277,40 @@ fn the_keyboard_layout_is_reported_switched_and_remembered_per_window() {
     assert_eq!(uwc.state()["keyboard_layout"]["index"], 0, "a window that never chose gets the first layout");
     uwc.ok(&format!("focus {a}"));
     assert_eq!(uwc.state()["keyboard_layout"]["index"], 1, "Writer is back in German");
+}
+
+#[test]
+fn num_lock_can_be_on_from_the_start_and_outlives_a_reload() {
+    let keyboard = |more: &str| format!("input {{ keyboard {{ xkb-layout \"us,de\"; {more} }} }}");
+    let mut uwc = Uwc::start("numlock", Some(&keyboard("numlock")));
+    let locks = |uwc: &mut Uwc| {
+        let k = uwc.state()["keyboard_layout"].clone();
+        (k["num_lock"].as_bool().unwrap(), k["caps_lock"].as_bool().unwrap(), k["index"].as_u64().unwrap())
+    };
+    assert_eq!(locks(&mut uwc), (true, false, 0));
+    let mut c = uwc.connect();
+    c.keyboard();
+    let _w = c.window("A", 200, 150);
+    c.sync();
+    assert_eq!(c.app.locked_mods, 0x10, "the app hears it");
+    uwc.tap(K_CAPS);
+    uwc.ok("layout next");
+    // The same keyboard section: nothing happens to the keyboard. Another keymap keeps the locks.
+    let path = uwc.dir.join("config.kdl");
+    std::fs::write(&path, keyboard("numlock") + "\noptions { border-width 7 }").unwrap();
+    uwc.ok("reload");
+    assert_eq!(locks(&mut uwc), (true, true, 1), "nothing changed there");
+    std::fs::write(&path, keyboard("xkb-options \"compose:ralt\"")).unwrap();
+    uwc.ok("reload");
+    assert_eq!(locks(&mut uwc), (true, true, 0));
+    c.sync();
+    assert_eq!(c.app.locked_mods, 0x12);
+    // Switched off by hand it stays off, also when the config is read again.
+    uwc.tap(K_NUM);
+    uwc.tap(K_CAPS);
+    std::fs::write(&path, keyboard("xkb-options \"compose:menu\"")).unwrap();
+    uwc.ok("reload");
+    assert_eq!(locks(&mut uwc), (false, false, 0));
 }
 
 #[test]
@@ -5715,6 +5755,8 @@ const K_L: u32 = 38;
 const K_SLASH: u32 = 53;
 const K_MUTE: u32 = 113;
 const K_SUPER: u32 = 125;
+const K_CAPS: u32 = 58;
+const K_NUM: u32 = 69;
 
 impl Uwc {
     fn tap(&mut self, code: u32) {

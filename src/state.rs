@@ -641,6 +641,9 @@ pub struct Uwc {
     pub window_layouts: std::collections::HashMap<u32, usize>,
     /// The active keyboard layout: (index, name, count).
     pub layout: (usize, String, usize),
+    /// Caps Lock and Num Lock as IPC last heard, and the keyboard lights as they were last set.
+    pub locks: smithay::input::keyboard::ModifiersState,
+    leds: smithay::input::keyboard::LedState,
     pub hot: crate::hotzones::HotState,
     /// Each tag's tiling layout (tiling.rs).
     pub tiling: crate::tiling::Tiling,
@@ -863,6 +866,8 @@ impl Uwc {
             fling: None,
             window_layouts: Default::default(),
             layout: (0, String::new(), 1),
+            locks: Default::default(),
+            leds: Default::default(),
             hot: Default::default(),
             tiling: Default::default(),
             guides: Default::default(),
@@ -1506,6 +1511,16 @@ impl Uwc {
         if info != self.layout {
             self.layout = info;
             self.ipc.dirty = true;
+        }
+        let locks = kb.modifier_state();
+        if (locks.caps_lock, locks.num_lock) != (self.locks.caps_lock, self.locks.num_lock) {
+            self.ipc.dirty = true;
+        }
+        self.locks = locks;
+        let leds = kb.led_state();
+        if leds != self.leds {
+            self.leds = leds;
+            self.backend.set_leds(leds);
         }
     }
 
@@ -2300,9 +2315,16 @@ impl Uwc {
     }
 
     /// Keyboard layout and repeat from the config (all backends); pointer settings are libinput's (udev).
-    pub fn apply_input_config(&mut self) {
+    /// `before` is the keyboard section as it was, if this is not the start.
+    pub fn apply_input_config(&mut self, before: Option<crate::config::Keyboard>) {
         let k = self.config.keyboard.clone();
+        if before.as_ref() == Some(&k) {
+            // A new keymap lets go of what is held and goes back to the first layout: not for nothing.
+            return;
+        }
         let kb = self.keyboard();
+        use smithay::input::keyboard::ModifiersState;
+        let was = kb.modifier_state();
         let xkb = XkbConfig {
             rules: &k.rules,
             model: &k.model,
@@ -2313,6 +2335,15 @@ impl Uwc {
         // The config was only accepted if this keymap compiles, so this does not fail in practice.
         if let Err(e) = kb.set_xkb_config(self, xkb) {
             tracing::warn!("keymap: {e:?}");
+        }
+        let numlock = k.numlock && !before.is_some_and(|b| b.numlock);
+        let locks =
+            ModifiersState { caps_lock: was.caps_lock, num_lock: was.num_lock || numlock, ..Default::default() };
+        if locks != ModifiersState::default() {
+            kb.set_modifier_state(locks);
+            // The app with the keyboard hears of it by getting the keyboard anew.
+            kb.set_focus(self, None, smithay::utils::SERIAL_COUNTER.next_serial());
+            self.update_keyboard_focus();
         }
         kb.change_repeat_info(k.repeat_rate, k.repeat_delay);
         self.window_layouts.clear();
@@ -2337,7 +2368,7 @@ impl Uwc {
                 // Shader files may have changed (saving one is what reloaded the config).
                 self.user_shaders.clear();
                 self.shader_errors.clear();
-                self.apply_input_config();
+                self.apply_input_config(Some(before.keyboard.clone()));
                 self.cursor_theme.configure(&self.config.cursor_theme, self.config.cursor_size);
                 self.backend.config_changed(&self.config);
                 self.udev_scan_connectors();

@@ -215,6 +215,7 @@ options {
 //         xkb-options "ctrl:nocaps"
 //         repeat-rate 25
 //         repeat-delay 600
+//         numlock                    // Num Lock is on when uwc starts
 //     }
 //     touchpad {
 //         tap; tap-and-drag; drag-lock; natural-scroll; disable-while-typing   // flags, or `tap false`
@@ -225,8 +226,11 @@ options {
 //         accel-speed 0.0               // -1 to 1
 //         tap-button-map "lrm"          // lrm, lmr
 //         send-events "enabled"         // enabled, disabled, disabled-on-external-mouse
+//         scroll-factor 1.0             // apps scroll this much further
 //     }
 //     mouse { accel-profile "flat" }
+//     // One device, by its name (`uwc msg inputs` lists them; * and ? work), over what its kind says above:
+//     device "Apple Inc. Magic Trackpad*" { accel-speed 0.3; scroll-factor 0.7 }
 // }
 
 // Window rules. Every rule whose `match` fits a window applies, later rules over earlier ones.

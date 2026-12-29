@@ -768,6 +768,22 @@ def cover():
     check("until it is not kept there", lambda: px(600, 480), (0x30, 0xa0, 0x30))
 
 
+def scroll():
+    """scroll-factor: what an app gets of the wheel."""
+    start("open-ms 0\n view-ms 0 }\ninput { mouse { scroll-factor 0.5 }; device \"nothing*\" { scroll-factor 7 }")
+    p = spawn([PAINT, "--mover", "S", "400", "300", "50d050"], stdout=subprocess.PIPE, text=True)
+    S = win("S")["id"]; settled()
+    check("over the window", move(640, 400), {"window": S})
+    xdo("click", 5)
+    check("half a notch", p.stdout.readline().strip(), "scroll 7.5")
+    write("scen.kdl", 'options { view-ms 0; mod-key "Alt" }\ninput { mouse { scroll-factor 0.5 }; device "*" { scroll-factor 2 } }')
+    cmd("reload")
+    xdo("click", 4)
+    # (Under Xvfb one click of the wheel comes in twice.)
+    down = next(line for line in p.stdout if line != "scroll 7.5\n")
+    check("a device's own factor, the other way", down, "scroll -30\n")
+
+
 def binds():
     """The list of binds: up with show-binds, away with the next key or click."""
     start("message-scale 1\n show-key-mode false\n focus-color \"#30c050\" }\nbinds { Alt+F1 { show-binds; }\n Alt+A title=\"Pan\" { pan-view \"left\"; }\n Alt+R { enter-mode \"m\"; } }\n"
@@ -919,7 +935,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, binds, switcher, marks, dnd, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 

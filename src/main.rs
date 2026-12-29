@@ -214,7 +214,7 @@ fn run() -> Result<()> {
     let handle = event_loop.handle();
 
     state.config_error = Some(wrong.join("\n")).filter(|e| !e.is_empty());
-    state.apply_input_config();
+    state.apply_input_config(None);
 
     let nested = std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some();
     let kind = args.backend.unwrap_or(if nested { BackendKind::Winit } else { BackendKind::Udev });

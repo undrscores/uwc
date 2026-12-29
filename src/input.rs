@@ -3,7 +3,7 @@
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, GestureBeginEvent, GestureEndEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, GestureBeginEvent, GestureEndEvent,
         GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend, InputEvent, KeyboardKeyEvent, PointerAxisEvent,
         PointerButtonEvent, PointerMotionEvent, ProximityState, SwitchState, SwitchToggleEvent, TabletToolButtonEvent,
         TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
@@ -69,10 +69,14 @@ impl Uwc {
                 if self.wheel([px(Axis::Horizontal), px(Axis::Vertical)], Some(event.source()), time) {
                     return;
                 }
+                let device = event.device().name();
+                let factor = self.config.pointers.of(&device, event.source() == AxisSource::Finger).scroll_factor;
+                let factor = factor.unwrap_or(1.0);
                 let mut frame = AxisFrame::new(time).source(event.source());
                 for axis in [Axis::Horizontal, Axis::Vertical] {
-                    let v120 = event.amount_v120(axis);
-                    let amount = event.amount(axis).or_else(|| v120.map(|v| v * 15.0 / 120.0)).unwrap_or(0.0);
+                    let v120 = event.amount_v120(axis).map(|v| v * factor);
+                    let amount = event.amount(axis).map(|a| a * factor);
+                    let amount = amount.or_else(|| v120.map(|v| v * 15.0 / 120.0)).unwrap_or(0.0);
                     if amount != 0.0 {
                         frame = frame.relative_direction(axis, event.relative_direction(axis)).value(axis, amount);
                         if let Some(v) = v120 {
