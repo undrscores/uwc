@@ -362,6 +362,7 @@ impl Uwc {
                     },
                     pinned: c.pin.is_some(),
                     minimized: c.minimized != 0,
+                    swallowed_by: c.swallowed_by,
                     scale: c.scale,
                     icon: c.icon_path.as_ref().map(|p| p.display().to_string()),
                     icon_name: c.icon_name.clone(),

@@ -177,6 +177,8 @@ pub struct Client {
     pub prev_size: Option<Size<i32, Logical>>,
     /// Minimized (the scratchpad): 0 = no, else the order it was hidden in (newest highest).
     pub minimized: u32,
+    /// Minimized because this window, of a program started from it, has its place (swallow.rs).
+    pub swallowed_by: Option<u32>,
     /// Kept out of the tiling layouts (tiling.rs): by a rule, `toggle-float`, or being moved by hand.
     pub floating: bool,
     /// Its announced (min, max) size, 0 = none; read at every commit.
@@ -1635,13 +1637,14 @@ impl Uwc {
             }
             self.damage();
         }
+        let terminal = self.swallowed_back(i);
         let gone = self.clients.remove(i);
         self.export_on_close(gone.id);
         self.switch_forget(gone.id);
         if self.focus == Some(gone.id) {
             self.focus = None;
             let top = self.clients.iter().rev().find(|c| self.visible(c)).map(|c| c.id);
-            self.focus_client(top);
+            self.focus_client(terminal.or(top));
         }
         if let Some(Drag::Move { id, .. } | Drag::Resize { id, .. }) = self.drag {
             if id == gone.id {
@@ -1853,7 +1856,7 @@ impl Uwc {
             self.refresh_pointer();
             self.damage();
         } else {
-            self.clients[i].minimized = 0;
+            (self.clients[i].minimized, self.clients[i].swallowed_by) = (0, None);
             if self.clients[i].pin.is_none() {
                 self.clients[i].tags = self.tagset();
             }

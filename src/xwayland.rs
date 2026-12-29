@@ -72,6 +72,7 @@ impl Uwc {
             fs_mon: m,
             prev_size: None,
             minimized: 0,
+            swallowed_by: None,
             open: Default::default(),
             scale: 1.0,
             fx: Fx::REST,

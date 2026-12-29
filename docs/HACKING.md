@@ -55,6 +55,7 @@ src/session.rs     session restore (serde, JSON in XDG_STATE_HOME)
 src/bindlist.rs    the binds as people read them (show-binds, `uwc msg binds`)
 src/summon.rs      bringing a window here (summon) or starting and hiding it with one key (toggle-app)
 src/wheel.rs       scrolling that uwc keeps: wheel binds, zooming with Mod held
+src/swallow.rs     a program takes the place of the terminal it was started from
 src/switcher.rs    going to another window by when it was used (Alt+Tab), with previews
 src/sync.rs        explicit sync and dmabuf readiness (commits wait for the GPU)
 src/cursor.rs      the pointer image (xcursor theme, animated cursors, client surfaces, fallback arrow)

@@ -368,6 +368,14 @@ impl Uwc {
         self.viewport_of(m).screen_to_canvas((local.x, local.y)).into()
     }
 
+    /// Window `new` takes the slot of `old` in every layout that has it.
+    pub fn tile_replace(&mut self, old: u32, new: u32) {
+        for order in self.tiling.tags.iter_mut().map(|t| &mut t.state.order).filter(|o| o.contains(&old)) {
+            order.retain(|&x| x != new);
+            order.iter_mut().filter(|x| **x == old).for_each(|x| *x = new);
+        }
+    }
+
     /// The mouse let go of a window it was moving. A tile was lifted out of its slot: it goes where
     /// it was dropped (see the module docs).
     pub fn tile_drop(&mut self, id: u32) {

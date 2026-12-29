@@ -62,6 +62,11 @@ options {
     // rule, for a password manager or private chats: rule { match app-id="org.keepassxc.KeePassXC"; hide-from-capture true }
     // Window previews in bars are captures too. The window's title is not hidden.
     hide-from-capture false
+    // Swallowing: a program started from a terminal takes the terminal's place until it closes. For a rule on your
+    // terminal: rule { match app-id="foot"; swallow true }. A program that should open next to it as before:
+    // rule { match app-id="mpv"; open { swallow false } }. The terminal is minimized meanwhile: Mod+Shift+Y brings it
+    // back early.
+    swallow false
     // uwm's `grid` (a grid drawn on the canvas) is accepted so uwm themes load, and ignored: draw the
     // canvas grid with background-shader (see shaders/) and snap windows to it with snap-grid.
     // grid 32 "#1a1b26"

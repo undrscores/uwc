@@ -540,6 +540,8 @@ pub struct Window {
     pub rect: Rect,
     pub pinned: bool,
     pub minimized: bool,
+    /// It is a terminal, minimized because this window has its place until it closes.
+    pub swallowed_by: Option<u32>,
     /// The window's own scale on the canvas (1 = normal).
     pub scale: f64,
     /// The icon the client set (xdg-toplevel-icon-v1): a PAM file under the cache dir, if it sent

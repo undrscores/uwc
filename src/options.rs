@@ -218,6 +218,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "border-shader" => border_shader,
     "inhibit-idle" => inhibit_idle,
     "hide-from-capture" => hide_from_capture,
+    "swallow" => swallow,
 );
 
 /// Everything else in the `options` block.
