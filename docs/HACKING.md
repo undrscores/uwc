@@ -22,6 +22,7 @@ python3 tests/real.py                # the same with real programs; one that is 
 python3 tests/speed.py               # no test: what a frame costs with 10, 50 and 200 windows
 python3 tests/vm.py                  # a real session in a virtual machine (DRM, libinput, seatd); see its top
 make check-all                       # all of it, as CI does
+nix build .#checks.x86_64-linux.session -L           # the Nix package, and NixOS with uwc in a virtual machine
 cargo run --example paint -- "red" 400 300 d03030    # a test client that draws a solid window
 cargo run --example paint -- --bar 32 30a0d0         # ... or a layer-shell bar
 ```
@@ -171,6 +172,7 @@ tests/speed.py     how long uwc's own work takes with many windows; compare two 
 tests/vm.py        uwc as a real session in QEMU: monitors, input devices, virtual terminals, the video card
 examples/          test clients (paint, xpaint, capture) and scripts to start from
 shaders/ themes/   shaders and colours for users
+flake.nix nix/     the Nix package, the NixOS module (`programs.uwc`) and a test that logs in to a machine with it
 ```
 
 ## The control socket

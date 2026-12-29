@@ -38,6 +38,8 @@ client-side decorations, a built-in bar.
 - Windows have a placement (`Uwc::place`): canvas windows follow the viewport and zoom; pinned and fullscreen
   windows are fixed to the screen at zoom 1. Drawing, hit-testing (`window_under`), the pointer location given to
   the seat and drags all go through it; never compute a window's screen position from the viewport directly.
+- `nix/package.nix` names the files uwc is built from and the libraries it needs: a new directory or library that the
+  build uses goes there too (CI's `nix` job fails otherwise).
 - System libs: see INSTALL.md. The sandbox needs `libxkbcommon-x11-0` for winit's X11 path.
 - A sandbox has no GPU and no seat: the udev backend runs only in `tests/vm.py` there, which has no NVIDIA, no real
   monitor, no gamma, no VRR and no visible hardware cursor. Say what is unproven when changing those, and keep

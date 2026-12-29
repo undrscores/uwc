@@ -58,8 +58,9 @@ IPC, improved where uwm was awkward.
 
 ## Installation
 
-uwc is only available by building from source; there are no distro packages yet. **[INSTALL.md](INSTALL.md)** has the
-dependencies for each distro, first-start steps and troubleshooting. In short, from a checkout:
+On NixOS this repository is a flake with a module (`programs.uwc.enable`); on other distros uwc is built from source.
+**[INSTALL.md](INSTALL.md)** has both, the dependencies for each distro, first-start steps and troubleshooting. In
+short, from a checkout:
 
 ```sh
 make && sudo make install PREFIX=/usr

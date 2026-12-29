@@ -172,6 +172,9 @@ NVIDIA, and two cards that can share a buffer (one card stands in for both).
 
 Multiple outputs are scanned out per connector, each with its own view of the shared canvas.
 
+**On NixOS** (`nix/test.nix`, a virtual machine): logging in through SDDM, a terminal by its key, an X11 program, the
+portal that shares the screen, logging out.
+
 **Real programs** (`tests/real.py`, nested in Xvfb): foot, waybar, swaylock, fuzzel, mako, grim, slurp, wf-recorder,
 wl-clipboard, xterm and xclip through Xwayland, mpv, swayidle, wlr-randr (also turning the monitor), kanshi, swaybg,
 the GTK 3 and 4 demos, a Java (Swing) window, fcitx5 with zenity, and Chromium do what they should. Tried by hand, also

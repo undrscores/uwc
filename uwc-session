@@ -2,7 +2,8 @@
 # Session launcher (what uwc.desktop runs; also fine to type on a TTY): runs uwc with its output
 # logged to ${XDG_STATE_HOME:-~/.local/state}/uwc.log (the previous run kept as uwc.log.old).
 # Once the compositor is up it hands WAYLAND_DISPLAY etc. to D-Bus / systemd (portals, notification
-# daemons and other activated services need them), then runs ~/.config/uwc/startup if executable.
+# daemons and other activated services need them), tells systemd that this is a graphical session
+# (uwc-session.service; portals do not start without), then runs ~/.config/uwc/startup if executable.
 dir="${XDG_STATE_HOME:-$HOME/.local/state}"
 # The log names your windows: create it for you alone (in a subshell, so the apps started from this session
 # keep the umask they had).
@@ -14,6 +15,7 @@ if command -v dbus-update-activation-environment >/dev/null; then
 elif command -v systemctl >/dev/null; then
     systemctl --user import-environment $vars
 fi
+if command -v systemctl >/dev/null; then systemctl --user --no-block start uwc-session.service; fi
 s="${XDG_CONFIG_HOME:-$HOME/.config}/uwc/startup"
 [ -x "$s" ] && exec "$s"'
 exec @PREFIX@/bin/uwc --backend udev -s "$startup" "$@" >>"$dir/uwc.log" 2>&1

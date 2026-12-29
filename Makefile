@@ -5,7 +5,7 @@ DATADIR ?= $(PREFIX)/share
 CARGO ?= cargo
 
 all:
-	$(CARGO) build --release
+	UWC_COMMIT=$$(git rev-parse --short HEAD 2>/dev/null) $(CARGO) build --release
 
 check:
 	$(CARGO) fmt --check
@@ -22,12 +22,16 @@ check-all: check
 
 install:
 	test -x target/release/uwc || { echo "run 'make' first (as your user, not root)"; exit 1; }
-	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(DATADIR)/wayland-sessions $(DESTDIR)$(DATADIR)/xdg-desktop-portal $(DESTDIR)$(DATADIR)/uwc
+	mkdir -p $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(DATADIR)/wayland-sessions $(DESTDIR)$(DATADIR)/xdg-desktop-portal $(DESTDIR)$(DATADIR)/uwc \
+		$(DESTDIR)$(PREFIX)/lib/systemd/user
 	install -m 755 target/release/uwc $(DESTDIR)$(PREFIX)/bin/uwc
 	sed 's|@PREFIX@|$(PREFIX)|g' uwc-session > $(DESTDIR)$(PREFIX)/bin/uwc-session
 	chmod 755 $(DESTDIR)$(PREFIX)/bin/uwc-session
 	sed 's|@PREFIX@|$(PREFIX)|g' uwc.desktop > $(DESTDIR)$(DATADIR)/wayland-sessions/uwc.desktop
 	chmod 644 $(DESTDIR)$(DATADIR)/wayland-sessions/uwc.desktop
+	sed 's|@PREFIX@|$(PREFIX)|g' uwc-session.service > $(DESTDIR)$(PREFIX)/lib/systemd/user/uwc-session.service
+	chmod 644 $(DESTDIR)$(PREFIX)/lib/systemd/user/uwc-session.service
+	install -m 644 uwc-session-end.target $(DESTDIR)$(PREFIX)/lib/systemd/user/uwc-session-end.target
 	install -m 644 uwc-portals.conf $(DESTDIR)$(DATADIR)/xdg-desktop-portal/uwc-portals.conf
 	install -m 644 config.def.kdl $(DESTDIR)$(DATADIR)/uwc/config.def.kdl
 	cp -r shaders themes $(DESTDIR)$(DATADIR)/uwc/
@@ -41,6 +45,8 @@ install:
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/uwc $(DESTDIR)$(PREFIX)/bin/uwc-session \
+		$(DESTDIR)$(PREFIX)/lib/systemd/user/uwc-session.service \
+		$(DESTDIR)$(PREFIX)/lib/systemd/user/uwc-session-end.target \
 		$(DESTDIR)$(DATADIR)/wayland-sessions/uwc.desktop $(DESTDIR)$(DATADIR)/xdg-desktop-portal/uwc-portals.conf \
 		$(DESTDIR)$(DATADIR)/bash-completion/completions/uwc $(DESTDIR)$(DATADIR)/zsh/site-functions/_uwc \
 		$(DESTDIR)$(DATADIR)/fish/vendor_completions.d/uwc.fish

@@ -1,0 +1,19 @@
+# uwc-session starts it, and it is there for as long as uwc is. With it `graphical-session.target` is there, which
+# xdg-desktop-portal and other user services wait for.
+[Unit]
+Description=uwc session
+Documentation=https://github.com/undrscores/uwc
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+OnSuccess=uwc-session-end.target
+OnFailure=uwc-session-end.target
+OnSuccessJobMode=replace-irreversibly
+OnFailureJobMode=replace-irreversibly
+# (For NixOS: an update is no reason to stop what runs in the session.)
+X-RestartIfChanged=false
+
+[Service]
+Type=exec
+ExecStart=@PREFIX@/bin/uwc msg wait

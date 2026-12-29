@@ -1,0 +1,69 @@
+# A virtual machine with NixOS and `programs.uwc.enable`: somebody logs in, and there is a session that works.
+#     nix build .#checks.x86_64-linux.session -L
+{ testers, module }:
+testers.runNixOSTest {
+  name = "uwc";
+
+  nodes.machine =
+    { pkgs, ... }:
+    {
+      imports = [ module ];
+      programs.uwc.enable = true;
+      users.users.alice = {
+        isNormalUser = true;
+        linger = true; # so that her services can be asked about after the session, too
+      };
+      # The login screen starts what uwc put in its list.
+      services.displayManager = {
+        defaultSession = "uwc";
+        autoLogin = {
+          enable = true;
+          user = "alice";
+        };
+        sddm = {
+          enable = true;
+          wayland.enable = true;
+        };
+      };
+      environment.systemPackages = [
+        pkgs.xterm
+        pkgs.jq
+      ];
+      virtualisation = {
+        memorySize = 2048;
+        qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+      };
+    };
+
+  testScript = ''
+    def alice(command):
+        return f"su - alice -c 'XDG_RUNTIME_DIR=/run/user/1000 {command}'"
+
+    def state(what):
+        machine.wait_until_succeeds(alice("uwc msg state") + f" | jq -e '{what}'")
+
+    machine.wait_for_file("/run/user/1000/uwc-wayland-1.sock")
+    state('.backend == "udev" and .config_error == null')
+    print(machine.succeed("uwc --version"))
+
+    # The key for a terminal, and a program for X11.
+    machine.send_key("meta_l-ret")
+    state('.windows | any(.app_id == "foot")')
+    state(".x11_display != null")
+    machine.send_chars("xterm\n")
+    state('.windows | any(.app_id == "XTerm")')
+    machine.screenshot("session")
+
+    # What systemd starts knows where the session is; so programs find the portal that shares the screen.
+    machine.wait_until_succeeds(alice("systemctl --user show-environment") + " | grep WAYLAND_DISPLAY=wayland-1")
+    portal = "org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.ScreenCast"
+    print(machine.wait_until_succeeds(alice(f"busctl --user get-property {portal} AvailableSourceTypes")))
+    # Without it swaylock takes no password.
+    machine.succeed("test -e /etc/pam.d/swaylock")
+
+    # And when it is over, systemd knows that too.
+    machine.succeed(alice("systemctl --user is-active graphical-session.target"))
+    machine.succeed(alice("uwc msg quit"))
+    machine.wait_until_fails(alice("systemctl --user is-active graphical-session.target"))
+  '';
+}

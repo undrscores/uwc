@@ -125,7 +125,16 @@ const USAGE: &str = "usage: uwc [-c FILE] [-s CMD] [-t] [--backend udev|winit] [
       --backend NAME  udev: a real session (run from a TTY); winit: a window in the current session.
                       Default: winit if WAYLAND_DISPLAY or DISPLAY is set, else udev
       --headless [WxH,WxH,...]  no display: virtual outputs (default one 1280x720), for tests
-  -h, --help";
+  -h, --help
+  -V, --version";
+
+/// The version, and the commit it was made from if whoever built it said so (`make` and the Nix package do).
+pub fn version() -> String {
+    match option_env!("UWC_COMMIT").filter(|c| !c.is_empty()) {
+        Some(commit) => format!("{} ({commit})", env!("CARGO_PKG_VERSION")),
+        None => env!("CARGO_PKG_VERSION").into(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 enum BackendKind {
@@ -179,6 +188,10 @@ fn parse_args() -> Result<Args> {
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
+                std::process::exit(0);
+            }
+            "-V" | "--version" => {
+                println!("uwc {}", version());
                 std::process::exit(0);
             }
             other => bail!("unknown argument `{other}`\n{USAGE}"),
@@ -243,6 +256,7 @@ fn run() -> Result<()> {
         }
     }
 
+    tracing::info!("uwc {}", version());
     // A session starts with what is right in the config and shows what is not: see `config_error`.
     let (cfg, wrong) = Config::load_what_works(path.as_deref());
     for w in &wrong {
@@ -448,7 +462,12 @@ fn msg(args: &[String]) -> Result<()> {
     writeln!(s, "{line}")?;
     let mut lines = BufReader::new(s).lines();
     loop {
-        let Some(l) = lines.next() else { bail!("uwc closed the connection") };
+        let Some(l) = lines.next() else {
+            if req == protocol::Request::Wait {
+                return Ok(());
+            }
+            bail!("uwc closed the connection");
+        };
         let v: serde_json::Value = serde_json::from_str(&l?)?;
         if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
             bail!("{e}");
