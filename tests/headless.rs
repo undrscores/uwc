@@ -4461,6 +4461,54 @@ fn tiling_lays_windows_out_and_keeps_them_there() {
 }
 
 #[test]
+fn keys_swap_promote_and_widen_tiles() {
+    let mut uwc = tiling_uwc("tile-keys");
+    let mut apps = Apps(vec![]);
+    uwc.ok("tile master-stack");
+    for t in ["A", "B", "C", "D"] {
+        apps.open(&mut uwc, t);
+    }
+    // A at the left, B, C and D under each other at the right.
+    apps.wait_rect(&mut uwc, "D", (505, 404, 485, 186));
+    apps.wait_rect(&mut uwc, "A", (10, 10, 485, 580));
+    // Up past C, and no further than there are windows on that side.
+    uwc.ok("action move-window up");
+    apps.wait_rect(&mut uwc, "C", (505, 404, 485, 186));
+    uwc.ok("action move-window right");
+    uwc.ok("action move-window left");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "A", (505, 207, 485, 187));
+    // To the front, with the others in their order after it; the one that is there already lets the next one be it.
+    let s = uwc.state();
+    uwc.ok(&format!("focus {}", win(&s, "C")["id"]));
+    uwc.ok("home");
+    uwc.ok("action tile-promote");
+    apps.wait_rect(&mut uwc, "C", (10, 10, 485, 580));
+    apps.wait_rect(&mut uwc, "D", (505, 10, 485, 187));
+    uwc.ok("action tile-promote");
+    apps.wait_rect(&mut uwc, "C", (505, 10, 485, 187));
+    let s = apps.wait_rect(&mut uwc, "D", (10, 10, 485, 580));
+    assert_eq!(win(&s, "D")["focused"], true);
+    // Wider: by 50 px (`move-step`), whichever side of the split it is on.
+    uwc.ok("action resize-window right");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 535, 580));
+    uwc.ok("action focus-direction right");
+    uwc.ok("action resize-window right");
+    uwc.ok("action resize-window right");
+    apps.wait_rect(&mut uwc, "D", (10, 10, 435, 580));
+    let s = uwc.state();
+    assert!(s["windows"].as_array().unwrap().iter().all(|w| w["floating"] == false), "none left the layout");
+    // From list to list, coming in at the front.
+    let mut layouts = Vec::new();
+    for _ in 0..4 {
+        uwc.ok("action tile-cycle columns row off");
+        layouts.push(uwc.state()["monitors"][0]["tags"][0]["tiling"]["layout"].clone());
+    }
+    assert_eq!(layouts, [Value::from("columns"), "row".into(), Value::Null, "columns".into()]);
+    assert!(uwc.cmd("action tile-cycle columns nope")["error"].is_string());
+}
+
+#[test]
 fn tile_once_arranges_and_leaves_the_windows_floating() {
     let mut uwc = tiling_uwc("tileonce");
     let mut apps = Apps(vec![]);

@@ -52,12 +52,6 @@ impl Layout {
     pub fn names() -> String {
         Layout::ALL.map(Layout::name).join(", ")
     }
-
-    /// The layout after this one, `None` after the last (tiling off).
-    pub fn next(self) -> Option<Layout> {
-        let i = Layout::ALL.iter().position(|l| *l == self).unwrap_or(0);
-        Layout::ALL.get(i + 1).copied()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -439,17 +433,10 @@ mod tests {
     }
 
     #[test]
-    fn names_round_trip_and_cycle_ends_in_off() {
+    fn names_round_trip() {
         for l in Layout::ALL {
             assert_eq!(Layout::parse(l.name()), Some(l));
         }
         assert_eq!(Layout::parse("nope"), None);
-        let mut l = Layout::ALL[0];
-        let mut n = 1;
-        while let Some(next) = l.next() {
-            l = next;
-            n += 1;
-        }
-        assert_eq!(n, Layout::ALL.len());
     }
 }
