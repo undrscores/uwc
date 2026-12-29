@@ -33,7 +33,13 @@ use smithay::{
     },
 };
 
-use crate::{canvas::Area, deco::Shaders, focus::KeyTarget, render::UwcElement, state::Uwc};
+use crate::{
+    canvas::Area,
+    deco::Shaders,
+    focus::KeyTarget,
+    render::UwcElement,
+    state::{Pass, Uwc},
+};
 
 /// What is under a screen point.
 pub enum Under {
@@ -107,8 +113,9 @@ impl Uwc {
     }
 
     /// Topmost thing under global point `p` (the monitors side by side), in drawing order: overlay
-    /// layer, fullscreen windows, top layer, windows, bottom and background layers — all on the
-    /// monitor the point is on, in that monitor's coordinates.
+    /// layer, top layer, windows over a fullscreen one, fullscreen windows, the other windows, bottom and
+    /// background layers — all on the monitor the point is on, in that monitor's coordinates. A fullscreen window
+    /// that nothing is over covers the top layer too.
     pub fn under(&self, p: Point<f64, Logical>) -> Option<Under> {
         let p_global = p;
         let m = self.mon_at(p);
@@ -145,17 +152,19 @@ impl Uwc {
         if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Overlay, p)) {
             return Some(u);
         }
-        if let Some(h) = self.window_under(m, p, true) {
+        if !self.covered(m) {
+            if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Top, p)) {
+                return Some(u);
+            }
+        }
+        if let Some(h) = self.window_under(m, p, Pass::Over).or_else(|| self.window_under(m, p, Pass::Fullscreen)) {
             return Some(window(h));
         }
         // Under a fullscreen window everything is covered by fullscreen-bg: nothing there takes the pointer.
-        if self.clients.iter().any(|c| c.fullscreen && self.visible_on(m, c)) {
+        if self.in_pass(m, Pass::Fullscreen).next().is_some() {
             return None;
         }
-        if let Some(u) = o.as_ref().and_then(|o| self.layer_under(o, WlrLayer::Top, p)) {
-            return Some(u);
-        }
-        if let Some(h) = self.window_under(m, p, false) {
+        if let Some(h) = self.window_under(m, p, Pass::Canvas) {
             return Some(window(h));
         }
         if let Some(o) = &o {

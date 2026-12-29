@@ -27,7 +27,7 @@ use smithay::backend::renderer::gles::GlesPixelProgram;
 use crate::{
     deco::{compile_user, spin_degrees, uses_time, Paint, RoundedElement, ShaderElement, Shaders, UserShader, GL_LOG},
     rules::Deco,
-    state::{Client, Uwc},
+    state::{Client, Ghost, Pass, Uwc},
 };
 
 render_elements! {
@@ -226,9 +226,14 @@ impl Uwc {
         out.extend(self.guide_elements(m, scale));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Overlay]));
         out.extend(self.mark_elements(m, scale));
-        // Fullscreen windows cover the top layer (bars), over the fullscreen-bg color.
-        let mut fullscreen = self.render_elements(renderer, shaders.as_ref(), &user, scale, m, true);
-        fullscreen.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, true));
+        // A fullscreen window covers the top layer (bars), over the fullscreen-bg color, unless a window is over it.
+        if !self.covered(m) {
+            out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Top]));
+        }
+        out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Over));
+        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Over));
+        let mut fullscreen = self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Fullscreen);
+        fullscreen.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Fullscreen));
         if !fullscreen.is_empty() {
             out.extend(fullscreen);
             let (w, h) = self.screen_size_of(m);
@@ -241,9 +246,11 @@ impl Uwc {
                 Kind::Unspecified,
             )));
         }
-        out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Top]));
-        out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, false));
-        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, false));
+        if self.covered(m) {
+            out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Top]));
+        }
+        out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Canvas));
+        out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Canvas));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Bottom, Layer::Background]));
         if let Some((program, _)) = background {
             let (w, h) = self.screen_size_of(m);
@@ -371,8 +378,7 @@ impl Uwc {
         }
     }
 
-    /// The windows visible on monitor `m` that are fullscreen (or the ones that are not), with their
-    /// popups and decoration, topmost first.
+    /// The windows of one pass on monitor `m`, with their popups and decoration, topmost first.
     pub fn render_elements(
         &self,
         renderer: &mut GlesRenderer,
@@ -380,12 +386,12 @@ impl Uwc {
         user: &HashMap<String, GlesPixelProgram>,
         scale: f64,
         m: usize,
-        fullscreen: bool,
+        pass: Pass,
     ) -> Vec<UwcElement> {
         let mut out: Vec<UwcElement> = Vec::new();
         let commit = self.deco_commit;
 
-        for c in self.clients.iter().rev().filter(|c| self.visible_on(m, c) && c.fullscreen == fullscreen) {
+        for c in self.in_pass(m, pass) {
             // The options with this window's rules applied.
             let deco = self.deco_for(c);
             let o = &deco;
@@ -536,13 +542,18 @@ impl Uwc {
         user: &HashMap<String, GlesPixelProgram>,
         scale: f64,
         m: usize,
-        fullscreen: bool,
+        pass: Pass,
     ) -> Vec<UwcElement> {
         let mut out: Vec<UwcElement> = Vec::new();
         let commit = self.deco_commit;
         let vp = self.viewport_of(m);
 
-        for g in self.ghosts.iter().filter(|g| g.fullscreen == fullscreen && g.visible_on(m)) {
+        let its = |g: &Ghost| match (g.fullscreen, g.over) {
+            (true, _) => Pass::Fullscreen,
+            (_, true) => Pass::Over,
+            _ => Pass::Canvas,
+        };
+        for g in self.ghosts.iter().filter(|g| its(g) == pass && g.visible_on(m)) {
             let o = &g.deco;
             let look = self.look_of(g.focused, false, g.alpha, 1.0, o);
             let pl = g.place(vp);

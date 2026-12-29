@@ -659,6 +659,33 @@ def notice():
     check("and gone when it is left", lambda: (px(640, 680), px(560, 690)), (ROOT, ROOT))
 
 
+def cover():
+    """What a fullscreen window covers: everything below it in the stack, bars too, until something is over it."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    bar()
+    cover_kind = lambda x, y: (color(px(5, 10)), color(px(x, y)), color(px(640, 700)))
+    A = paint("A", 400, 300, "d03030")
+    bare = cover_kind(5, 200)[0]
+    cmd(f"fullscreen {A}"); settled()
+    check("fullscreen covers the bar", lambda: cover_kind(300, 200), ("red", "red", "black"))
+    B = paint("B", 300, 200, "3050d0")
+    cmd(f"panto 5000 5000"); cmd(f"move {B} 5500 5400"); settled()
+    check("a new window is over it, and the bar is back", lambda: cover_kind(600, 450), (bare, "blue", "black"))
+    check("its place takes the pointer", move(600, 450), {"window": B})
+    check("and next to it the fullscreen one does", move(300, 200), {"window": A})
+    xdo("click", 1)
+    check("a click on it brings it back over everything", lambda: cover_kind(600, 450), ("red", "black", "black"))
+    cmd(f"focus {B}"); settled()
+    check("focus from the keyboard does the opposite", lambda: cover_kind(600, 450), (bare, "blue", "black"))
+    cmd('rule { match title="C"; open { focus false; position 5100 5400 } }')
+    cmd(f"focus {A}")
+    C = paint("C", 300, 200, "30a030"); settled()
+    check("a window that does not take the keyboard opens under it", lambda: cover_kind(200, 500), ("red", "black", "black"))
+    cmd(f"close {A}")
+    need("A gone", lambda: all(w["id"] != A for w in cmd("state")["windows"])); settled()
+    check("and is there when that is gone", lambda: px(200, 500), (0x30, 0xa0, 0x30))
+
+
 def marks():
     """Bars at the edges for windows outside the screen; the look of one that wants attention."""
     start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n offscreen-mark-size 6\n"
@@ -754,7 +781,7 @@ def drag():
     check("a click outside closes the menu", bool(wait(lambda: p.poll() is not None)) and "popup done" in p.stdout.read())
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, marks, dnd, basics, jump, blur, glass]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, marks, dnd, basics, jump, blur, glass]}
 
 # ---- running them --------------------------------------------------------------------------------
 

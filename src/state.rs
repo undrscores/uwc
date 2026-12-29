@@ -102,6 +102,8 @@ pub struct Ghost {
     pub scale: f64,
     pub fullscreen: bool,
     pub fs_mon: usize,
+    /// It was over a fullscreen window.
+    pub over: bool,
     /// The options with its rules applied, and whether it had focus, when it closed.
     pub deco: crate::rules::Deco,
     pub focused: bool,
@@ -372,6 +374,15 @@ pub struct WindowHit {
 
 /// Screen px the pointer moves before it is dragging: less is a shaky click.
 pub const DRAG_THRESHOLD: f64 = 8.0;
+
+/// When windows are drawn, front to back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    /// The ones over a fullscreen window.
+    Over,
+    Fullscreen,
+    Canvas,
+}
 
 pub struct Monitor {
     pub output: Output,
@@ -895,6 +906,12 @@ impl Uwc {
         self.monitors.get(m).map(|m| (m.size.w as f64, m.size.h as f64)).unwrap_or((1280.0, 720.0))
     }
 
+    /// The part of the canvas monitor `m` shows.
+    pub fn shown_on(&self, m: usize) -> Rectangle<f64, Logical> {
+        let ((w, h), v) = (self.screen_size_of(m), self.viewport_of(m));
+        Rectangle::new(v.screen_to_canvas((0.0, 0.0)).into(), (w / v.zoom, h / v.zoom).into())
+    }
+
     /// Where monitor `m` sits in the global input space.
     pub fn origin_of(&self, m: usize) -> Point<f64, Logical> {
         self.monitors.get(m).map(|x| x.origin).unwrap_or((0.0, 0.0).into())
@@ -908,6 +925,45 @@ impl Uwc {
 
     pub fn visible(&self, c: &Client) -> bool {
         c.mapped && c.minimized == 0 && (c.pin.is_some() || c.tags & self.tagset != 0)
+    }
+
+    /// The topmost fullscreen window on monitor `m`. It covers the windows below it in the stack; the ones above
+    /// it (used after it, or its own dialogs) are drawn over it.
+    fn cover_of(&self, m: usize) -> Option<usize> {
+        self.clients.iter().rposition(|c| c.fullscreen && self.visible_on(m, c))
+    }
+
+    /// A fullscreen window has monitor `m` to itself: no bars, no marks, no other windows.
+    pub fn covered(&self, m: usize) -> bool {
+        self.cover_of(m).is_some_and(|f| !self.clients[f + 1..].iter().any(|c| self.visible_on(m, c)))
+    }
+
+    /// The visible windows of one pass on monitor `m`, topmost first.
+    pub fn in_pass(&self, m: usize, pass: Pass) -> impl Iterator<Item = &Client> {
+        let cover = self.cover_of(m);
+        self.clients
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(move |(i, c)| {
+                let its = match cover {
+                    _ if c.fullscreen => Pass::Fullscreen,
+                    Some(f) if *i > f => Pass::Over,
+                    _ => Pass::Canvas,
+                };
+                its == pass && self.visible_on(m, c)
+            })
+            .map(|(_, c)| c)
+    }
+
+    /// A window that does not get the keyboard does not come before the fullscreen one either.
+    pub fn tuck_under_fullscreen(&mut self, id: u32) {
+        let Some(i) = self.client_index(id) else { return };
+        let m = self.mon_of(&self.clients[i]);
+        if let Some(f) = self.cover_of(m).filter(|f| *f < i) {
+            let c = self.clients.remove(i);
+            self.clients.insert(f, c);
+        }
     }
 
     /// Whether the window is drawn on monitor `m`.
@@ -1290,13 +1346,10 @@ impl Uwc {
         self.clients.iter().position(|c| c.surface().as_ref() == Some(s))
     }
 
-    /// Topmost visible client under a screen point and the surface within it.
-    /// Topmost visible window surface under screen point `p`, among fullscreen windows or the others.
-    pub fn window_under(&self, m: usize, p: Point<f64, Logical>, fullscreen: bool) -> Option<WindowHit> {
-        for (idx, c) in self.clients.iter().enumerate().rev() {
-            if !self.visible_on(m, c) || c.fullscreen != fullscreen {
-                continue;
-            }
+    /// Topmost window surface under screen point `p`, among the windows of one pass.
+    pub fn window_under(&self, m: usize, p: Point<f64, Logical>, pass: Pass) -> Option<WindowHit> {
+        for c in self.in_pass(m, pass) {
+            let idx = self.client_index(c.id)?;
             let pl = self.place_on(m, c, &c.fx);
             // The point relative to the window geometry, in window px.
             let local: Point<f64, Logical> = ((p.x - pl.origin.x) / pl.zoom, (p.y - pl.origin.y) / pl.zoom).into();
@@ -1830,7 +1883,7 @@ impl Uwc {
             let _ = s.set_fullscreen(on);
             let size = if on { screen } else { prev.unwrap_or(screen) };
             let _ = s.configure(Rectangle::new(at, size));
-            if on {
+            if on && self.visible(&self.clients[i]) {
                 self.focus_client(Some(id));
             }
             self.retile_all();
@@ -1873,7 +1926,7 @@ impl Uwc {
         if t.is_initial_configure_sent() {
             t.send_pending_configure();
         }
-        if on {
+        if on && self.visible(&self.clients[i]) {
             self.focus_client(Some(id));
         }
         self.retile_all();
@@ -2199,6 +2252,7 @@ mod tests {
             scale: 1.0,
             fullscreen: false,
             fs_mon: 0,
+            over: false,
             deco: Default::default(),
             focused: false,
             alpha: 1.0,

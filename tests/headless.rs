@@ -1548,7 +1548,7 @@ fn focus_ms_is_an_option_and_focus_still_works() {
 fn dialogs_open_over_their_parent() {
     let mut uwc = Uwc::start("dialog", None);
     let mut c = uwc.connect();
-    let parent = c.window("parent", 400, 300);
+    let mut parent = c.window("parent", 400, 300);
     // Move the parent far from where a new window would open.
     let pid = win(&uwc.state(), "parent")["id"].as_u64().unwrap();
     uwc.cmd(&format!("move {pid} 3000 2500"));
@@ -1559,6 +1559,19 @@ fn dialogs_open_over_their_parent() {
     assert_eq!(num(&d["x"]) + 100.0, num(&p["x"]) + 200.0, "{d} {p}");
     assert_eq!(num(&d["y"]) + 50.0, num(&p["y"]) + 150.0, "{d} {p}");
     assert_eq!(d["tags"], p["tags"]);
+
+    // Of a fullscreen one: in the middle of the screen, wherever that looks.
+    uwc.ok(&format!("fullscreen {pid}"));
+    c.sync();
+    c.follow_configure("parent", &mut parent);
+    uwc.ok("set view-ms 0");
+    uwc.ok("panto -4000 700");
+    uwc.ok("zoom 0.5 0 0");
+    let _second = c.window_with_parent("second", 200, 100, Some(&parent));
+    let s = uwc.state();
+    let d = win(&s, "second");
+    assert_eq!((num(&d["x"]), num(&d["y"])), (-4000.0 + 1000.0 - 100.0, 700.0 + 600.0 - 50.0));
+    assert_eq!((num(&s["monitors"][0]["viewport"]["x"]), &d["focused"]), (-4000.0, &true.into()), "the view stays");
 }
 
 #[test]
