@@ -580,6 +580,8 @@ pub struct Uwc {
     pub drag_along: crate::group::Along,
     /// The picture being drawn is for a capture, not for the screen.
     pub capturing: bool,
+    /// Scrolling that has not come to a whole notch yet (wheel.rs).
+    pub scrolled: crate::wheel::Scrolled,
     /// How often a window got the keyboard.
     pub uses: u64,
     pub drag: Option<Drag>,
@@ -776,6 +778,7 @@ impl Uwc {
             switcher: None,
             uses: 0,
             app_started: None,
+            scrolled: Default::default(),
             capturing: false,
             drag_along: Default::default(),
             seat_state,
@@ -1865,6 +1868,17 @@ impl Uwc {
         }
     }
 
+    /// View the next tag (`by` 1) or the one before (-1), round the end; `used`: only the ones with windows.
+    pub fn cycle_tag(&mut self, by: i32, used: bool) {
+        let now = lowest_tag(self.tagset()) as i32;
+        let n = TAGCOUNT as i32;
+        let windows = |t: i32| self.clients.iter().any(|c| c.mapped && c.pin.is_none() && c.tags & (1 << t) != 0);
+        let next = (1..n).map(|k| (now + by * k).rem_euclid(n)).find(|&t| !used || windows(t));
+        if let Some(t) = next {
+            self.set_tagset(1 << t);
+        }
+    }
+
     /// Remember the view of the tag in use as bookmark `n` (0-based).
     pub fn bookmark_save(&mut self, n: usize) {
         let t = crate::canvas::lowest_tag(self.tagset);
@@ -2011,6 +2025,7 @@ impl Uwc {
                 let p = self.prev_tagset;
                 self.set_tagset(p);
             }
+            Action::CycleTag { by, used } => self.cycle_tag(*by, *used),
             Action::PowerOffMonitors => {
                 for m in 0..self.monitors.len() {
                     self.set_powered(m, false);

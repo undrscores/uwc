@@ -5587,6 +5587,54 @@ fn windows_that_lie_together_are_dragged_together() {
 }
 
 #[test]
+fn scrolling_runs_binds_and_zooms_with_mod() {
+    use wayland_client::protocol::wl_pointer::{Axis, AxisSource};
+    let config = "options { view-ms 0; zoom-scroll 1.5; }\nbinds { Mod+Shift+WheelDown { cycle-tag \"next\"; }\n Mod+Shift+WheelUp { cycle-tag \"previous\" \"used\"; } }";
+    let mut uwc = Uwc::start("wheel", Some(config));
+    let mut c = uwc.connect();
+    let _w = c.window("A", 200, 200);
+    let mut p = Pointer::new(&uwc);
+    let mut scroll = |source: AxisSource, axis: Axis, values: &[f64]| {
+        for v in values {
+            p.p.axis_source(source);
+            p.p.axis(1, axis, *v);
+            p.p.frame();
+        }
+        p.c.sync();
+    };
+    let tag = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let tags = s["monitors"][0]["tags"].as_array().unwrap().clone();
+        tags.iter().position(|t| t["active"] == true).unwrap() + 1
+    };
+    uwc.ok(&format!("key down {K_SUPER}"));
+    uwc.ok(&format!("key down {K_SHIFT}"));
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[15.0]);
+    assert_eq!(tag(&mut uwc), 2);
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[15.0, 15.0]);
+    assert_eq!(tag(&mut uwc), 4);
+    // Fingers: slower, and a slanted line still counts.
+    scroll(AxisSource::Finger, Axis::VerticalScroll, &[20.0, 20.0]);
+    assert_eq!(tag(&mut uwc), 4);
+    scroll(AxisSource::Finger, Axis::VerticalScroll, &[20.0]);
+    assert_eq!(tag(&mut uwc), 5);
+    // Back past the tags without windows, and no further when there is no other.
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[-15.0]);
+    assert_eq!(tag(&mut uwc), 1);
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[-15.0]);
+    assert_eq!(tag(&mut uwc), 1);
+    let zoom = |uwc: &mut Uwc| num(&uwc.state()["monitors"][0]["viewport"]["zoom"]);
+    assert_eq!(zoom(&mut uwc), 1.0, "none of it zoomed");
+    // Mod alone has no bind: it zooms.
+    uwc.ok(&format!("key up {K_SHIFT}"));
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[-15.0]);
+    assert!((zoom(&mut uwc) - 1.5).abs() < 1e-6);
+    uwc.ok(&format!("key up {K_SUPER}"));
+    scroll(AxisSource::Wheel, Axis::VerticalScroll, &[-15.0]);
+    assert!((zoom(&mut uwc) - 1.5).abs() < 1e-6, "without Mod it is the app's");
+}
+
+#[test]
 fn the_binds_can_be_listed() {
     let config = r#"options { mod-key "Alt" }
 binds {

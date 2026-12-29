@@ -172,6 +172,10 @@ impl Uwc {
         if self.is_locked() {
             return;
         }
+        self.mouse_used(self.start_time.elapsed().as_millis() as u32);
+        if f.value != [0.0; 2] && self.wheel(f.value, f.source, f.time) {
+            return;
+        }
         let mut frame = AxisFrame::new(f.time);
         if let Some(s) = f.source {
             frame = frame.source(s);
@@ -187,7 +191,6 @@ impl Uwc {
                 frame = frame.stop(axis);
             }
         }
-        self.mouse_used(self.start_time.elapsed().as_millis() as u32);
         let ptr = self.pointer();
         ptr.axis(self, frame);
         ptr.frame(self);

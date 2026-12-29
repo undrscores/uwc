@@ -59,21 +59,11 @@ impl Uwc {
             }
             InputEvent::PointerAxis { event } => {
                 let time = Event::time_msec(&event);
-                let mods = self.keyboard().modifier_state();
-                if !self.is_locked() && self.mod_held(&mods) {
-                    let dy = event
-                        .amount(Axis::Vertical)
-                        .or_else(|| event.amount_v120(Axis::Vertical).map(|v| v / 120.0 * 15.0))
-                        .unwrap_or(0.0);
-                    if dy != 0.0 {
-                        // Scrolling up (negative) zooms in. With Ctrl too, only the window under the pointer.
-                        let f = self.config.zoom_scroll.powf(-(dy / 15.0).clamp(-5.0, 5.0));
-                        let under = self.under(self.cursor).and_then(|u| u.window()).map(|i| self.clients[i].id);
-                        match under {
-                            Some(id) if mods.ctrl => self.scale_window(id, f, Some(self.cursor)),
-                            _ => self.zoom_by(f),
-                        }
-                    }
+                let px = |axis| {
+                    let notches = event.amount_v120(axis).map(|v| v / 120.0 * 15.0);
+                    event.amount(axis).or(notches).unwrap_or(0.0)
+                };
+                if self.wheel([px(Axis::Horizontal), px(Axis::Vertical)], Some(event.source()), time) {
                     return;
                 }
                 let mut frame = AxisFrame::new(time).source(event.source());
@@ -364,7 +354,7 @@ impl Uwc {
         }
     }
 
-    fn mod_held(&self, m: &ModifiersState) -> bool {
+    pub fn mod_held(&self, m: &ModifiersState) -> bool {
         match self.config.mod_key {
             ModKey::Super => m.logo,
             ModKey::Alt => m.alt,
