@@ -412,6 +412,35 @@ fn zoomed_windows_are_asked_to_render_sharper() {
     assert_eq!(c.app.frac, Some(120));
 }
 
+/// Each monitor has a zoom of its own, and one that moves meanwhile is no reason to forget the other.
+#[test]
+fn two_monitors_zoom_at_once() {
+    let mut uwc = Uwc::start_screens("sharp-both", "1000x600,1000x600");
+    uwc.ok("set view-ms 0");
+    let mut c = uwc.connect();
+    let w = c.window("A", 300, 200);
+    let s = uwc.wait("A", |s| !s["windows"].as_array().unwrap().is_empty());
+    let on = win(&s, "A")["monitor"].as_str().unwrap().to_string();
+    let qh = c.queue.handle();
+    let mgr: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let _fs = mgr.get_fractional_scale(&w.surface, &qh, ());
+    uwc.ok("zoom 2");
+    let p = c.virtual_pointer();
+    let on_the_left = uwc.state()["selmon"] == "HEADLESS-1";
+    p.motion(1, if on_the_left { 1000.0 } else { -1000.0 }, 0.0);
+    p.frame();
+    c.sync();
+    uwc.ok("zoom 1.5");
+    let s = uwc.state();
+    let zoom = |m: &Value| (m["name"] == on.as_str(), num(&m["viewport"]["zoom"]));
+    let mut zooms: Vec<_> = s["monitors"].as_array().unwrap().iter().map(zoom).collect();
+    zooms.sort_by_key(|z| z.0);
+    assert_eq!(zooms, [(false, 1.5), (true, 2.0)], "both, in less than zoom-settle-ms");
+    std::thread::sleep(Duration::from_millis(400));
+    c.sync();
+    assert_eq!(c.app.frac, Some(240), "the window is told what its own monitor shows");
+}
+
 #[test]
 fn dragging_over_a_wallpaper_pans_the_canvas() {
     use wayland_client::protocol::wl_pointer::ButtonState;

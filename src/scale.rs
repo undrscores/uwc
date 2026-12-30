@@ -75,15 +75,14 @@ impl Uwc {
             let zoom = self.viewport_of(m).zoom;
             if zoom != self.monitors[m].seen_zoom {
                 self.monitors[m].seen_zoom = zoom;
-                self.scale_gen += 1;
-                let generation = self.scale_gen;
+                let output = self.monitors[m].output.clone();
                 let wait = Duration::from_millis(self.config.zoom_settle_ms as u64);
                 let _ = self.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, state| {
-                    if state.scale_gen == generation {
+                    // (Another zoom since then has a timer of its own.)
+                    let mon = state.monitors.iter_mut().find(|x| x.output == output && x.seen_zoom == zoom);
+                    if let Some(mon) = mon {
+                        mon.settled_zoom = zoom;
                         state.touched = true;
-                        if let Some(mon) = state.monitors.get_mut(m) {
-                            mon.settled_zoom = mon.seen_zoom;
-                        }
                     }
                     TimeoutAction::Drop
                 });

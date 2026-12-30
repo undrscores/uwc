@@ -145,8 +145,6 @@ pub struct Uwc {
     pub deco_commit: smithay::backend::renderer::utils::CommitCounter,
     /// Set by anything that needs a new frame.
     pub redraw: bool,
-    /// Counts zoom changes, so only the last of a burst settles.
-    pub scale_gen: u64,
     pub pictures: crate::picture::Pictures,
     /// Set while drawing a frame that is part of an animation: the backend asks for the next one.
     pub animating: bool,
@@ -272,7 +270,6 @@ impl Uwc {
             picking: None,
             deco_commit: Default::default(),
             redraw: true,
-            scale_gen: 0,
             pictures: Default::default(),
             animating: false,
             anim_stepped: Instant::now(),

@@ -50,7 +50,7 @@ pub struct Monitor {
     pub hdr: crate::hdr::Mode,
     /// The output's power mode (zwlr-output-power-management): a blanked monitor draws nothing.
     pub powered: bool,
-    /// The zoom seen last turn, and a counter so only the last zoom change of a burst settles.
+    /// The zoom seen last turn.
     pub seen_zoom: f64,
 }
 
