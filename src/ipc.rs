@@ -642,6 +642,7 @@ impl Uwc {
                 return Self::event(P::Event::Timing {
                     scene: t.scene.take(),
                     draw: t.draw.take(),
+                    queue: t.queue.take(),
                     turn: t.turn.take(),
                     shown: t.shown.take(),
                     missed: std::mem::take(&mut t.missed),

@@ -10,6 +10,8 @@ pub struct Timing {
     pub scene: Took,
     /// Having that drawn. (With a GPU: only telling it what to do.)
     pub draw: Took,
+    /// Handing a finished picture to the card. (Not nested or headless.)
+    pub queue: Took,
     /// From handing a finished picture to the card until the monitor shows it. (Not nested or headless: the time comes
     /// from the card.)
     pub shown: Took,
@@ -17,6 +19,32 @@ pub struct Timing {
     pub missed: u32,
     /// What every turn of the event loop ends with: scales, lists for other programs, IPC.
     pub turn: Took,
+    /// When a slow frame was last written to the log.
+    told: Option<Instant>,
+}
+
+/// A frame that takes uwc longer than this can be seen, on any monitor.
+const SLOW: Duration = Duration::from_millis(20);
+
+impl Timing {
+    /// A frame for `output` began at `began`, had its scene at `scene` and was drawn at `drawn`: write it to the log
+    /// if it took so long that everything stood still, to find out later what it was. At most once a second, since
+    /// without a video card all may be slow. Whether it did.
+    pub fn slow(&mut self, output: &str, direct: bool, [began, scene, drawn, now]: [Instant; 4]) -> bool {
+        if now - began < SLOW || self.told.is_some_and(|told| now - told < Duration::from_secs(1)) {
+            return false;
+        }
+        self.told = Some(now);
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        tracing::warn!(
+            "a slow frame on {output}{}: {:.1} ms to put it together, {:.1} to draw, {:.1} to hand it to the card",
+            if direct { " (straight from a program)" } else { "" },
+            ms(scene - began),
+            ms(drawn - scene),
+            ms(now - drawn),
+        );
+        true
+    }
 }
 
 /// How often something was done since `take`, and how long it took.
@@ -58,6 +86,8 @@ pub struct Paced {
     last: Option<(u32, Instant)>,
     /// When the one under way was handed over, and whether it was wanted right after the last one.
     queued: Option<(Instant, bool)>,
+    /// How long the monitor shows one.
+    period: Duration,
 }
 
 impl Paced {
@@ -66,6 +96,7 @@ impl Paced {
         // (What was only wanted later has nothing to be late for.)
         let at_once = self.last.is_some_and(|(_, at)| began.duration_since(at) < period / 2);
         self.queued = Some((now, at_once));
+        self.period = period;
     }
 
     /// It is on the monitor since frame number `seq`: how long that took, and how many frames went by without it.
@@ -77,8 +108,10 @@ impl Paced {
             Some((before, _)) if at_once && seq != 0 && before != 0 => seq.wrapping_sub(before).saturating_sub(1),
             _ => 0,
         };
-        // More than a few is no lateness: the count started over.
-        Some((now.duration_since(at), if missed > 100 { 0 } else { missed }))
+        // More than there was time for is no lateness: the count started over.
+        let time = last.map_or(Duration::ZERO, |(_, before)| now.duration_since(before));
+        let possible = time.as_secs_f64() / self.period.as_secs_f64().max(1e-4) + 2.0;
+        Some((now.duration_since(at), if f64::from(missed) > possible { 0 } else { missed }))
     }
 }
 
@@ -100,7 +133,21 @@ mod tests {
         assert_eq!(frame(46, 47, 58, 105), (ms(11), 0), "wanted too late for the next one");
         assert_eq!(frame(500, 500, 508, 150), (ms(8), 0), "nothing happened in between");
         assert_eq!(frame(509, 509, 518, 3).1, 0, "the count started over");
+        assert_eq!(frame(519, 3100, 3108, 262), (ms(8), 258), "stood still for long");
         assert_eq!(p.shown(start, 9), None, "nothing was under way");
+    }
+
+    #[test]
+    fn slow_frames_are_told_once_a_second() {
+        let (start, mut t) = (Instant::now(), Timing::default());
+        let mut frame = |at: u64, took: u64| {
+            let at = start + Duration::from_millis(at);
+            t.slow("DP-1", false, [at, at, at, at + Duration::from_millis(took)])
+        };
+        assert!(!frame(0, 3), "fast enough");
+        assert!(frame(10, 500));
+        assert!(!frame(600, 500), "the log would be full of it");
+        assert!(frame(2000, 30));
     }
 
     #[test]

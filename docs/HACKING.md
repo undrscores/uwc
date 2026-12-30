@@ -135,7 +135,7 @@ src/notice.rs             messages on the screen: config errors, the key mode
 src/text.rs               the font uwc draws its own text with: 5x7 dots, drawn as strokes
 src/scale.rs              sharp zoom: preferred render scale per window (fractional scale)
 src/frames.rs             which windows are in view, and so get to draw and to keep the screen on
-src/timing.rs             how long uwc's own work takes (`uwc msg timing`)
+src/timing.rs             how long uwc's own work takes (`uwc msg timing`, slow frames in the log)
 src/presentation.rs       frame pacing: presentation-time, fifo, commit-timing
 src/sync.rs               explicit sync and dmabuf readiness (commits wait for the GPU)
 ```

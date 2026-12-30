@@ -507,7 +507,9 @@ def refused():
     n.cmd("timing")
     for i in range(20):
         n.cmd(f"pan {i} 0"); n.settle(0.02)
-    n.check("the time until a picture shows is known", n.cmd("timing")["shown"]["count"] > 0)
+    took = n.cmd("timing")
+    n.check("the time until a picture shows is known", took["shown"]["count"] > 0)
+    n.check("and how long the card took to take it", took["queue"]["count"] > 0)
 
 
 def sharing():

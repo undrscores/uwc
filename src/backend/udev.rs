@@ -1189,6 +1189,7 @@ impl Uwc {
             Some((gbm, shows)) => draw_across(out, renderer, gbm, shows, &elements, clear),
         };
         self.timing.draw.since(started);
+        let ready = Instant::now();
         let queued = match drawn {
             Ok(true) => match out.drm_output.queue_frame(self.take_feedback(&out.output)) {
                 Ok(()) => {
@@ -1209,6 +1210,11 @@ impl Uwc {
             }
         };
         let output = out.output.clone();
+        if queued {
+            self.timing.queue.since(ready);
+        }
+        let straight = mirrored.is_none() && self.monitors.get(m).is_some_and(|m| m.direct.now);
+        self.timing.slow(&output.name(), straight, [began, started, ready, Instant::now()]);
         if queued {
             self.send_frame_callbacks(&output);
         } else if mirrored.is_none() {

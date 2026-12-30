@@ -878,6 +878,7 @@ pub enum Event {
     Timing {
         scene: crate::timing::Took,
         draw: crate::timing::Took,
+        queue: crate::timing::Took,
         turn: crate::timing::Took,
         shown: crate::timing::Took,
         missed: u32,
