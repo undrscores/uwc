@@ -45,6 +45,7 @@ Real sessions use the udev backend and require access to a seat, graphics device
 
 What to know before you start:
 
+- [CHANGELOG.md](CHANGELOG.md) has all known limits in one place. The main ones:
 - It has been a daily session on one NVIDIA computer with one monitor. AMD and Intel cards, several real monitors, drawing
   tablets and touchscreens are tested in a virtual machine or with simulated input only.
 - HDR and ICC profiles are new, and measured with a program, not on a monitor.
@@ -174,6 +175,7 @@ uwc msg --help
 
 - [INSTALL.md](INSTALL.md): installation, first start and troubleshooting
 - [docs/STATUS.md](docs/STATUS.md): supported features and known gaps
+- [CHANGELOG.md](CHANGELOG.md): what is in a release, and its known limits
 - [docs/NVIDIA.md](docs/NVIDIA.md): NVIDIA requirements
 - [docs/HACKING.md](docs/HACKING.md): development, testing and project layout
 - [docs/SECURITY.md](docs/SECURITY.md): trust boundaries and security model

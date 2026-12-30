@@ -297,24 +297,7 @@ fn run() -> Result<()> {
         .insert_source(Signals::new(&[Signal::SIGINT, Signal::SIGTERM])?, move |_, _, _| signal.stop())
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-    // Config reload: poll the mtime of the config and its includes twice a second.
-    let mut stamp = config_stamp(&state.config.files);
-    let mut last = std::time::Instant::now();
-    handle
-        .insert_source(Timer::from_duration(Duration::from_millis(500)), move |_, _, state| {
-            let now = config_stamp(&state.config.files);
-            if now != stamp {
-                stamp = now;
-                if state.reload_config().is_ok() {
-                    tracing::info!("config reloaded");
-                    stamp = config_stamp(&state.config.files);
-                }
-            }
-            state.watchers_check();
-            state.unused_check(std::mem::replace(&mut last, std::time::Instant::now()).elapsed().as_secs_f64());
-            TimeoutAction::ToDuration(Duration::from_millis(500))
-        })
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    state.config_watch();
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
     // Without Xwayland a nested uwc leaves the X server it runs in to its programs.
@@ -399,6 +382,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                     state.workspace_refresh();
                     state.toplevels_refresh();
                     state.idle_update();
+                    state.unused_watch();
                 }
                 // Titles are in the IPC state too, so what changes this list marks that.
                 if state.ipc.dirty {
@@ -523,9 +507,4 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for GlLog {
             }
         }
     }
-}
-
-/// Modification times of the config files; a change means reload.
-fn config_stamp(files: &[PathBuf]) -> Vec<Option<config::Stamp>> {
-    files.iter().map(|f| config::stamp(f)).collect()
 }

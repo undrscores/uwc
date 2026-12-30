@@ -10,6 +10,7 @@ mod devices;
 mod gestures;
 #[cfg(test)]
 mod tests;
+mod watch;
 
 use std::{
     collections::HashMap,
@@ -39,6 +40,9 @@ pub struct ConfigFile {
     pub ipc_rules: Vec<crate::rules::Rule>,
     /// The monitors as the file has them, whatever was changed over IPC since.
     pub monitors: Vec<MonitorConfig>,
+    pub watch: watch::Watch,
+    /// Whether the timer for rules about windows that are not used runs.
+    pub unused_timer: bool,
 }
 
 pub const DEFAULT_CONFIG: &str = include_str!("../../config.def.kdl");

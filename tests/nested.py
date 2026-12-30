@@ -1524,7 +1524,22 @@ def icc():
     is_like("without a profile", 200, 450, plain, 0)
 
 
-SECTIONS = {f.__name__: f for f in [capture, borders, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, tabs, colors, icc]}
+def sleeps():
+    """With nothing to do uwc does nothing: it is not even woken to see whether there is something."""
+    start()
+    paint("still", 300, 200, "ff0000")
+    def woken():
+        lines = open(f"/proc/{uwc_proc.pid}/status").read().splitlines()
+        return next(int(l.split()[1]) for l in lines if l.startswith("voluntary_ctxt"))
+    def often():
+        before = woken()
+        time.sleep(2)
+        return woken() - before
+    # (The window opened with an animation. Every five seconds the session is looked at.)
+    check("woken at most twice in two seconds", lambda: (n := often()) <= 2 or print("  ", n))
+
+
+SECTIONS = {f.__name__: f for f in [sleeps, capture, borders, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, tabs, colors, icc]}
 
 # ---- running them --------------------------------------------------------------------------------
 

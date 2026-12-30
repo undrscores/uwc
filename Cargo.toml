@@ -28,6 +28,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
 bitflags = "2"
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 png = "0.18.1"
 zune-jpeg = "0.5.19"
 # ICC profiles. Without its code for every kind of processor: uwc only makes small tables with it.

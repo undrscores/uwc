@@ -129,6 +129,49 @@ fn a_config_that_is_made_later_counts_from_then_on() {
 }
 
 #[test]
+fn what_happens_on_the_way_to_the_config_counts() {
+    let dir = std::env::temp_dir().join(format!("uwc-test-{}-way", std::process::id()));
+    let border = |uwc: &mut Uwc, is: f64| {
+        let start = Instant::now();
+        while num(&uwc.cmd("get border-width")["value"]) != is {
+            assert!(start.elapsed() < Duration::from_secs(5), "border-width {is}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    for (n, name) in ["one", "two", "three"].iter().enumerate() {
+        std::fs::create_dir_all(dir.join(name).join("uwc")).unwrap();
+        std::fs::write(dir.join(name).join("uwc/config.kdl"), format!("options {{ border-width {} }}", n + 4)).unwrap();
+    }
+    // A link to all of it, which gets another end: how a system or somebody's dotfiles change at once.
+    let link = |to: &str| {
+        std::os::unix::fs::symlink(to, dir.join("new")).unwrap();
+        std::fs::rename(dir.join("new"), dir.join("home")).unwrap();
+    };
+    link("one");
+    let home = dir.join("home");
+    let mut uwc = Uwc::start_env("way-there", None, &[("XDG_CONFIG_HOME", home.to_str().unwrap())]);
+    border(&mut uwc, 4.0);
+    link("two");
+    border(&mut uwc, 5.0);
+    // The directory itself moves away, and another one comes.
+    std::fs::rename(dir.join("two"), dir.join("old")).unwrap();
+    std::fs::rename(dir.join("three"), dir.join("two")).unwrap();
+    border(&mut uwc, 6.0);
+    // An include that is not there yet: a mistake until it is.
+    std::fs::write(dir.join("two/uwc/config.kdl"), "include \"more/looks.kdl\"").unwrap();
+    uwc.wait("a mistake", |s| s["config_error"].as_str().is_some_and(|e| e.contains("looks.kdl")));
+    std::fs::create_dir_all(dir.join("two/uwc/more")).unwrap();
+    std::fs::write(dir.join("two/uwc/more/looks.kdl"), "options { border-width 8 }").unwrap();
+    border(&mut uwc, 8.0);
+    assert!(uwc.state()["config_error"].is_null());
+    // In the place of the old one, as editors do.
+    std::fs::write(dir.join("two/uwc/more/new"), "options { border-width 9 }").unwrap();
+    std::fs::rename(dir.join("two/uwc/more/new"), dir.join("two/uwc/more/looks.kdl")).unwrap();
+    border(&mut uwc, 9.0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn saving_a_shader_file_reloads_it() {
     let mut uwc = Uwc::start("shader-watch", Some("options { background-shader \"bg.glsl\" }"));
     // Relative paths are next to the config file.

@@ -47,7 +47,8 @@ src/actions.rs      what each action does (binds, gestures, hot zones, `startup`
 Config and IPC
 
 ```
-src/config/      the config: reading a file and its includes (mod.rs), actions, binds, gestures, devices and monitors
+src/config/      the config: reading a file and its includes (mod.rs), actions, binds, gestures, devices and monitors, and
+                 what tells that it changed (watch.rs)
 src/kdl.rs       the KDL subset parser (a port of uwm's kdl.h)
 src/options.rs   every option once: name, field, range -> parsing, set, get
 src/rules.rs     window rules and the per-window decoration settings (`Deco`)

@@ -8,7 +8,10 @@ use smithay::{
     desktop::PopupManager,
     input::{keyboard::KeyboardHandle, pointer::PointerHandle, Seat, SeatState},
     reexports::{
-        calloop::{LoopHandle, LoopSignal},
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            LoopHandle, LoopSignal,
+        },
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -214,6 +217,8 @@ impl Uwc {
                 rev: 1,
                 ipc_rules: Vec::new(),
                 monitors: config.monitors.clone(),
+                watch: Default::default(),
+                unused_timer: false,
             },
             pointer_look: crate::cursor::Look::new(&config),
             drag: Default::default(),
@@ -657,15 +662,37 @@ impl Uwc {
         }
     }
 
-    /// Now and then: whether a window went without use for as long as a rule is about, in the last `dt` seconds.
-    pub fn unused_check(&mut self, dt: f64) {
-        let rules = self.config.rules.iter().chain(&self.config_file.ipc_rules);
-        let waits: Vec<f64> = rules.flat_map(crate::rules::Rule::waits).collect();
+    /// Has windows looked at now and then, if a rule is about how long they went without use.
+    pub fn unused_watch(&mut self) {
+        if self.config_file.unused_timer || self.unused_waits().next().is_none() {
+            return;
+        }
+        let every = std::time::Duration::from_millis(500);
+        let mut last = Instant::now();
+        let look = move |_: Instant, (): &mut (), state: &mut Uwc| {
+            state.unused_check(std::mem::replace(&mut last, Instant::now()).elapsed().as_secs_f64());
+            if state.unused_waits().next().is_none() {
+                state.config_file.unused_timer = false;
+                return TimeoutAction::Drop;
+            }
+            TimeoutAction::ToDuration(every)
+        };
+        self.config_file.unused_timer = self.loop_handle.insert_source(Timer::from_duration(every), look).is_ok();
+    }
+
+    /// The times that the rules have, in seconds.
+    fn unused_waits(&self) -> impl Iterator<Item = f64> + '_ {
+        self.config.rules.iter().chain(&self.config_file.ipc_rules).flat_map(crate::rules::Rule::waits)
+    }
+
+    /// Whether a window went without use for as long as a rule is about, in the last `dt` seconds.
+    fn unused_check(&mut self, dt: f64) {
+        let waits: Vec<f64> = self.unused_waits().collect();
         let now = |c: &Client| {
             let unused = c.left.elapsed().as_secs_f64();
             self.focus != Some(c.id) && waits.iter().any(|w| (unused - dt..=unused).contains(w))
         };
-        if !waits.is_empty() && self.clients.iter().any(now) {
+        if self.clients.iter().any(now) {
             self.deco_commit.increment();
             self.damage();
         }
@@ -674,36 +701,37 @@ impl Uwc {
     // ---- config -------------------------------------------------------------------------
 
     pub fn reload_config(&mut self) -> Result<(), String> {
-        match Config::load(self.config_file.path.as_deref()) {
-            Ok(c) => {
-                let before = std::mem::replace(&mut self.config, c);
-                // A mode that is gone could not be left with the keys it had.
-                self.keys_reset();
-                self.config_file.ipc_rules.clear();
-                self.hdr_keep(&before);
-                // Shader files may have changed (saving one is what reloaded the config).
-                self.shaders.programs.clear();
-                self.shaders.errors.clear();
-                self.pictures_refresh();
-                self.apply_input_config(Some(before.keyboard.clone()));
-                self.pointer_look.theme.configure(&self.config.cursor_theme, self.config.cursor_size);
-                self.monitor_config_changed();
-                self.config_file.error = None;
-                self.config_file.rev += 1;
-                self.deco_commit.increment();
-                self.tile_begin_again(&before.tag_looks);
-                self.retile_all();
-                self.damage();
-                Ok(())
-            }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                tracing::warn!("config rejected: {msg}");
-                self.config_file.error = Some(msg.clone());
-                self.damage();
-                Err(msg)
-            }
+        // (Before it is read: what is changed meanwhile is a change.)
+        self.config_watch();
+        let (config, wrong) = Config::load_what_works(self.config_file.path.as_deref());
+        // (Those of one that is not taken too: what is wrong with it may be in a file that was only just included.)
+        self.config_watch_too(&config.files);
+        if !wrong.is_empty() {
+            let wrong = wrong.join("\n");
+            tracing::warn!("config rejected: {wrong}");
+            self.config_file.error = Some(wrong.clone());
+            self.damage();
+            return Err(wrong);
         }
+        let before = std::mem::replace(&mut self.config, config);
+        // A mode that is gone could not be left with the keys it had.
+        self.keys_reset();
+        self.config_file.ipc_rules.clear();
+        self.hdr_keep(&before);
+        // Shader files may have changed (saving one is what reloaded the config).
+        self.shaders.programs.clear();
+        self.shaders.errors.clear();
+        self.pictures_refresh();
+        self.apply_input_config(Some(before.keyboard.clone()));
+        self.pointer_look.theme.configure(&self.config.cursor_theme, self.config.cursor_size);
+        self.monitor_config_changed();
+        self.config_file.error = None;
+        self.config_file.rev += 1;
+        self.deco_commit.increment();
+        self.tile_begin_again(&before.tag_looks);
+        self.retile_all();
+        self.damage();
+        Ok(())
     }
 }
 

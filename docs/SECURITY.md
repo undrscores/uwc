@@ -50,9 +50,9 @@ does not. Report problems privately to the repository owner rather than in a pub
 
 - A panic inside a Wayland protocol handler is caught like any other (see docs/STATUS.md); three in ten seconds end
   the session, with the session file saved.
-- `cargo audit` is not part of CI: run it after touching Cargo.lock and before a release. (December 2026: nothing known
-  to be vulnerable; `cgmath`, which smithay uses, is no longer maintained and has an unsound `swap_columns`, which
-  nothing here calls.)
+- `cargo audit` runs by itself every week and when Cargo.lock changes; run it before a release too. (December 2026:
+  nothing known to be vulnerable; `cgmath`, which smithay uses, is no longer maintained and has an unsound
+  `swap_columns`, which nothing here calls.)
 - Flatpak gives its apps the restricted socket since 1.16 only; before that (Ubuntu 24.04 has 1.14) they are on the
   ordinary one. An app that uses X11 (`--socket=x11`) is on Xwayland's, where programs can read each other.
   `tests/real.py flatpak` checks a real sandbox, with an app of our own: no app of Flathub was tried.

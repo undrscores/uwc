@@ -596,7 +596,8 @@ def browser():
     drag([(400 + 4 * k, 118 + 30 * k) for k in range(12)])
     b = need("a window of its own", lambda: title("Beta"))["id"]
     at = lambda: (round((w := title("Beta"))["x"] - n.view()["x"]), round(w["y"] - n.view()["y"]))
-    x, y = need("under the pointer", lambda: (p := at())[0] < 444 and p[1] < 448 and p)
+    # (It opens somewhere else, and is put there a moment later.)
+    x, y = need("under the pointer", lambda: (p := at())[0] < 444 and 400 < p[1] < 448 and p)
     drag([(444 + 20 * k, 448 + 5 * k) for k in range(5)])
     check("which goes along with the pointer", at, (x + 80, y + 20))
     xdo("mouseup", 1)
@@ -611,7 +612,12 @@ def browser():
     settle(0.3)
     xdo("mousedown", 1)
     drag([(200 + 20 * k, 658 - 45 * k) for k in range(12)] + [(430, 118), (440, 118), (450, 118)])
-    need("the window to go", lambda: len(cmd("state")["windows"]) == 1)   # the tab is among the others now
+    def gone():   # the tab is among the others now; a slow Chromium wants to see the pointer move there
+        gone.x = 890 - gone.x
+        move(gone.x, 118)
+        return len(cmd("state")["windows"]) == 1
+    gone.x = 450
+    need("the window to go", gone)
     xdo("mouseup", 1)
     check("a tab can be put back", lambda: [w["title"][:4] for w in cmd("state")["windows"]], ["Beta"])
 
