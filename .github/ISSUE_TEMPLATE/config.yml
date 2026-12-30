@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: The bar, launcher, lock screen or settings window
+    url: https://github.com/undrscores/oblong/issues
+    about: Those are oblong's.

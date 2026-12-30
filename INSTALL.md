@@ -149,6 +149,9 @@ it exits non-zero if something would stop a session from starting.
   exec foot
   ```
 
+  What it left running is ended when you log out, unless it went its own way with `setsid` or systemd.
+  [oblong](https://github.com/undrscores/oblong), the shell made for uwc, is all of those in one program.
+
   A `startup { spawn "waybar" }` section in the config does the same, and `environment { }` sets variables for the
   programs uwc starts.
 

@@ -1,6 +1,7 @@
 # Hacking on uwc
 
-Build, test and where things live. The conventions every change follows are in [CLAUDE.md](../CLAUDE.md).
+Build, test and where things live: this is the file for people. [CLAUDE.md](../CLAUDE.md) has the conventions that every change
+follows, as short rules (for how to add an option, an IPC command, an action), and what is easy to get wrong.
 
 ## Build and run
 
@@ -172,8 +173,9 @@ tests/nested.py    drawing and real pointer input: uwc nested in Xvfb, pixels re
 tests/real.py      the same with real programs
 tests/share.py     shares the screen through a portal and PipeWire, for the two others
 tests/speed.py     how long uwc's own work takes with many windows; compare two builds with --uwc
+vendor/smithay/    smithay with a few changes; vendor/README.md says which and why
 tests/vm.py        uwc as a real session in QEMU: monitors, input devices, virtual terminals, the video card
-examples/          test clients (paint, xpaint, capture) and scripts to start from
+examples/          test clients (paint, xpaint, capture), a script for `uwc msg jump`, and configs to start from
 shaders/ themes/   shaders and colours for users
 flake.nix nix/     the Nix package, the NixOS module (`programs.uwc`) and a test that logs in to a machine with it
 ```

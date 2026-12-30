@@ -118,6 +118,45 @@ fn touchpad_gestures_pan_focus_and_zoom() {
 }
 
 #[test]
+fn zooming_leaves_what_is_under_the_pointer_where_it_is() {
+    let mut uwc = Uwc::start("zoom-anchor", Some("options { view-ms 400\n open-ms 0\n move-ms 0 }"));
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 800.0, 150.0);
+    let under = |s: &Value| {
+        let v = &s["monitors"][0]["viewport"];
+        let z = num(&v["zoom"]);
+        (800.0 / z + num(&v["x"]), 150.0 / z + num(&v["y"]), z)
+    };
+    let (x, y, z0) = under(&uwc.state());
+    let still = |s: &Value, what: &str| {
+        let (nx, ny, z) = under(s);
+        assert!((nx - x).abs() * z < 1.0 && (ny - y).abs() * z < 1.0, "{what}: {x},{y} became {nx},{ny} at zoom {z}");
+        z
+    };
+    // Fingers: at once. Steps of a wheel or a key: on every frame on the way there.
+    uwc.ok("pinch-begin 2");
+    for by in ["1.1", "1.3", "1.7"] {
+        uwc.ok(&format!("pinch-update 0 0 {by}"));
+        still(&uwc.state(), "while pinching");
+    }
+    uwc.ok("pinch-end");
+    let z1 = still(&uwc.state(), "after it");
+    assert!((z1 - z0 * 1.7).abs() < 1e-6);
+    uwc.ok("action zoom 0.8");
+    uwc.ok("action zoom 0.8");
+    let mut on_the_way = 0;
+    loop {
+        let s = uwc.state();
+        let z = still(&s, "on the way");
+        on_the_way += u32::from(z < z1);
+        if s["monitors"][0]["view_moving"] == false {
+            break;
+        }
+    }
+    assert!(on_the_way > 3, "it did glide");
+}
+
+#[test]
 fn a_released_swipe_glides_on_and_slows_down() {
     let mut uwc = Uwc::start("fling", None);
     let x0 = uwc.state()["monitors"][0]["viewport"]["x"].as_f64().unwrap();

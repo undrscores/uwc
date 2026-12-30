@@ -149,6 +149,10 @@ impl Uwc {
                 }
             }
         }
+        if let Some(i) = old.filter(|_| changed).and_then(|o| self.client_index(o)) {
+            self.clients[i].left = std::time::Instant::now();
+            self.clients[i].pointer = self.pointer_on(i).or(self.clients[i].pointer);
+        }
         self.focus = id;
         // The focus look crossfades between the old and the new window over `focus-ms`.
         if changed && self.config.focus_ms > 0.0 {
@@ -216,20 +220,38 @@ impl Uwc {
         }
     }
 
-    /// Put the pointer in the middle of a window, where that will be once the view has come to rest.
-    pub fn warp_cursor_into(&mut self, id: u32) {
-        let Some(c) = self.client_index(id).map(|i| &self.clients[i]) else { return };
+    /// Where a window will be on all monitors together, in screen px, once the view has come to rest.
+    fn resting_rect(&self, c: &crate::client::Client) -> Rectangle<f64, Logical> {
         let m = self.mon_of(c);
-        let half = (c.size().w as f64 / 2.0, c.size().h as f64 / 2.0);
-        let at: Point<f64, Logical> = match c.pin {
-            _ if c.fullscreen => half.into(),
-            Some(p) => (p.x + half.0 * c.scale, p.y + half.1 * c.scale).into(),
+        let (at, zoom) = match c.pin {
+            _ if c.fullscreen => ((0.0, 0.0).into(), 1.0),
+            Some(p) => (p, c.scale),
             None => {
-                let to = (c.canvas.x + half.0 * c.scale, c.canvas.y + half.1 * c.scale);
-                self.target_viewport_of(m).canvas_to_screen(to).into()
+                let v = self.target_viewport_of(m);
+                (v.canvas_to_screen((c.canvas.x, c.canvas.y)).into(), v.zoom * c.scale)
             }
         };
-        self.cursor = crate::monitors::confine(&self.monitor_rects(), Some(m), at + self.origin_of(m));
+        let size = (c.size().w as f64 * zoom, c.size().h as f64 * zoom).into();
+        Rectangle::new(at + self.origin_of(m), size)
+    }
+
+    /// Where on window `i` the pointer is, if it is: how far across and down, 0 to 1.
+    fn pointer_on(&self, i: usize) -> Option<(f64, f64)> {
+        let r = self.resting_rect(&self.clients[i]);
+        let p = self.cursor - r.loc;
+        r.contains(self.cursor).then_some((p.x / r.size.w, p.y / r.size.h))
+    }
+
+    /// Put the pointer into a window: where it was on it last, or else in the middle. If it is there already it stays.
+    pub fn warp_cursor_into(&mut self, id: u32) {
+        let Some(i) = self.client_index(id) else { return };
+        let c = &self.clients[i];
+        if self.pointer_on(i).is_some() {
+            return;
+        }
+        let (r, (x, y)) = (self.resting_rect(c), c.pointer.unwrap_or((0.5, 0.5)));
+        let at = Point::from((r.loc.x + r.size.w * x, r.loc.y + r.size.h * y));
+        self.cursor = crate::monitors::confine(&self.monitor_rects(), Some(self.mon_of(c)), at);
         self.cur = self.mon_at(self.cursor);
         self.refresh_pointer();
         self.damage();

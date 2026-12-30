@@ -18,7 +18,7 @@ options {
     // When all monitors are off (power-off-monitors below, `uwc msg dpms off`, an idle daemon), a key, a click or
     // moving the pointer turns them on again. Not uwm's option.
     wake-on-input true
-    warp-cursor true            // keyboard focus changes move the pointer into the window
+    warp-cursor true            // keyboard focus changes move the pointer into the window, to where it was on it last
     border-width 2              // px of canvas; 0 = no border
     root-color "#222222"        // "#rrggbb" or "#rrggbbaa"
     border-color "#444444"
@@ -305,7 +305,8 @@ input {
 // Window rules. Every rule whose `match` fits a window applies, later rules over earlier ones.
 // - `match`: app-id / title are exact strings, or globs with * and ? ("org.gnome.*", "*YouTube*");
 //   tag=N, focused, pinned, fullscreen, maximized, above, widget, urgent (true/false) look at the window as it is
-//   now. The properties of one match must all hold; several match lines are alternatives; no match = every window.
+//   now, and unused=600 fits one that did not have the keyboard for 600 seconds. The properties of one match must
+//   all hold; several match lines are alternatives; no match = every window.
 //   `uwc msg pick-window`, then a click on a window or a bar, tells what to match it with.
 // - `exclude`: same syntax; a window it fits is left out.
 // - `open { }`: what happens once, when the window appears:
@@ -347,6 +348,8 @@ input {
 //     exclude app-id="mpv"
 //     inactive-opacity 0.85
 // }
+// (What you left alone for a quarter of an hour fades to the background.)
+// rule { match unused=900; inactive-dim 0.4 }
 
 // Named places on a tag's canvas. The action zone-goto "mail" (and `uwc msg zone goto mail`) goes there: to its tag, and
 // it fills the screen. zone-save "mail" makes what the screen shows now a zone; those are kept with the session.

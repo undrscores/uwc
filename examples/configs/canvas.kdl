@@ -1,0 +1,25 @@
+// The canvas and nothing else: no layouts, no animations, thin lines. Copy it to ~/.config/uwc/config.kdl, or
+// `include` it there before your own options. Everything in it is explained in config.def.kdl.
+
+options {
+    root-color "#000000"
+    border-width 1
+    border-color "#2c2c2c"
+    focus-color "#808080"
+    background-grid "dots"          // so that you see the view move
+    view-ms 120                     // the view glides, a little; everything else is there at once
+    open-ms 0
+    close-ms 0
+    move-ms 0
+    tag-ms 0
+    focus-ms 0
+    offscreen-marks "all"           // where the windows are that you do not see
+    fit-zoom-max 1                  // Mod+M shows a window whole, never larger than life
+}
+
+// Places you come back to: `uwc msg zone goto notes`, or a key.
+zone "notes" { tag 1; position -2000 0; size 1600 1000; }
+
+binds defaults=true {
+    Mod+N title="To the notes" { zone-goto "notes"; }
+}

@@ -20,6 +20,7 @@
 //! `UWC_TAGSET` is the tags in view. Commands run in the background and must not rely on uwc waiting
 //! for them.
 
+use smithay::reexports::rustix;
 use std::process::{Command, Stdio};
 
 use crate::state::Uwc;
@@ -137,6 +138,30 @@ impl Uwc {
     pub fn run_startup(&mut self) {
         for action in self.config.startup.clone() {
             self.run_action(&action);
+        }
+    }
+}
+
+/// What `-s` started, with everything that this started in turn and that did not go its own way (`setsid`).
+pub struct Startup(Option<rustix::process::Pid>);
+
+impl Startup {
+    pub fn run(mut c: Command) -> Startup {
+        use std::os::unix::process::CommandExt;
+        let child = c.process_group(0).spawn().map_err(|e| tracing::warn!("startup: {e}"));
+        let Ok(mut child) = child else { return Startup(None) };
+        let pid = rustix::process::Pid::from_raw(child.id() as i32);
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Startup(pid)
+    }
+
+    /// The session is over. Programs with a window or a bar go by themselves, but a script that keeps starting one
+    /// again would go on for good. (The group is there as long as one of it is, also when the first has ended.)
+    pub fn end(self) {
+        if let Some(p) = self.0 {
+            let _ = rustix::process::kill_process_group(p, rustix::process::Signal::TERM);
         }
     }
 }

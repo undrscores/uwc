@@ -277,6 +277,39 @@ fn quit_ends_the_compositor() {
     uwc.quit();
 }
 
+#[test]
+fn a_startup_script_ends_with_the_session() {
+    // One that keeps something going, and something that wants to outlive the session.
+    let script = "setsid sleep 60 & echo $! > $XDG_RUNTIME_DIR/away; (while :; do sleep 0.05; done) & echo $! > $XDG_RUNTIME_DIR/loop";
+    let mut uwc = Uwc::start_env("startup-end", None, &[("-s", script)]);
+    let pid = |name: &str| {
+        let text = std::fs::read_to_string(uwc.dir.join(name)).unwrap_or_default();
+        text.trim().parse::<u32>().ok().filter(|_| text.ends_with('\n'))
+    };
+    let start = Instant::now();
+    let (away, looping) = loop {
+        if let (Some(a), Some(l)) = (pid("away"), pid("loop")) {
+            break (a, l);
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "the script did not run");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // (A process that ended may stay as a zombie, where nobody looks after orphans.)
+    let runs = |pid: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        stat.rsplit_once(')').is_some_and(|(_, rest)| !rest.trim_start().starts_with('Z'))
+    };
+    assert!(runs(looping) && runs(away));
+    uwc.quit();
+    let start = Instant::now();
+    while runs(looping) {
+        assert!(start.elapsed() < Duration::from_secs(5), "it still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(runs(away), "what went its own way stays");
+    Command::new("kill").arg(away.to_string()).status().unwrap();
+}
+
 /// Programs send a lot at once; and what they are done with, like the picture of an icon, they free.
 #[test]
 fn what_is_taken_away_can_be_made_again_at_once() {

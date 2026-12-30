@@ -14,7 +14,7 @@
 //! Differences from uwm, on purpose: app-id / title are exact strings or globs (`*`, `?`), not
 //! unanchored regexes; what happens once when a window opens is in an explicit `open { }` block,
 //! while decoration settings apply live and follow the window's state (`focused`, `tag`, `pinned`,
-//! `fullscreen`, `maximized`, `above`, `widget`, `urgent` matchers are re-checked whenever drawing); `exclude` exists.
+//! `fullscreen`, `maximized`, `above`, `widget`, `urgent`, `unused` matchers are re-checked whenever drawing); `exclude` exists.
 
 use std::{collections::HashMap, rc::Rc};
 
@@ -195,6 +195,8 @@ pub struct Facts<'a> {
     /// Part of the canvas rather than a window on it (widgets.rs).
     pub widget: bool,
     pub urgent: bool,
+    /// Seconds since it had the keyboard; 0 while it does.
+    pub unused: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -209,6 +211,7 @@ pub struct Matcher {
     above: Option<bool>,
     widget: Option<bool>,
     urgent: Option<bool>,
+    unused: Option<f64>,
     /// These two are about bars, menus and other layer surfaces.
     namespace: Option<String>,
     layer: Option<String>,
@@ -265,6 +268,10 @@ impl Matcher {
                 "above" => m.above = Some(b()?),
                 "widget" => m.widget = Some(b()?),
                 "urgent" => m.urgent = Some(b()?),
+                "unused" => match v.as_num() {
+                    Some(s) if s > 0.0 => m.unused = Some(s),
+                    _ => bail!("unused needs a number of seconds"),
+                },
                 "namespace" => m.namespace = Some(s()?),
                 "layer" => {
                     let l = s()?;
@@ -274,7 +281,7 @@ impl Matcher {
                     m.layer = Some(l);
                 }
                 other => {
-                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, maximized, above, widget, urgent; namespace, layer)")
+                    bail!("unknown match property `{other}` (app-id, title, tag, focused, pinned, fullscreen, maximized, above, widget, urgent, unused; namespace, layer)")
                 }
             }
         }
@@ -305,6 +312,7 @@ impl Matcher {
             && self.above.is_none_or(|v| v == f.above)
             && self.widget.is_none_or(|v| v == f.widget)
             && self.urgent.is_none_or(|v| v == f.urgent)
+            && self.unused.is_none_or(|v| f.unused >= v)
     }
 }
 
@@ -426,6 +434,11 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// After how many seconds without use something of this rule changes.
+    pub fn waits(&self) -> Vec<f64> {
+        self.matches.iter().chain(&self.excludes).filter_map(|m| m.unused).collect()
+    }
+
     pub fn parse(n: &Node, vars: &HashMap<String, String>) -> Result<Rule> {
         let mut r = Rule { matches: vec![], excludes: vec![], open: None, deco: vec![] };
         let mut probe = Deco::default();
@@ -601,6 +614,7 @@ mod tests {
             above: false,
             widget: false,
             urgent: false,
+            unused: 0.0,
         }
     }
 
@@ -704,6 +718,15 @@ mod tests {
         assert_eq!((d.inactive_dim, d.border_width), (0.4, 7));
         f.focused = true;
         assert_eq!(resolve_deco(&base, &[&r], &f, &HashMap::new()), base, "a state matcher follows the state");
+        let r = rule("rule { match unused=600; exclude app-id=\"mpv\"; inactive-dim 0.3 }").unwrap();
+        assert_eq!(r.waits(), [600.0]);
+        let mut f = facts("foot", "");
+        f.unused = 599.0;
+        assert!(!r.fits(&f));
+        f.unused = 600.0;
+        assert!(r.fits(&f));
+        assert!(rule("rule { match unused=true; opacity 0.5 }").is_err());
+        assert!(rule("rule { match unused=0; opacity 0.5 }").is_err());
     }
 
     #[test]

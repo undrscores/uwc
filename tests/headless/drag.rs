@@ -51,6 +51,24 @@ fn dragging_a_window_moves_it_and_the_screen_edge_carries_the_view() {
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(vp(&uwc.state()), a, "the view stopped when the drag ended");
     assert_eq!(vy0, vp(&uwc.state()).1);
+
+    // Zoomed out it goes as fast over the screen, and the window stays under the pointer there too.
+    uwc.ok("zoom 0.5 0 0");
+    uwc.ok(&format!("move {id} 0 0"));
+    uwc.ok("home");
+    uwc.ok("zoom 0.5 0 0");
+    p.motion_absolute(5, 50, 40, 1000, 600);
+    p.frame();
+    p.button(6, 0x111, right);
+    p.motion_absolute(7, 50, 599, 1000, 600);
+    p.frame();
+    c.sync();
+    let s = uwc.wait("the view to pan down", |s| vp(s).1 > 400.0);
+    let on_screen = (num(&win(&s, "D")["y"]) - vp(&s).1) * 0.5;
+    assert!((on_screen - (599.0 - 40.0)).abs() <= 1.0, "{on_screen}");
+    p.button(8, 0x111, wl_pointer::ButtonState::Released);
+    p.frame();
+    c.sync();
 }
 
 #[test]

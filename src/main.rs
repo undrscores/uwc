@@ -296,6 +296,7 @@ fn run() -> Result<()> {
 
     // Config reload: poll the mtime of the config and its includes twice a second.
     let mut stamp = config_stamp(&state.config.files);
+    let mut last = std::time::Instant::now();
     handle
         .insert_source(Timer::from_duration(Duration::from_millis(500)), move |_, _, state| {
             let now = config_stamp(&state.config.files);
@@ -306,6 +307,7 @@ fn run() -> Result<()> {
                     stamp = config_stamp(&state.config.files);
                 }
             }
+            state.unused_check(std::mem::replace(&mut last, std::time::Instant::now()).elapsed().as_secs_f64());
             TimeoutAction::ToDuration(Duration::from_millis(500))
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -329,9 +331,11 @@ fn run() -> Result<()> {
     );
 
     state.run_startup();
-    if let Some(cmd) = &args.startup {
-        state.spawn("sh", &["-c".to_string(), cmd.clone()]);
-    }
+    let startup = args.startup.as_ref().map(|cmd| {
+        let mut c = state.command("sh");
+        c.args(["-c", cmd]);
+        hooks::Startup::run(c)
+    });
 
     // The session is written every few seconds when it changed, so a crash loses little.
     handle
@@ -347,6 +351,9 @@ fn run() -> Result<()> {
     let served = serve(&mut event_loop, &mut state);
     if let Err(e) = state.session_save(true) {
         tracing::warn!("saving the session: {e:#}");
+    }
+    if let Some(s) = startup {
+        s.end();
     }
     served
 }

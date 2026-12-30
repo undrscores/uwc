@@ -1,0 +1,36 @@
+// Everything that shines: rounded windows with a running gradient, shadows that glow, blur, springs, a shader behind the
+// canvas. Copy it to ~/.config/uwc/config.kdl. Everything in it is explained in config.def.kdl, and themes/ has more
+// colors.
+
+vars {
+    back "#1a1b26"
+    blue "#7aa2f7"
+    violet "#bb9af7"
+}
+
+options {
+    root-color "$back"
+    corner-radius 14
+    border-width 3
+    border-color "#3b4261"
+    focus-gradient "$blue" "$violet" "$blue"
+    border-spin-ms 6000             // the gradient goes round
+    shadow-size 28
+    focus-shadow-color "#7aa2f766"  // the window in use glows
+    blur-radius 24                  // behind what is see-through
+    opacity 0.94
+    inactive-opacity 0.86
+    menu-corner-radius 10
+    open-ms 260
+    open-scale 0.8
+    close-ms 200
+    move-ms 320
+    bounce 0.35                     // windows swing into place
+    view-ms 260
+    background-grid "crosses"
+    // background-shader "~/.config/uwc/shaders/aurora.glsl"   // from shaders/ in uwc's repository
+}
+
+rule { match app-id="mpv"; opacity 1; inactive-opacity 1; }
+rule { match unused=900; inactive-dim 0.3; }
+rule { match layer="top"; blur-radius 24; }

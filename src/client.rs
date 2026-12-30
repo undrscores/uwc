@@ -62,6 +62,10 @@ pub struct Client {
     pub fx: Fx,
     /// When it last got the keyboard, as a number that counts up (`Uwc::uses`); 0 = never.
     pub used: u64,
+    /// Where on it the pointer was when it lost the keyboard: how far across and down, 0 to 1.
+    pub pointer: Option<(f64, f64)>,
+    /// When it lost the keyboard, or opened without it.
+    pub left: std::time::Instant,
     /// Counts the window's commits (new content), for captures that wait for damage.
     pub commits: u64,
     /// The render scale it was last told (fractional scale / preferred buffer scale).
@@ -155,6 +159,8 @@ impl Client {
             sent_scale: None,
             commits: 0,
             used: 0,
+            pointer: None,
+            left: std::time::Instant::now(),
             border_ids: std::array::from_fn(|_| Id::new()),
             deco_ids: std::array::from_fn(|_| Id::new()),
             icon_name: None,

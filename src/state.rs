@@ -633,6 +633,21 @@ impl Uwc {
             above: c.above,
             widget: c.widget,
             urgent: c.urgent,
+            unused: if self.focus == Some(c.id) { 0.0 } else { c.left.elapsed().as_secs_f64() },
+        }
+    }
+
+    /// Now and then: whether a window went without use for as long as a rule is about, in the last `dt` seconds.
+    pub fn unused_check(&mut self, dt: f64) {
+        let rules = self.config.rules.iter().chain(&self.config_file.ipc_rules);
+        let waits: Vec<f64> = rules.flat_map(crate::rules::Rule::waits).collect();
+        let now = |c: &Client| {
+            let unused = c.left.elapsed().as_secs_f64();
+            self.focus != Some(c.id) && waits.iter().any(|w| (unused - dt..=unused).contains(w))
+        };
+        if !waits.is_empty() && self.clients.iter().any(now) {
+            self.deco_commit.increment();
+            self.damage();
         }
     }
 

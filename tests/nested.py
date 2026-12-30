@@ -876,6 +876,13 @@ def fades():
     check("a bouncing window goes past its place", beyond)
     settled()
     check("and comes back to it", (beyond(), px(650, 300)), (False, red))
+    # A window that is left alone fades to the background, without anything else happening.
+    cmd("rule { match unused=2; inactive-dim 0.5 }")
+    paint("U", 100, 100, "30d030")
+    check("not yet", lambda: px(650, 300), red)
+    check("a window that was not used for a while is darker", lambda: px(650, 300), (0x68, 0x18, 0x18))
+    cmd(f"focus {W}")
+    check("until it is used", lambda: px(650, 300), red)
 
 
 def dnd():
@@ -892,6 +899,15 @@ def dnd():
     check("and follows it over another window", lambda: (px(860, 240), px(260, 240)), (green, (0xd0, 0x30, 0x30)))
     xdo("mouseup", 1)
     check("the drop takes it away", at(860, 240), "blue")
+    # The windows are half as large and closer together; the icon is as it was.
+    cmd("zoom 0.5 0 0"); settled()
+    move(100, 100)
+    xdo("mousedown", 1)
+    check("zoomed out, the icon is at the pointer too", lambda: px(160, 140), green)
+    move(400, 100)
+    check("and over the other window", lambda: (px(460, 140), px(160, 140)), (green, (0xd0, 0x30, 0x30)))
+    xdo("mouseup", 1)
+    check("and gone after the drop", at(460, 140), "blue")
 
 
 def x11():

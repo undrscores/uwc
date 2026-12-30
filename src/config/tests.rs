@@ -195,6 +195,17 @@ fn random_text_never_crashes_the_parsers() {
 }
 
 #[test]
+fn the_example_configs_are_valid() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/configs");
+    let all: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    assert!(all.len() >= 3);
+    for p in all {
+        let text = std::fs::read_to_string(&p).unwrap();
+        Config::parse(&text, Some(&p)).unwrap_or_else(|e| panic!("{}: {e:#}", p.display()));
+    }
+}
+
+#[test]
 fn the_shipped_themes_are_valid_configs() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("themes");
     let mut n = 0;

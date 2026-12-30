@@ -497,6 +497,33 @@ fn the_pointer_goes_into_the_window_the_keyboard_picked() {
 }
 
 #[test]
+fn the_pointer_comes_back_to_where_it_was_on_a_window() {
+    let config = "options { view-ms 0; open-ms 0; move-ms 0; hot-zone-delay-ms 0; sloppy-focus false; }";
+    let mut uwc = Uwc::start("warp-back", Some(config));
+    let mut c = uwc.connect();
+    let _w = (c.window("A", 300, 200), c.window("B", 300, 200));
+    let s = uwc.wait("both", |s| s["windows"].as_array().unwrap().len() == 2);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    let (a, b) = (id("A"), id("B"));
+    uwc.ok(&format!("move {a} 0 0"));
+    uwc.ok(&format!("move {b} 500 0"));
+    uwc.ok("home");
+    uwc.ok(&format!("focus {a}"));
+    assert_eq!(cursor(&uwc.state()), (150.0, 100.0), "never been there: the middle");
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 30.0, 180.0);
+    uwc.ok(&format!("focus {b}"));
+    assert_eq!(cursor(&uwc.state()), (650.0, 100.0));
+    // It is on the window already: nothing to do.
+    p.to(&mut uwc, 510.0, 10.0);
+    uwc.ok(&format!("focus {b}"));
+    assert_eq!(cursor(&uwc.state()), (510.0, 10.0));
+    uwc.ok("zoom 0.5 0 0");
+    uwc.ok(&format!("focus {a}"));
+    assert_eq!(cursor(&uwc.state()), (15.0, 90.0), "the same place on it, at another zoom");
+}
+
+#[test]
 fn the_pointer_gets_out_of_the_way() {
     let config = "options { cursor-hide-typing true; }\nbinds { Mod+W { view-tag 1; } }";
     let mut uwc = Uwc::start("cursor-hide", Some(config));

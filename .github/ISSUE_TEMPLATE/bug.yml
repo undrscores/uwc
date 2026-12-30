@@ -1,0 +1,55 @@
+name: Something does not work
+description: A crash, a black screen, a program that misbehaves, wrong drawing or input
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should happen
+      description: And what you do to get there. If it is one program, which.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "`uwc --version`"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`uwc doctor`"
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and driver
+      placeholder: NVIDIA RTX 4070, 580.95
+    validations:
+      required: true
+  - type: dropdown
+    id: start
+    attributes:
+      label: How it was started
+      options:
+        - from a TTY (uwc-session)
+        - by a display manager (SDDM, GDM, greetd, ...)
+        - as a window in another session
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: The log
+      description: >-
+        `~/.local/state/uwc.log`, or `uwc.log.old` if you started uwc again since. It names your windows: take out what
+        is nobody's business.
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Your config
+      description: "`~/.config/uwc/config.kdl`, if the default one does not have the problem."
+      render: text

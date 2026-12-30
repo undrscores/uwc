@@ -33,7 +33,7 @@ impl Uwc {
         Uwc::start_full_env(name, config, state, screens, &[])
     }
 
-    /// Like `start`, with extra environment variables for the compositor.
+    /// Like `start`, with extra environment variables for the compositor (one called "-s" is what it starts).
     pub fn start_env(name: &str, config: Option<&str>, env: &[(&str, &str)]) -> Uwc {
         let dir = std::env::temp_dir().join(format!("uwc-test-{}-{name}", std::process::id()));
         Uwc::start_full_env(name, config, &dir.join("state"), "1000x600", env)
@@ -58,6 +58,9 @@ impl Uwc {
             .envs(env.iter().copied())
             .stdout(Stdio::from(std::fs::File::create(dir.join("uwc.log")).unwrap()))
             .stderr(Stdio::from(std::fs::OpenOptions::new().append(true).open(dir.join("uwc.log")).unwrap()));
+        if let Some((_, script)) = env.iter().find(|e| e.0 == "-s") {
+            cmd.env_remove("-s").args(["-s", script]);
+        }
         if let Some(c) = config {
             let f = dir.join("config.kdl");
             std::fs::write(&f, c).unwrap();

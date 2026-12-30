@@ -1,0 +1,24 @@
+// Tiled, for those who come from dwm, i3 or niri: every tag has a layout, and the canvas is there when you want it (drag a
+// window out with Mod, or float it with Mod+Shift+G). Copy it to ~/.config/uwc/config.kdl. Everything in it is explained in
+// config.def.kdl.
+
+options {
+    border-width 2
+    corner-radius 0
+    tile-gap 8
+    tile-inner-gap 8
+    tile-ratio 0.6
+    move-ms 120
+    sloppy-focus true
+}
+
+tag 1 { name "code"; layout "master-stack"; }
+tag 2 { name "web"; layout "row"; }             // an endless strip, as in niri
+tag 3 { name "term"; layout "dwindle"; }
+tag 4 { name "one"; layout "monocle"; }         // one at a time
+// The other tags are plain canvas.
+
+rule { match app-id="pavucontrol"; open { float; size 700 500; } }
+
+// The keys for it are there already: Mod+Shift+Return makes a window the main one, Mod+Shift+G takes it out of the layout and
+// back, Mod+Shift+H/J/K/L change places, Mod+Shift+[ and ] move the split, Mod+Ctrl+[ and ] have fewer or more main windows.

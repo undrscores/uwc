@@ -41,6 +41,24 @@ from unverified hardware and tracks the roadmap.
 Real sessions use the udev backend and require access to a seat, graphics devices and the system input stack.
 [docs/NVIDIA.md](docs/NVIDIA.md) covers NVIDIA-specific kernel and driver requirements.
 
+What to know before you start:
+
+- It has been a daily session on one NVIDIA computer with one monitor. AMD and Intel cards, several real monitors, drawing
+  tablets and touchscreens are tested in a virtual machine or with simulated input only.
+- HDR and ICC profiles are new, and measured with a program, not on a monitor.
+- OBS and portals share the screen through main memory by default (`capture-dmabuf "auto"`), which is heavier at high
+  resolutions.
+- There is no bar, launcher or lock screen in uwc itself: [oblong](https://github.com/undrscores/oblong) is the shell made for
+  it, and Waybar, fuzzel, swaylock and the like work too.
+- No client-side decorations: windows get uwc's border, not a title bar with buttons of their own.
+
+### Coming from uwm
+
+uwm's config loads as it is, with the same names for options and actions, and the state over IPC has the same shape. What
+is different: window rules (`rule { match ...; open { ... } }`, with patterns and the state of the window), binds on top of
+the default ones (`binds defaults=true`), sharp zoom, tiling layouts that you turn on for a tag, `UWC_CONFIG` and
+`UWC_SOCKET` instead of `UWM_...`. [docs/HACKING.md](docs/HACKING.md#differences-from-uwm) has the reasons.
+
 ## Install
 
 The complete, distro-specific instructions are in [INSTALL.md](INSTALL.md).
@@ -135,10 +153,11 @@ uwc -t -c ~/.config/uwc/config.kdl
 Useful configuration and integration locations:
 
 - [`config.def.kdl`](config.def.kdl): default configuration and complete option reference
+- [`examples/configs/`](examples/configs): three to start from: only the canvas, tiling, and everything that shines
 - [`themes/`](themes): built-in themes
 - [`shaders/`](shaders): example border and background shaders
 - `~/.config/uwc/startup`: executable startup script for bars, portals, wallpapers and applications
-- [`examples/`](examples): sample clients, shell integration and startup scripts
+- [`examples/`](examples): test clients and scripts
 
 Control a running session through IPC:
 
@@ -156,7 +175,7 @@ uwc msg --help
 - [docs/NVIDIA.md](docs/NVIDIA.md): NVIDIA requirements
 - [docs/HACKING.md](docs/HACKING.md): development, testing and project layout
 - [docs/SECURITY.md](docs/SECURITY.md): trust boundaries and security model
-- [CLAUDE.md](CLAUDE.md): repository conventions and validation commands
+- [CONTRIBUTING.md](CONTRIBUTING.md): reporting bugs and sending changes
 
 ## Development
 
@@ -170,8 +189,7 @@ cargo test
 make check-all
 ```
 
-Read [docs/HACKING.md](docs/HACKING.md) before changing rendering, input, backend or test code. Bug reports should include
-`~/.local/state/uwc.log`, GPU and driver details, and whether uwc started from a TTY or display manager.
+Read [docs/HACKING.md](docs/HACKING.md) before changing rendering, input, backend or test code.
 
 ## License
 
