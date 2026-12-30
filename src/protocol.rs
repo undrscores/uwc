@@ -645,6 +645,9 @@ pub struct Shortcut {
 #[derive(Serialize)]
 pub struct Monitor {
     pub name: String,
+    /// What the monitor itself is called ("DEL AW2725D 5X"), also in the config, whatever port it is at. Null when it
+    /// does not say, or when another one says the same.
+    pub id: Option<String>,
     pub focused: bool,
     pub layout: &'static str,
     #[serde(flatten)]

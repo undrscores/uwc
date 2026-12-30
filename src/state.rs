@@ -216,7 +216,7 @@ impl Uwc {
                 error: None,
                 rev: 1,
                 ipc_rules: Vec::new(),
-                monitors: config.monitors.clone(),
+                monitors: config.monitors.list.clone(),
                 watch: Default::default(),
                 unused_timer: false,
             },
@@ -717,6 +717,7 @@ impl Uwc {
         // A mode that is gone could not be left with the keys it had.
         self.keys_reset();
         self.config_file.ipc_rules.clear();
+        self.config.monitors.learn_from(&before.monitors);
         self.hdr_keep(&before);
         // Shader files may have changed (saving one is what reloaded the config).
         self.shaders.programs.clear();

@@ -207,7 +207,7 @@ impl Uwc {
 
     /// The mode the settings ask for on output `name`, if it can have that.
     fn hdr_asked(&self, name: &str) -> Result<Option<Light>, String> {
-        let Some(c) = self.config.monitors.iter().find(|c| c.name == name && c.hdr) else { return Ok(None) };
+        let Some(c) = self.config.monitors.get(name).filter(|c| c.hdr) else { return Ok(None) };
         let can = self.backend.hdr(name)?;
         if !can.pq && c.hdr_peak.is_none() {
             return Err("the monitor does not say that it can (with `hdr-peak` uwc takes your word for it)".into());
@@ -269,18 +269,18 @@ impl Uwc {
     /// The config was read again; `before` is how it was. HDR and its white that were set since then stay, unless
     /// the file says something else about them now than it did.
     pub fn hdr_keep(&mut self, before: &crate::config::Config) {
-        let read = std::mem::replace(&mut self.config_file.monitors, self.config.monitors.clone());
+        let read = std::mem::replace(&mut self.config_file.monitors, self.config.monitors.list.clone());
         let find = |all: &[MonitorConfig], name: &str| {
             let m = all.iter().find(|m| m.name == name);
             m.map_or((false, None), |m| (m.hdr, m.hdr_white))
         };
-        for m in &before.monitors {
-            let (was, now) = (find(&read, &m.name), find(&self.config.monitors, &m.name));
+        for m in &before.monitors.list {
+            let (was, now) = (find(&read, &m.name), find(&self.config.monitors.list, &m.name));
             if m.hdr != was.0 && now.0 == was.0 {
-                self.config.monitor_mut(&m.name).hdr = m.hdr;
+                self.config.monitors.get_mut(&m.name).hdr = m.hdr;
             }
             if m.hdr_white != was.1 && now.1 == was.1 {
-                self.config.monitor_mut(&m.name).hdr_white = m.hdr_white;
+                self.config.monitors.get_mut(&m.name).hdr_white = m.hdr_white;
             }
         }
     }
@@ -290,9 +290,9 @@ impl Uwc {
         if !self.monitors.iter().any(|m| m.output.name() == name) {
             return Err(format!("no output `{name}`"));
         }
-        let was = std::mem::replace(&mut self.config.monitor_mut(name).hdr, on);
+        let was = std::mem::replace(&mut self.config.monitors.get_mut(name).hdr, on);
         if let Err(e) = self.hdr_asked(name) {
-            self.config.monitor_mut(name).hdr = was;
+            self.config.monitors.get_mut(name).hdr = was;
             return Err(format!("no HDR on `{name}`: {e}"));
         }
         self.damage();
@@ -304,20 +304,20 @@ impl Uwc {
         if !self.monitors.iter().any(|m| m.output.name() == name) {
             return Err(format!("no output `{name}`"));
         }
-        self.config.monitor_mut(name).hdr_white = Some(light);
+        self.config.monitors.get_mut(name).hdr_white = Some(light);
         self.damage();
         Ok(())
     }
 
     pub fn hdr_capable(&self, name: &str) -> bool {
-        let peak = self.config.monitors.iter().any(|c| c.name == name && c.hdr_peak.is_some());
+        let peak = self.config.monitors.get(name).is_some_and(|c| c.hdr_peak.is_some());
         self.backend.hdr(name).is_ok_and(|can| can.pq || peak)
     }
 
     /// The action `toggle-hdr`: on the monitor the pointer is on.
     pub fn toggle_hdr(&mut self) {
         let Some(name) = self.monitors.get(self.cur).map(|m| m.output.name()) else { return };
-        let on = self.config.monitors.iter().any(|c| c.name == name && c.hdr);
+        let on = self.config.monitors.get(&name).is_some_and(|c| c.hdr);
         if let Err(e) = self.set_hdr(&name, !on) {
             tracing::warn!("{e}");
         }

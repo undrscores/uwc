@@ -6,7 +6,7 @@ use crate::{config::Vrr, state::Uwc};
 impl Uwc {
     /// The setting of an output.
     pub fn vrr_of(&self, output: &str) -> Vrr {
-        self.config.monitors.iter().find(|c| c.name == output).map(|c| c.vrr).unwrap_or_default()
+        self.config.monitors.get(output).map(|c| c.vrr).unwrap_or_default()
     }
 
     /// Called once per turn of the event loop, before drawing.

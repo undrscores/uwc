@@ -355,7 +355,7 @@ fn input_and_monitor_sections() {
     assert_eq!(of("Trackball", false), (None, Some(0.1), Some(0.5), Some(AccelProfile::Flat)));
     assert_eq!((p.output_of("Wacom One Pen"), p.output_of("Synaptics")), (Some("eDP-1"), None));
     assert_eq!(p.of("Wacom One Pen", false).left_handed, Some(true));
-    let m = &c.monitors[0];
+    let m = &c.monitors.list[0];
     assert_eq!((m.name.as_str(), m.mode, m.scale), ("eDP-1", Some((1920, 1080, Some(60.0))), Some(1.5)));
     assert_eq!(m.transform, Some(smithay::utils::Transform::_90));
     assert_eq!(m.position, Some((-1920, 40)));

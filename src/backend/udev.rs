@@ -64,7 +64,9 @@ use super::across::{Across, Picture, Shown};
 use super::signal::Signal;
 use super::Backend;
 use crate::{
-    config::{AccelProfile, ClickMethod, Config, MonitorConfig, Pointers, ScrollMethod, SendEvents},
+    config::{
+        AccelProfile, ClickMethod, Config, Identity, MonitorConfig, Monitors, Pointers, ScrollMethod, SendEvents,
+    },
     hdr::{Can, Encoder, Light, Numbers},
     mirror::Mirror,
     render::UwcElement,
@@ -97,7 +99,7 @@ pub struct UdevData {
     /// The input devices: a config reload applies its settings to them, and keyboards have lights.
     devices: Vec<InputDevice>,
     pointers: Pointers,
-    monitors: Vec<MonitorConfig>,
+    monitors: Monitors,
     /// The monitor settings changed: set the output up again on the next scan.
     reinit: bool,
     /// Why the primary GPU could not be opened, for the startup error.
@@ -468,17 +470,19 @@ fn setup(info: &connector::Info, cfg: Option<&MonitorConfig>) -> Option<Setup> {
 }
 
 /// An `Output` for a connector, knowing all its modes.
-fn new_output(info: &connector::Info) -> Output {
+fn new_output(info: &connector::Info, who: &Identity) -> Output {
+    let or_unknown = |s: &str| if s.is_empty() { "Unknown".to_string() } else { s.to_string() };
     let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
     let output = Output::new(
         connector_name(info),
         PhysicalProperties {
             size: (mm_w as i32, mm_h as i32).into(),
             subpixel: Subpixel::Unknown,
-            make: "Unknown".into(),
-            model: "Unknown".into(),
+            make: or_unknown(&who.make),
+            model: or_unknown(&who.model),
         },
     );
+    output.user_data().insert_if_missing(|| who.clone());
     for m in info.modes() {
         output.add_mode(WlMode::from(*m));
     }
@@ -486,6 +490,22 @@ fn new_output(info: &connector::Info) -> Output {
         output.set_preferred(WlMode::from(m));
     }
     output
+}
+
+/// The connectors of a card with a monitor, and who that says it is.
+fn connected(device: &DrmDevice) -> Result<Vec<(connector::Info, Identity)>> {
+    let res = device.resource_handles().context("DRM resources")?;
+    let infos = res.connectors().iter().filter_map(|c| device.get_connector(*c, true).ok());
+    let there = infos.filter(|i| i.state() == connector::State::Connected && !i.modes().is_empty());
+    Ok(there.map(|i| (i.clone(), identity(device, i.handle()).unwrap_or_default())).collect())
+}
+
+fn identity(device: &DrmDevice, connector: connector::Handle) -> Option<Identity> {
+    let all = device.get_properties(connector).ok()?;
+    let (handles, values) = all.as_props_and_values();
+    let is_edid = |h| device.get_property(h).is_ok_and(|p| p.name().to_str() == Ok("EDID"));
+    let (_, blob) = handles.iter().zip(values).find(|(h, _)| is_edid(**h))?;
+    Identity::of_edid(&device.get_property_blob(*blob).ok()?)
 }
 
 fn connector_name(info: &connector::Info) -> String {
@@ -809,9 +829,15 @@ impl Uwc {
                 }
             }
         }
-        let monitors = std::mem::take(&mut u.monitors);
-        for gpu in u.cards_mut() {
-            if let Err(e) = self.scan_gpu(gpu, &monitors, reinit) {
+        let mut monitors = std::mem::take(&mut u.monitors);
+        // First who they all are: what a monitor is set to may depend on that, also of those of the other cards.
+        let there: Vec<_> = u.cards_mut().map(|gpu| connected(gpu.manager.device())).collect();
+        let all: Vec<_> = there.iter().flatten().flatten().map(|(i, who)| (connector_name(i), who.clone())).collect();
+        let reinit = monitors.learn(&all) || reinit;
+        self.config.monitors.learn(&all);
+        for (gpu, there) in u.cards_mut().zip(there) {
+            let done = there.and_then(|there| self.scan_gpu(gpu, &there, &monitors, reinit));
+            if let Err(e) = done {
                 tracing::error!("outputs of {}: {e:#}", gpu.path.display());
             }
         }
@@ -834,22 +860,22 @@ impl Uwc {
         crate::output_management::refresh(self);
     }
 
-    fn scan_gpu(&mut self, gpu: &mut Gpu, monitors: &[MonitorConfig], reinit: bool) -> Result<()> {
+    fn scan_gpu(
+        &mut self,
+        gpu: &mut Gpu,
+        connected: &[(connector::Info, Identity)],
+        monitors: &Monitors,
+        reinit: bool,
+    ) -> Result<()> {
         let device = gpu.manager.device();
         let res = device.resource_handles().context("DRM resources")?;
-        let connected: Vec<connector::Info> = res
-            .connectors()
-            .iter()
-            .filter_map(|c| device.get_connector(*c, true).ok())
-            .filter(|i| i.state() == connector::State::Connected && !i.modes().is_empty())
-            .collect();
 
         // Drop outputs that are gone, turned off by config, or (after a config change) to be set up
         // differently. The monitor of one that is only set up again stays, so its views, bars and pinned windows
         // do too: `add_monitor` gives it the new output.
         let (kept, dropped): (Vec<Out>, Vec<Out>) = gpu.outs.drain(..).partition(|out: &Out| {
-            let info = connected.iter().find(|i| i.handle() == out.connector);
-            let cfg = monitors.iter().find(|m| m.name == out.output.name());
+            let info = connected.iter().map(|(i, _)| i).find(|i| i.handle() == out.connector);
+            let cfg = monitors.get(&out.output.name());
             let (still, off) = (info.is_some(), cfg.is_some_and(|c| c.off));
             let same = info.and_then(|i| setup(i, cfg)).is_some_and(|(mode, scale, transform)| {
                 out.output.current_mode() == Some(WlMode::from(mode))
@@ -871,13 +897,13 @@ impl Uwc {
         }
         gpu.off = connected
             .iter()
-            .filter(|i| monitors.iter().any(|m| m.name == connector_name(i) && m.off))
-            .map(new_output)
+            .filter(|(i, _)| monitors.get(&connector_name(i)).is_some_and(|m| m.off))
+            .map(|(i, who)| new_output(i, who))
             .collect();
 
-        for info in &connected {
+        for (info, who) in connected {
             let name = connector_name(info);
-            let cfg = monitors.iter().find(|m| m.name == name);
+            let cfg = monitors.get(&name);
             if cfg.is_some_and(|c| c.off) {
                 continue;
             }
@@ -893,7 +919,7 @@ impl Uwc {
                 .find(|c| !gpu.outs.iter().any(|o| o.crtc == *c));
             let (Some(crtc), Some((mode, scale, transform))) = (crtc, setup(info, cfg)) else { continue };
 
-            let output = new_output(info);
+            let output = new_output(info, who);
             let wl_mode = WlMode::from(mode);
             output.change_current_state(
                 Some(wl_mode),
@@ -919,7 +945,8 @@ impl Uwc {
             };
             let logical = crate::monitors::logical_size(&output);
             tracing::info!(
-                "output {name}: {}x{}@{:.2} scale {scale}, {}x{} logical",
+                "output {name} ({}): {}x{}@{:.2} scale {scale}, {}x{} logical",
+                self.config.monitors.id_of(&name).unwrap_or("no name of its own"),
                 wl_mode.size.w,
                 wl_mode.size.h,
                 wl_mode.refresh as f64 / 1000.0,

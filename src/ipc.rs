@@ -428,6 +428,7 @@ impl Uwc {
                 let wa = self.work_area_of(mi);
                 P::Monitor {
                     name: m.output.name(),
+                    id: self.config.monitors.id_of(&m.output.name()).map(str::to_string),
                     focused: mi == self.cur,
                     layout: "><>",
                     rect: P::Rect {

@@ -416,11 +416,15 @@ def outputs():
     start(TWO % "")
     both = {"Virtual-1": (1024, 768), "Virtual-2": (800, 600)}
     n.check("two monitors with the modes of the config", monitors, both)
+    # QEMU's say the same of themselves, except for what the one that is alone says.
+    ids = lambda: [m["id"] for m in state()["monitors"]]
+    n.check("two that say the same have no names of their own", ids, [None, None])
     A = paint("A")
     draws("a window is on the first", 0)
     draws("and on the second", 1)
     plug(2, False)
     n.check("the second is unplugged", monitors, {"Virtual-1": (1024, 768)})
+    n.check("the one that is left has one", lambda: (ids()[0] or "").split(" ")[0], "RHT")
     plug(2, True)
     n.check("and plugged in", monitors, both)
     draws("it shows the window again", 1)

@@ -13,12 +13,17 @@ use smithay::{
     utils::Transform,
 };
 
-use crate::state::Uwc;
+use crate::{config::Identity, state::Uwc};
 
 /// A virtual output; it has a global while it is on.
 pub struct HeadlessOut {
     output: Output,
     global: Option<GlobalId>,
+}
+
+/// Virtual ones have names of their own too: "uwc headless 1".
+fn who(output: &Output) -> Identity {
+    Identity::new("uwc", "headless", output.name().trim_start_matches("HEADLESS-"))
 }
 
 impl HeadlessOut {
@@ -37,12 +42,14 @@ impl Uwc {
         let super::Backend::Headless(mut outs) = std::mem::take(&mut self.backend) else { unreachable!() };
         self.away.off.clear();
         self.away.mirrors.clear();
+        let all: Vec<_> = outs.iter().map(|o| (o.output.name(), who(&o.output))).collect();
+        self.config.monitors.learn(&all);
         let monitors = self.config.monitors.clone();
-        let is_off = |name: &str| monitors.iter().any(|c| c.name == name && c.off);
+        let is_off = |name: &str| monitors.get(name).is_some_and(|c| c.off);
         let on: Vec<String> = outs.iter().map(|o| o.output.name()).filter(|name| !is_off(name)).collect();
         for o in &mut outs {
             let name = o.output.name();
-            let cfg = monitors.iter().find(|c| c.name == name);
+            let cfg = monitors.get(&name);
             let mirrors = crate::mirror::source(&monitors, &on, &name);
             if is_off(&name) || mirrors.is_some() {
                 if let Some(g) = o.global.take() {
@@ -83,6 +90,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>, sizes: &[(i32, i
             );
             output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
             output.set_preferred(mode);
+            output.user_data().insert_if_missing(|| who(&output));
             HeadlessOut { output, global: None }
         })
         .collect();

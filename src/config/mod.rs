@@ -8,6 +8,7 @@ mod actions;
 mod binds;
 mod devices;
 mod gestures;
+mod screens;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -28,6 +29,7 @@ pub use actions::*;
 pub use binds::*;
 pub use devices::*;
 pub use gestures::*;
+pub use screens::*;
 
 /// The config as a file, and what was added to it since it was read.
 pub struct ConfigFile {
@@ -209,7 +211,7 @@ pub struct Config {
     pub tag_looks: Vec<TagLook>,
     pub keyboard: Keyboard,
     pub pointers: Pointers,
-    pub monitors: Vec<MonitorConfig>,
+    pub monitors: Monitors,
     /// Every file that went into this config (the main one and its includes), for watching.
     pub files: Vec<PathBuf>,
 }
@@ -414,7 +416,7 @@ impl Config {
             tag_looks: vec![TagLook::default(); crate::canvas::TAGCOUNT],
             keyboard: Keyboard::default(),
             pointers: Pointers::default(),
-            monitors: Vec::new(),
+            monitors: Monitors::default(),
             files,
         }
     }
@@ -498,8 +500,8 @@ impl Config {
                 let m = parse_monitor(n).with_context(|| format!("monitor (line {})", n.line));
                 if let Some(m) = wrong.unless(m) {
                     // A later section for the same output replaces the earlier one.
-                    self.monitors.retain(|o| o.name != m.name);
-                    self.monitors.push(m);
+                    self.monitors.list.retain(|o| o.name != m.name);
+                    self.monitors.list.push(m);
                 }
             }
             other => {
@@ -535,7 +537,7 @@ impl Config {
         let tags = self.tag_looks.iter().flat_map(|l| [&l.background_shader, &l.background_image]).flatten();
         let rules = nodes.iter().filter(|n| n.name == "rule").flat_map(|n| &n.kids);
         let rules = rules.filter(|k| k.name == "border-shader").filter_map(|k| k.arg_str(0));
-        let global = global.into_iter().chain(self.monitors.iter().filter_map(|m| m.icc.as_ref()));
+        let global = global.into_iter().chain(self.monitors.list.iter().filter_map(|m| m.icc.as_ref()));
         let all = global.chain(tags).map(String::as_str).chain(rules).filter(|s| !s.is_empty());
         for p in all.map(|s| resolve(s, &self.dir)).collect::<Vec<_>>() {
             if !self.files.contains(&p) {

@@ -3,7 +3,7 @@
 use anyhow::{anyhow, bail, Result};
 use smithay::input::keyboard::xkb;
 
-use super::{range, Config};
+use super::range;
 use crate::kdl::{Node, Val};
 
 /// `input { keyboard { ... } }`. Empty strings mean "from XKB_DEFAULT_*".
@@ -122,6 +122,7 @@ impl Pointers {
 /// `monitor "NAME" { mode W H [HZ]; scale S; transform "90" }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorConfig {
+    /// The name of a port or of the monitor itself (screens.rs).
     pub name: String,
     pub mode: Option<(i32, i32, Option<f64>)>,
     pub scale: Option<f64>,
@@ -156,17 +157,6 @@ impl MonitorConfig {
             hdr_peak: None,
             icc: None,
         }
-    }
-}
-
-impl Config {
-    /// The settings of a monitor, to change them while running.
-    pub fn monitor_mut(&mut self, name: &str) -> &mut MonitorConfig {
-        let i = self.monitors.iter().position(|c| c.name == name).unwrap_or_else(|| {
-            self.monitors.push(MonitorConfig::new(name));
-            self.monitors.len() - 1
-        });
-        &mut self.monitors[i]
     }
 }
 

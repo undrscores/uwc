@@ -19,20 +19,20 @@ use smithay::{
 
 use crate::{
     backend::across::{to_buffer, Picture, Shown},
-    config::MonitorConfig,
+    config::Monitors,
     state::Uwc,
 };
 
 /// Which monitor output `name` shows, if not its own picture. `present` are the outputs that are connected and on: with
 /// the other one gone it is a monitor like any other.
-pub fn source(monitors: &[MonitorConfig], present: &[String], name: &str) -> Option<String> {
+pub fn source(monitors: &Monitors, present: &[String], name: &str) -> Option<String> {
     let next = |name: &str| {
-        let its = monitors.iter().find(|c| c.name == name)?.mirror.as_ref()?;
-        present.contains(its).then_some(its)
+        let its = monitors.port(monitors.get(name)?.mirror.as_ref()?);
+        present.iter().find(|p| *p == its)
     };
     let mut at = next(name)?;
     // One that mirrors a mirror shows what that one does; when they go round in a circle, each is on its own.
-    for _ in monitors {
+    for _ in &monitors.list {
         match next(at) {
             Some(on) => at = on,
             None => return (at != name).then(|| at.clone()),
@@ -118,9 +118,9 @@ impl Uwc {
         }
         // The other way round now.
         if let Some(of) = of.filter(|of| self.away.mirrors.iter().any(|(o, on)| o.name() == *of && on == name)) {
-            self.config.monitor_mut(of).mirror = None;
+            self.config.monitors.get_mut(of).mirror = None;
         }
-        self.config.monitor_mut(name).mirror = of.map(str::to_string);
+        self.config.monitors.get_mut(name).mirror = of.map(str::to_string);
         self.monitor_config_changed();
         Ok(())
     }
@@ -136,10 +136,10 @@ impl Uwc {
             return;
         }
         for name in change {
-            self.config.monitor_mut(&name).mirror = on.then(|| this.clone());
+            self.config.monitors.get_mut(&name).mirror = on.then(|| this.clone());
         }
         if on {
-            self.config.monitor_mut(&this).mirror = None;
+            self.config.monitors.get_mut(&this).mirror = None;
         }
         self.monitor_config_changed();
     }
@@ -151,12 +151,10 @@ mod tests {
 
     #[test]
     fn who_shows_what() {
-        let mirror = |name: &str, of: &str| {
-            let mut c = MonitorConfig::new(name);
-            c.mirror = Some(of.into());
-            c
-        };
-        let monitors = [mirror("B", "A"), mirror("C", "B"), mirror("D", "E"), mirror("E", "D"), mirror("F", "F")];
+        let mut monitors = Monitors::default();
+        for (name, of) in [("B", "A"), ("C", "B"), ("D", "E"), ("E", "D"), ("F", "F")] {
+            monitors.get_mut(name).mirror = Some(of.into());
+        }
         let of = |present: &str, name| source(&monitors, &present.chars().map(String::from).collect::<Vec<_>>(), name);
         assert_eq!(of("AB", "B").as_deref(), Some("A"));
         assert_eq!(of("B", "B"), None, "the other one is gone");

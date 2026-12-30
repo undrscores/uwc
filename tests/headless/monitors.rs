@@ -559,3 +559,30 @@ fn asking_for_a_monitor_that_has_just_gone_does_no_harm() {
     let new = uwc.connect();
     assert_eq!(new.globals.contents().with_list(|l| l.iter().filter(|g| g.interface == "wl_output").count()), 1);
 }
+
+#[test]
+fn a_monitor_is_known_by_its_own_name() {
+    // What is said about the monitor goes over what is said about its port, also when that comes later.
+    let config = "monitor \"uwc headless 1\" { scale 2 }\nmonitor \"HEADLESS-1\" { scale 1.25 }\n\
+                  monitor \"uwc headless\" { scale 1.75 }";
+    let state = std::env::temp_dir().join(format!("uwc-test-{}-monitor-id/state", std::process::id()));
+    let mut uwc = Uwc::start_full("monitor-id", Some(config), &state, "1000x600,800x600");
+    let of = |uwc: &mut Uwc, key: &str| -> Vec<Value> {
+        uwc.state()["monitors"].as_array().unwrap().iter().map(|m| m[key].clone()).collect()
+    };
+    assert_eq!(of(&mut uwc, "id"), ["uwc headless 1", "uwc headless 2"]);
+    assert_eq!(of(&mut uwc, "scale"), [2.0, 1.0], "a name that both have is nobody's");
+    // They are still known after a reload; what is set while running is about the same monitor.
+    let file = uwc.dir.join("config.kdl");
+    std::fs::write(&file, "monitor \"uwc headless 2\" { scale 1.5; vrr \"on\" }").unwrap();
+    uwc.ok("reload");
+    assert_eq!(of(&mut uwc, "scale"), [1.0, 1.5]);
+    uwc.ok("vrr HEADLESS-2 off");
+    assert_eq!(
+        (of(&mut uwc, "vrr"), of(&mut uwc, "scale")),
+        (vec!["off".into(), "off".into()], vec![1.0.into(), 1.5.into()])
+    );
+    std::fs::write(&file, "monitor \"HEADLESS-2\" { mirror \"uwc headless 1\" }").unwrap();
+    uwc.ok("reload");
+    assert_eq!(of(&mut uwc, "mirrors"), [serde_json::json!(["HEADLESS-2"])]);
+}

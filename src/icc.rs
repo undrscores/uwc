@@ -301,7 +301,7 @@ impl Uwc {
                 continue;
             }
             let name = self.monitors[m].output.name();
-            let file = self.config.monitors.iter().find(|c| c.name == name).and_then(|c| c.icc.clone());
+            let file = self.config.monitors.get(&name).and_then(|c| c.icc.clone());
             let path = file.as_ref().map(|f| crate::config::resolve(f, &self.config.dir));
             let stamp = path.as_ref().and_then(|p| crate::config::stamp(p));
             let mode = &mut self.monitors[m].icc;

@@ -250,6 +250,9 @@ options {
 
 // Monitors. Not listed: preferred mode, scale 1, to the right of the others. `uwc msg state` has their names and
 // modes; tools like wdisplays, wlr-randr and kanshi can change all of this too (until the next reload).
+// The name is that of the port ("eDP-1") or that of the monitor itself: its `id` in the state, "DEL AW2725D 5XYZ", with
+// or without the serial number at the end. With more than one video card use the latter: Linux may give the ports other
+// names after a restart. What is said about the monitor counts, and not what is said about its port.
 // monitor "eDP-1" {
 //     mode 2560 1440 165         // width height [refresh]; the closest available mode is used
 //     scale 1.5
@@ -260,7 +263,7 @@ options {
 //                                // window is on it, which spares monitors that flicker with it (`uwc msg vrr OUTPUT on`)
 //     hdr                        // HDR mode (`uwc msg hdr OUTPUT on`, the action toggle-hdr): films and games that
 //                                // are made for it get their brightest parts, the rest looks as it did. New, and
-//                                // not tried on a real monitor yet
+//                                // tried on one real monitor so far (NVIDIA)
 //     hdr-white 203              // how bright white is in it, in cd/m² (40-10000): the brightness of your desktop.
 //                                // Set while running (`uwc msg hdr-white OUTPUT 250`) it stays until you change it here
 //     hdr-peak 1000              // the brightest it can, if the monitor does not say or is wrong about it

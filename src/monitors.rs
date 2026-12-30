@@ -254,7 +254,8 @@ impl Uwc {
     /// touchscreen else the built-in one, or the only one there is. Other devices go over all monitors.
     pub fn absolute(&self, device: &str, touch: bool, at: impl FnOnce(Size<i32, Logical>) -> Pos) -> Pos {
         let find = |f: &dyn Fn(&str) -> bool| self.monitors.iter().find(|m| f(&m.output.name()));
-        let named = self.config.pointers.output_of(device).and_then(|name| find(&|n| n == name));
+        let named =
+            self.config.pointers.output_of(device).and_then(|name| find(&|n| n == self.config.monitors.port(name)));
         let touched = || find(&built_in).or(self.monitors.first()).filter(|_| touch || self.monitors.len() == 1);
         match named.or_else(touched) {
             Some(m) => on_panel(Rect::new(m.origin.to_i32_round(), m.size), m.output.current_transform(), at),
@@ -292,7 +293,7 @@ impl Uwc {
             .iter()
             .map(|m| {
                 let name = m.output.name();
-                (self.config.monitors.iter().find(|c| c.name == name).and_then(|c| c.position), m.size)
+                (self.config.monitors.get(&name).and_then(|c| c.position), m.size)
             })
             .collect();
         let local = self.cursor - self.origin_of(self.cur);

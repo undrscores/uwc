@@ -22,7 +22,10 @@ use smithay::{
     utils::Transform,
 };
 
-use crate::{config::Vrr, state::Uwc};
+use crate::{
+    config::{Identity, Vrr},
+    state::Uwc,
+};
 
 /// What clients set about the outputs.
 #[derive(Default)]
@@ -186,7 +189,7 @@ fn new_head(dh: &DisplayHandle, manager: &ZwlrOutputManagerV1, output: &Output) 
     if version >= 2 {
         head.make(p.make.clone());
         head.model(p.model);
-        head.serial_number(String::new());
+        head.serial_number(output.user_data().get::<Identity>().map(|i| i.serial.clone()).unwrap_or_default());
     }
     let mut modes = Vec::new();
     for mode in output.modes() {
@@ -317,7 +320,7 @@ impl Uwc {
             if mirrors && !h.enabled {
                 continue;
             }
-            let c = self.config.monitor_mut(&h.monitor);
+            let c = self.config.monitors.get_mut(&h.monitor);
             c.off = !h.enabled;
             if mirrors {
                 c.mirror = None;
@@ -345,7 +348,7 @@ impl Uwc {
             return;
         }
         for o in self.monitors.iter().map(|m| m.output.clone()).collect::<Vec<_>>() {
-            let c = self.config.monitors.iter().find(|c| c.name == o.name());
+            let c = self.config.monitors.get(&o.name());
             self.set_output_state(&o, Some(c.and_then(|c| c.scale).unwrap_or(1.0)), None);
         }
     }
