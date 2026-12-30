@@ -25,6 +25,55 @@ fn multiple_monitors_share_the_canvas() {
     assert_eq!(win(&uwc.state(), "A")["monitor"], "HEADLESS-2");
 }
 
+/// All views begin at the same part of the canvas, so a window shows on every monitor until one is panned.
+#[test]
+fn what_you_do_with_a_window_that_shows_twice_happens_where_you_are() {
+    let mut uwc = Uwc::start_screens("mon-both", "1000x600,1000x600");
+    for ms in ["view-ms", "move-ms", "open-ms"] {
+        uwc.ok(&format!("set {ms} 0"));
+    }
+    let mut p = Pointer::new(&uwc);
+    let mut c = uwc.connect();
+    let (_a, _b) = (c.window("A", 300, 200), c.window("B", 300, 200));
+    let qh = c.queue.handle();
+    let scales: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let _scale = scales.get_fractional_scale(&_a.surface, &qh, ());
+    p.by(&mut uwc, 1400.0, 290.0);
+    let s = uwc.state();
+    let id = win(&s, "A")["id"].clone();
+    assert_eq!((focused_monitor(&s).as_str(), win(&s, "A")["monitor"].as_str()), ("HEADLESS-2", Some("HEADLESS-2")));
+
+    // The keyboard goes to another window: the pointer too, but not to the other monitor.
+    for title in ["A", "B"] {
+        uwc.ok(&format!("focus {}", win(&s, title)["id"]));
+        let s = uwc.state();
+        assert_eq!((focused_monitor(&s).as_str(), cursor(&s).0 >= 1000.0), ("HEADLESS-2", true));
+    }
+    // Its own scale: around its middle, as this monitor shows it.
+    uwc.ok("pan 50 0");
+    let middle = |s: &Value| {
+        let ((x, y, w, h), scale) = (rect4(s, "A"), num(&win(s, "A")["scale"]));
+        (x + (w as f64 * scale) as i64 / 2, y + (h as f64 * scale) as i64 / 2)
+    };
+    let before = middle(&uwc.state());
+    uwc.ok(&format!("window-scale {id} 0.5"));
+    let after = middle(&uwc.state());
+    assert!((before.0 - after.0).abs() <= 1 && (before.1 - after.1).abs() <= 1, "{before:?} {after:?}");
+    uwc.ok(&format!("fullscreen {id}"));
+    assert_eq!(win(&uwc.state(), "A")["monitor"], "HEADLESS-2");
+    uwc.ok(&format!("unfullscreen {id}"));
+
+    // It is drawn as sharp as the sharpest of them needs, whichever is in use.
+    uwc.ok(&format!("window-scale {id} 1"));
+    uwc.ok("scale HEADLESS-2 1.25");
+    c.sync();
+    assert_eq!(c.app.frac, Some(150));
+    p.by(&mut uwc, -900.0, 0.0);
+    assert_eq!(focused_monitor(&uwc.state()), "HEADLESS-1");
+    c.sync();
+    assert_eq!(c.app.frac, Some(150));
+}
+
 fn focused_monitor(s: &Value) -> String {
     s["selmon"].as_str().unwrap().to_string()
 }
@@ -165,6 +214,28 @@ fn a_monitor_can_be_turned_off_and_on_again() {
     assert!(a.configure(false, &[Want { off: true, ..one }, two]));
     let s = uwc.state();
     assert_eq!((focused_monitor(&s).as_str(), cursor(&s)), ("HEADLESS-2", (99.0, 300.0)));
+}
+
+/// The one that has its monitor's number then is a smaller one.
+#[test]
+fn a_maximized_window_does_not_mind_which_other_monitors_there_are() {
+    let mut uwc = Uwc::start_screens("mon-maximized", "1000x600,900x600,700x500");
+    uwc.ok("set move-ms 0");
+    let mut a = Arranger::new(&uwc);
+    let mut p = Pointer::new(&uwc);
+    p.by(&mut uwc, 800.0, 0.0);
+    let mut c = uwc.connect();
+    let mut w = c.window("A", 300, 200);
+    w.toplevel.set_maximized();
+    c.follow_configure("A", &mut w);
+    let s = uwc.state();
+    assert_eq!((focused_monitor(&s).as_str(), rect4(&s, "A")), ("HEADLESS-2", (2, 2, 896, 596)));
+    let want = |name, off| Want { name, off, ..Want::default() };
+    for off in [true, false] {
+        assert!(a.configure(false, &[want("HEADLESS-1", off), want("HEADLESS-2", false), want("HEADLESS-3", false)]));
+        c.follow_configure("A", &mut w);
+        assert_eq!(rect4(&uwc.state(), "A"), (2, 2, 896, 596));
+    }
 }
 
 #[test]

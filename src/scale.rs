@@ -49,18 +49,21 @@ impl Uwc {
     }
 
     /// The scale a window should render at: its monitor's output scale x its settled zoom there
-    /// (bounded), in the protocol's 1/120 steps.
+    /// (bounded), in the protocol's 1/120 steps. If several monitors show it, the highest: it is sharp on all of them.
     pub fn render_scale(&self, c: &Client) -> f64 {
         let o = &self.config;
-        let m = self.mon_of(c);
-        let zoom = if c.fullscreen {
-            1.0
-        } else if c.pin.is_some() {
-            c.scale
-        } else {
-            self.monitors.get(m).map(|x| x.settled_zoom).unwrap_or(1.0) * c.scale
+        let on = |m: usize| {
+            let zoom = if c.fullscreen {
+                1.0
+            } else if c.pin.is_some() {
+                c.scale
+            } else {
+                self.monitors.get(m).map(|x| x.settled_zoom).unwrap_or(1.0) * c.scale
+            };
+            self.output_scale_of(m) * zoom.clamp(o.zoom_render_scale_min, o.zoom_render_scale_max)
         };
-        let s = self.output_scale_of(m) * zoom.clamp(o.zoom_render_scale_min, o.zoom_render_scale_max);
+        let all = (0..self.monitors.len()).filter(|m| !c.fullscreen && c.pin.is_none() && self.has_centre(*m, c));
+        let s = all.map(on).reduce(f64::max).unwrap_or_else(|| on(self.steady_mon_of(c)));
         (s * 120.0).round().max(1.0) / 120.0
     }
 
@@ -90,7 +93,7 @@ impl Uwc {
             if !self.clients[i].mapped && self.clients[i].sent_scale.is_none() {
                 // Before the first commit the output scale is right; set it once so the first
                 // buffer already has it.
-                let s = self.output_scale_of(self.mon_of(&self.clients[i]));
+                let s = self.output_scale_of(self.steady_mon_of(&self.clients[i]));
                 if let Some(surface) = self.clients[i].surface() {
                     apply(&surface, s);
                 }

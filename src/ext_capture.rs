@@ -233,13 +233,10 @@ impl Uwc {
         }
         let res = match &session.source {
             Source::Window(id) => self.capture_window(*id, &buffer),
-            Source::Output(o) => match self.mon_by_output(o) {
-                Some(m) => {
-                    let (region, turn) = (Rectangle::from_size(size), Transform::Normal);
-                    self.capture_output(Shot { mon: m, region, turn, cursor: session.paint_cursors }, &buffer)
-                }
-                None => Err("the output is gone".into()),
-            },
+            Source::Output(o) => {
+                let (region, turn) = (Rectangle::from_size(size), Transform::Normal);
+                self.capture_output(Shot { output: o.clone(), region, turn, cursor: session.paint_cursors }, &buffer)
+            }
         };
         match res {
             Ok(()) => {

@@ -113,6 +113,28 @@ fn screencopy_offers_the_output_and_fails_cleanly_without_a_renderer() {
     drop(uwc);
 }
 
+/// It is not a picture of another one, which has its number now.
+#[test]
+fn a_monitor_that_is_gone_has_no_picture() {
+    let uwc = Uwc::start_screens("screencopy-gone", "1000x600,1000x600");
+    let mut a = Arranger::new(&uwc);
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let first = c.bind_outputs().remove(0);
+    let m: sc_manager::ZwlrScreencopyManagerV1 = c.globals.bind(&qh, 1..=3, ()).unwrap();
+    let begun = m.capture_output(0, &first, &qh, ());
+    c.sync();
+    assert!(c.app.export_buffer.take().is_some() && !c.app.export_failed);
+    let gone = Want { name: "HEADLESS-1", off: true, ..Want::default() };
+    assert!(a.configure(false, &[gone, Want { name: "HEADLESS-2", ..Want::default() }]));
+    begun.copy(&c.buffer("sc", 1000, 600));
+    c.sync();
+    assert!(std::mem::take(&mut c.app.export_failed));
+    let _f = m.capture_output(0, &first, &qh, ());
+    c.sync();
+    assert!(c.app.export_failed && c.app.export_buffer.is_none(), "{:?}", c.app.export_buffer);
+}
+
 #[test]
 fn captures_offer_dmabufs_as_told() {
     // Argb8888 and Xrgb8888 as fourcc codes; the fake GPU also has Rgb565, which is never offered.

@@ -218,7 +218,7 @@ impl Uwc {
                     fs_mon: c.fs_mon,
                     floating: Some(c.floating),
                     above: c.above,
-                    maximized: c.maximized.map(|m| SavedBefore {
+                    maximized: c.maximized.as_ref().map(|m| SavedBefore {
                         x: m.at.x,
                         y: m.at.y,
                         size: m.size.map(|s| (s.w, s.h)),

@@ -317,26 +317,38 @@ impl Uwc {
 
     // ---- monitor / viewport -------------------------------------------------------------
 
-    /// The monitor that shows a window: the one it is pinned or fullscreened to, else the one whose
-    /// view has its centre on screen (views can overlap; a window can be on several, and follow the
-    /// view as it moves, like everything on the canvas).
+    /// The monitor that shows a window: the one it is pinned or fullscreened to, else one whose view has its centre on
+    /// screen. Views can overlap, and do when nothing was panned yet: then it is the monitor in use, so that what you
+    /// do with a window happens where you are.
     pub fn mon_of(&self, c: &Client) -> usize {
+        self.mon_of_from(c, self.cur)
+    }
+
+    /// The same whichever monitor is in use: for what its program is told, which should not change with every step of
+    /// the pointer.
+    pub fn steady_mon_of(&self, c: &Client) -> usize {
+        self.mon_of_from(c, 0)
+    }
+
+    /// The monitor that shows it: `first` if that does.
+    fn mon_of_from(&self, c: &Client, first: usize) -> usize {
         if c.fullscreen {
             return c.fs_mon;
         }
         if c.pin.is_some() {
             return c.pin_mon;
         }
+        std::iter::once(first).chain(0..self.monitors.len()).find(|m| self.has_centre(*m, c)).unwrap_or(self.cur)
+    }
+
+    /// The view of monitor `m` has the centre of a window on the canvas on screen.
+    pub fn has_centre(&self, m: usize, c: &Client) -> bool {
         let r = c.rect();
         let centre = (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
-        for (m, mon) in self.monitors.iter().enumerate() {
-            let vp = mon.viewport(self.tagset);
-            let (sx, sy) = vp.canvas_to_screen(centre);
-            if sx >= 0.0 && sy >= 0.0 && sx < mon.size.w as f64 && sy < mon.size.h as f64 {
-                return m;
-            }
-        }
-        self.cur
+        self.monitors.get(m).is_some_and(|mon| {
+            let (x, y) = mon.viewport(self.tagset).canvas_to_screen(centre);
+            x >= 0.0 && y >= 0.0 && x < mon.size.w as f64 && y < mon.size.h as f64
+        })
     }
 
     pub fn viewport(&self) -> Viewport {

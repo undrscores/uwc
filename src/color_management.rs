@@ -182,7 +182,7 @@ impl Uwc {
             let is = layers.layers().any(|l| *l.wl_surface() == root);
             is
         };
-        let window = self.client_by_surface(&root).map(|i| self.mon_of(&self.clients[i]));
+        let window = self.client_by_surface(&root).map(|i| self.steady_mon_of(&self.clients[i]));
         let m = window.or_else(|| self.monitors.iter().position(|m| on(&m.output)));
         self.description_of(m.unwrap_or(self.cur))
     }

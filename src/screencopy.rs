@@ -7,6 +7,7 @@
 use std::sync::Mutex;
 
 use smithay::{
+    output::Output,
     reexports::{
         wayland_protocols_wlr::screencopy::v1::server::{
             zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
@@ -17,7 +18,7 @@ use smithay::{
             GlobalDispatch, New, Resource,
         },
     },
-    utils::{Physical, Rectangle, Size, Transform},
+    utils::{Logical, Physical, Rectangle, Size, Transform},
 };
 
 use crate::{
@@ -26,10 +27,10 @@ use crate::{
 };
 
 /// What a picture is of.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Shot {
-    /// The monitor.
-    pub mon: usize,
+    /// The monitor. (Not its number: by the time that the picture is made, another one may have that.)
+    pub output: Output,
     /// The part of it, physical px of its picture.
     pub region: Rectangle<i32, Physical>,
     /// How the picture is turned: not at all, or as the monitor itself has it.
@@ -46,7 +47,8 @@ impl Shot {
 }
 
 pub struct FrameData {
-    shot: Shot,
+    /// None: there is nothing to give, and the program has been told.
+    shot: Option<Shot>,
     used: Mutex<bool>,
 }
 
@@ -80,7 +82,8 @@ impl Uwc {
 
     /// Draw `shot` into the client's `buffer`.
     pub fn capture_output(&mut self, shot: Shot, buffer: &WlBuffer) -> Result<(), String> {
-        let Shot { mon, region, turn, cursor } = shot;
+        let Shot { output, region, turn, cursor } = shot;
+        let mon = self.mon_by_output(&output).ok_or("the monitor is gone")?;
         let size = self.output_pixels(mon);
         if !Rectangle::from_size(size).contains_rect(region) {
             return Err("the monitor is smaller now".into());
@@ -99,11 +102,11 @@ impl Uwc {
     }
 
     fn screencopy_now(&mut self, frame: &ZwlrScreencopyFrameV1, buffer: &WlBuffer, shot: Shot, damage: bool) {
+        let size = shot.size();
         match self.capture_output(shot, buffer) {
             Ok(()) => {
                 frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
                 if damage && frame.version() >= 2 {
-                    let size = shot.size();
                     frame.damage(0, 0, size.w as u32, size.h as u32);
                 }
                 let (secs, nsec) = capture::now();
@@ -158,43 +161,36 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Uwc {
         _: &DisplayHandle,
         init: &mut DataInit<'_, Uwc>,
     ) {
-        use smithay::output::Output as SOutput;
         use zwlr_screencopy_manager_v1::Request as R;
-        // The output the request names; one without one is the pointer's monitor.
-        let named = |o: &smithay::reexports::wayland_server::protocol::wl_output::WlOutput| {
-            SOutput::from_resource(o).and_then(|o| state.mon_by_output(&o))
-        };
-        let mon = match &request {
-            R::CaptureOutput { output, .. } | R::CaptureOutputRegion { output, .. } => {
-                named(output).unwrap_or(state.cur)
+        let (frame, cursor, output, part) = match request {
+            R::CaptureOutput { frame, overlay_cursor, output } => (frame, overlay_cursor, output, None),
+            R::CaptureOutputRegion { frame, overlay_cursor, output, x, y, width, height } => {
+                (frame, overlay_cursor, output, Some(((x, y), (width, height))))
             }
             _ => return,
         };
-        let full = Rectangle::from_size(state.output_pixels(mon));
-        let (frame, cursor, region, valid) = match request {
-            R::CaptureOutput { frame, overlay_cursor, .. } => (frame, overlay_cursor != 0, full, true),
-            R::CaptureOutputRegion { frame, overlay_cursor, x, y, width, height, .. } => {
+        let output = Output::from_resource(&output);
+        // (One that was just unplugged has none any more.)
+        let shot = output.and_then(|o| Some((state.mon_by_output(&o)?, o))).and_then(|(mon, output)| {
+            let full = Rectangle::from_size(state.output_pixels(mon));
+            let region = match part {
+                None => full,
                 // Logical px of the output, to physical, kept inside it.
-                let s = state.output_scale_of(mon);
-                let r = Rectangle::<f64, Physical>::new(
-                    (x as f64 * s, y as f64 * s).into(),
-                    (width as f64 * s, height as f64 * s).into(),
-                )
-                .to_i32_round();
-                let r = r.intersection(full).unwrap_or_default();
-                (frame, overlay_cursor != 0, r, !r.is_empty())
-            }
-            _ => return,
-        };
-        let turn = state.monitors.get(mon).map_or(Transform::Normal, |m| m.output.current_transform());
-        let shot = Shot { mon, region, turn, cursor };
-        let frame = init.init(frame, FrameData { shot, used: Mutex::new(false) });
+                Some((at, size)) => Rectangle::<i32, Logical>::new(at.into(), size.into())
+                    .to_f64()
+                    .to_physical(state.output_scale_of(mon))
+                    .to_i32_round()
+                    .intersection(full)?,
+            };
+            let turn = output.current_transform();
+            (!region.is_empty()).then_some(Shot { output, region, turn, cursor: cursor != 0 })
+        });
         // Nothing on screen can be captured while the session is locked.
-        if state.is_locked() || !valid {
-            frame.failed();
-            return;
-        }
-        let (w, h) = (shot.size().w as u32, shot.size().h as u32);
+        let shot = shot.filter(|_| !state.is_locked());
+        let size = shot.as_ref().map(Shot::size);
+        let frame = init.init(frame, FrameData { shot, used: Mutex::new(false) });
+        let Some(size) = size else { return frame.failed() };
+        let (w, h) = (size.w as u32, size.h as u32);
         frame.buffer(capture::FORMAT, w, h, w * 4);
         if frame.version() >= 3 {
             // The device is the one linux-dmabuf's feedback names.
@@ -228,15 +224,16 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Uwc {
         }
         *used = true;
         drop(used);
-        if let Err(e) = capture::check_buffer(&buffer, data.shot.size(), state.dmabuf_offer(Dmabufs::Auto)) {
+        let Some(shot) = data.shot.clone() else { return };
+        if let Err(e) = capture::check_buffer(&buffer, shot.size(), state.dmabuf_offer(Dmabufs::Auto)) {
             frame.post_error(zwlr_screencopy_frame_v1::Error::InvalidBuffer, e);
             return;
         }
         if with_damage {
             let after = state.captures.frames_drawn;
-            state.captures.screencopy.pending.push(Pending { frame: frame.clone(), buffer, shot: data.shot, after });
+            state.captures.screencopy.pending.push(Pending { frame: frame.clone(), buffer, shot, after });
         } else {
-            state.screencopy_now(frame, &buffer, data.shot, false);
+            state.screencopy_now(frame, &buffer, shot, false);
         }
     }
 

@@ -3,6 +3,7 @@
 //! fullscreen one. Moving or resizing it makes it an ordinary window again.
 
 use smithay::{
+    output::Output,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State,
     utils::{Logical, Point, Rectangle, Size},
 };
@@ -17,7 +18,7 @@ use crate::{
 type P = Point<f64, Logical>;
 
 /// What a maximized window goes back to.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Maximized {
     /// Its position (canvas px, or screen px when pinned); without a size, where its centre goes.
     pub at: P,
@@ -27,9 +28,10 @@ pub struct Maximized {
     fit: Option<Fit>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Fit {
-    mon: usize,
+    /// Which monitor. (Not its number: another one may have that when one goes.)
+    output: Option<Output>,
     tagset: u32,
     view: Viewport,
     area: Area,
@@ -44,7 +46,7 @@ impl Maximized {
 impl Uwc {
     fn fit_of(&self, mon: usize, tagset: u32) -> Fit {
         let view = self.monitors.get(mon).map(|m| m.target_viewport(tagset)).unwrap_or_default();
-        Fit { mon, tagset, view, area: self.work_area_of(mon) }
+        Fit { output: self.output_of(mon), tagset, view, area: self.work_area_of(mon) }
     }
 
     /// Position and size that make window `i` fill `fit`, inside its own border and `maximize-gap`.
@@ -102,7 +104,7 @@ impl Uwc {
             let fit = self.fit_of(self.mon_of(c), self.tagset);
             let scale = c.scale;
             // Before working out its size: a rule for maximized windows may take its border away.
-            self.clients[i].maximized = Some(Maximized { at, size, fit: Some(fit) });
+            self.clients[i].maximized = Some(Maximized { at, size, fit: Some(fit.clone()) });
             let (to, full) = self.fill(i, &fit, scale);
             self.tell_maximized(i, true, Some(full), to);
             self.glide_to(id, to);
@@ -125,10 +127,13 @@ impl Uwc {
     pub fn refit_maximized(&mut self) {
         for i in 0..self.clients.len() {
             let c = &self.clients[i];
-            let Some(fit) = c.maximized.and_then(|m| m.fit).filter(|_| c.mapped && !c.fullscreen) else { continue };
-            let now = self.fit_of(fit.mon, fit.tagset);
+            let fit = c.maximized.as_ref().and_then(|m| m.fit.as_ref()).filter(|_| c.mapped && !c.fullscreen);
+            let Some(fit) = fit else { continue };
+            // (One that is gone may come back.)
+            let Some(mon) = fit.output.as_ref().and_then(|o| self.mon_by_output(o)) else { continue };
+            let now = self.fit_of(mon, fit.tagset);
             // Only the room changed, not the view: a window that was panned away from stays as it is.
-            if fit.mon >= self.monitors.len() || now.area == fit.area || now.view != fit.view {
+            if now.area == fit.area || now.view != fit.view {
                 continue;
             }
             let (to, full) = self.fill(i, &now, c.scale);

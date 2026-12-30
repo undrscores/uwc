@@ -145,7 +145,7 @@ impl Uwc {
     /// Where an X11 window is told to be: its top left corner on the screen, in the global input space. X itself
     /// has 16 bits for a coordinate, which a canvas does not fit in.
     pub fn x11_screen_pos(&self, c: &Client) -> Point<i32, Logical> {
-        let m = self.mon_of(c);
+        let m = self.steady_mon_of(c);
         let at = self.place_on(m, c, &Fx::REST).origin + self.origin_of(m);
         (at.x.round().clamp(-16000.0, 16000.0) as i32, at.y.round().clamp(-16000.0, 16000.0) as i32).into()
     }
