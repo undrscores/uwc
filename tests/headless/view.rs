@@ -414,6 +414,23 @@ fn zoomed_windows_are_asked_to_render_sharper() {
 
 /// Each monitor has a zoom of its own, and one that moves meanwhile is no reason to forget the other.
 #[test]
+fn a_very_long_window_is_not_asked_for_a_picture_that_no_video_card_takes() {
+    let mut uwc = Uwc::start("sharp-long", Some("options { view-ms 0; zoom-settle-ms 0; zoom-render-scale-max 8 }"));
+    let mut c = uwc.connect();
+    let w = c.window("Long", 300, 6000);
+    uwc.wait("Long", |s| !s["windows"].as_array().unwrap().is_empty());
+    let qh = c.queue.handle();
+    let mgr: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let _fs = mgr.get_fractional_scale(&w.surface, &qh, ());
+    for (zoom, scale) in [("2.5", 300), ("4", 240), ("1", 120)] {
+        uwc.ok(&format!("zoom {zoom}"));
+        std::thread::sleep(Duration::from_millis(200));
+        c.sync();
+        assert_eq!(c.app.frac, Some(scale), "zoom {zoom}");
+    }
+}
+
+#[test]
 fn two_monitors_zoom_at_once() {
     let mut uwc = Uwc::start_screens("sharp-both", "1000x600,1000x600");
     uwc.ok("set view-ms 0");

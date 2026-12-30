@@ -594,7 +594,10 @@ fn own_config() -> Option<PathBuf> {
 
 /// The config for everybody who uses the computer, which is under yours. (Not under another one that was asked for.)
 pub fn system_config(path: &Path) -> Option<PathBuf> {
-    if own_config().as_deref() != Some(path) {
+    let own = own_config()?;
+    // (Or under what is about to take its place: a settings window writes that beside it, and has it checked.)
+    let next = || path == std::fs::canonicalize(&own).unwrap_or(own.clone()).with_extension("kdl-new");
+    if path != own && !next() {
         return None;
     }
     let dirs = std::env::var("XDG_CONFIG_DIRS").unwrap_or_default();

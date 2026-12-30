@@ -25,6 +25,9 @@ use smithay::{
 
 use crate::{client::Client, state::Uwc};
 
+/// How long a picture may be, in px: what video cards take (16384), less some room for a program's own shadow.
+const LONGEST: f64 = 16000.0;
+
 /// Tell every surface of a tree its preferred scale.
 fn apply(surface: &WlSurface, scale: f64) {
     with_surfaces_surface_tree(surface, |s, data| {
@@ -64,6 +67,9 @@ impl Uwc {
         };
         let all = (0..self.monitors.len()).filter(|m| !c.fullscreen && c.pin.is_none() && self.has_centre(*m, c));
         let s = all.map(on).reduce(f64::max).unwrap_or_else(|| on(self.steady_mon_of(c)));
+        // Not a picture that is too large for the video card. (In whole steps: some programs know no others, and round up.)
+        let long = c.size().w.max(c.size().h).max(1) as f64;
+        let s = if s * long > LONGEST { s.min((LONGEST / long).floor().max(1.0)) } else { s };
         (s * 120.0).round().max(1.0) / 120.0
     }
 

@@ -311,7 +311,7 @@ fn the_config_of_the_system_is_under_yours() {
     std::os::unix::fs::symlink(dir.join("one/uwc/config.kdl"), &file).unwrap();
     let (home, dirs) = (dir.join("home"), format!("/nowhere:{}", dir.join("system").display()));
     let env = [("XDG_CONFIG_HOME", home.to_str().unwrap()), ("XDG_CONFIG_DIRS", &dirs)];
-    let mut uwc = Uwc::start_env("system", None, &env);
+    let mut uwc = Uwc::start_env("system-yours", None, &env);
     let get = |uwc: &mut Uwc, what: &str| uwc.cmd(&format!("get {what}"))["value"].clone();
     assert_eq!(get(&mut uwc, "border-width"), 5);
     // Yours is made later, and says something about one of the two.
@@ -328,6 +328,15 @@ fn the_config_of_the_system_is_under_yours() {
     uwc.wait("the other file", |s| num(&s["config_rev"]) == 3.0);
     assert_eq!((get(&mut uwc, "border-width"), get(&mut uwc, "tile-gap")), (6.into(), 4.into()));
     drop(uwc);
+    // A settings window has a new file checked before it takes the place of yours: with the same one under it.
+    std::fs::write(&file, "vars { mine \"#ff0000\" }").unwrap();
+    for (name, right) in [("config.kdl-new", true), ("other.kdl", false)] {
+        let new = home.join("uwc").join(name);
+        std::fs::write(&new, "options { border-color \"$mine\" }").unwrap();
+        let args = ["-t", "-c", new.to_str().unwrap()];
+        let out = Command::new(env!("CARGO_BIN_EXE_uwc")).args(args).envs(env).output().unwrap();
+        assert_eq!(out.status.success(), right, "{name}: {out:?}");
+    }
     // Not under a file that was asked for.
     let out = Command::new(env!("CARGO_BIN_EXE_uwc")).args(["-t"]).envs(env).env_remove("UWC_CONFIG").output().unwrap();
     assert!(out.status.success(), "{out:?}");
