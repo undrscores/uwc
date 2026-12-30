@@ -17,7 +17,7 @@ use smithay::{
     wayland::session_lock::{LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker},
 };
 
-use crate::{render::UwcElement, state::Uwc};
+use crate::{monitors::Monitor, render::UwcElement, state::Uwc};
 
 pub struct SessionLock {
     pub manager: SessionLockManagerState,
@@ -29,9 +29,28 @@ pub struct SessionLock {
 pub struct Locked {
     /// Of the lock screen. While it lives nobody else can lock (and so unlock) the session or draw on it.
     holder: ExtSessionLockV1,
-    /// The lock surface of each monitor, by monitor index.
-    pub surfaces: Vec<(usize, LockSurface)>,
-    pub confirmation: Option<SessionLocker>,
+    /// What covers each monitor, by the monitor's name: they come and go meanwhile.
+    surfaces: Vec<(String, LockSurface)>,
+    confirmation: Option<SessionLocker>,
+}
+
+impl Locked {
+    /// Tell the lock screen that it is there, once every one of `monitors` is covered: the frame is clear from the
+    /// lock request on.
+    fn confirm(&mut self, monitors: &[Monitor]) {
+        let covered = |m: &Monitor| self.surfaces.iter().any(|(on, s)| *on == m.output.name() && s.alive());
+        if !monitors.is_empty() && monitors.iter().all(covered) {
+            if let Some(c) = self.confirmation.take() {
+                c.lock();
+            }
+        }
+    }
+}
+
+fn configure(surface: &LockSurface, monitor: &Monitor) {
+    let size = (monitor.size.w as u32, monitor.size.h as u32).into();
+    surface.with_pending_state(|s| s.size = Some(size));
+    surface.send_configure();
 }
 
 impl SessionLock {
@@ -50,7 +69,27 @@ impl Uwc {
 
     /// The lock surface of monitor `m`, if it is alive.
     pub fn lock_surface_on(&self, m: usize) -> Option<&LockSurface> {
-        self.session_lock.locked.as_ref()?.surfaces.iter().find(|(mi, s)| *mi == m && s.alive()).map(|(_, s)| s)
+        let name = self.monitors.get(m)?.output.name();
+        self.session_lock.locked.as_ref()?.surfaces.iter().find(|(on, s)| *on == name && s.alive()).map(|(_, s)| s)
+    }
+
+    /// The lock surface that gets the keys: that of the pointer's monitor, or of another one while that has none (it
+    /// was plugged in just now).
+    pub fn lock_surface_for_keys(&self) -> Option<&LockSurface> {
+        self.lock_surface_on(self.cur).or_else(|| (0..self.monitors.len()).find_map(|m| self.lock_surface_on(m)))
+    }
+
+    /// After monitors came, went or changed size.
+    pub fn lock_monitors_changed(&mut self) {
+        let Some(l) = &mut self.session_lock.locked else { return };
+        for m in &self.monitors {
+            let name = m.output.name();
+            for (_, s) in l.surfaces.iter().filter(|(on, s)| *on == name && s.alive()) {
+                configure(s, m);
+            }
+        }
+        l.confirm(&self.monitors);
+        self.update_keyboard_focus();
     }
 
     /// A surface went away. If it was the lock screen's (it crashed), the screen goes blank: the last picture of it
@@ -102,20 +141,15 @@ impl SessionLockHandler for Uwc {
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        let Some(m) = Output::from_resource(&output).and_then(|o| self.mon_by_output(&o)) else { return };
-        let size = self.monitors.get(m).map(|x| x.size).unwrap_or((1280, 720).into());
-        surface.with_pending_state(|s| s.size = Some((size.w as u32, size.h as u32).into()));
-        surface.send_configure();
+        let m = Output::from_resource(&output).and_then(|o| self.mon_by_output(&o));
+        let Some(m) = m.and_then(|m| self.monitors.get(m)) else { return };
+        configure(&surface, m);
         let from = surface.wl_surface().client();
         if let Some(l) = self.session_lock.locked.as_mut().filter(|l| l.holder.client() == from) {
-            l.surfaces.retain(|(mi, s)| *mi != m && s.alive());
-            l.surfaces.push((m, surface));
-            // Confirm once every output is covered: the frame is clear from the lock request on.
-            if l.surfaces.len() >= self.monitors.len() {
-                if let Some(c) = l.confirmation.take() {
-                    c.lock();
-                }
-            }
+            let name = m.output.name();
+            l.surfaces.retain(|(on, s)| *on != name && s.alive());
+            l.surfaces.push((name, surface));
+            l.confirm(&self.monitors);
         }
         self.update_keyboard_focus();
         self.refresh_pointer();

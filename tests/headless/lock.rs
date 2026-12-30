@@ -140,6 +140,51 @@ fn only_the_lock_screen_unlocks() {
 }
 
 #[test]
+fn monitors_come_and_go_on_a_locked_screen() {
+    let mut uwc = Uwc::start_screens("lock-monitors", "1000x600,800x600");
+    let mut a = Arranger::new(&uwc);
+    let (one, two) =
+        (|| Want { name: "HEADLESS-1", ..Want::default() }, || Want { name: "HEADLESS-2", ..Want::default() });
+    let mut l = uwc.connect();
+    l.keyboard();
+    let outputs = l.bind_outputs();
+    let (lock, surface, role) = l.lock_with_surface(&outputs[0]);
+    assert!(!l.app.lock_events.iter().any(|e| e == "locked"), "one of two is covered: {:?}", l.app.lock_events);
+    let _second = l.cover(&lock, &outputs[1]);
+    l.wait_lock("locked");
+    let mut typed = |l: &mut Client| {
+        l.key_log();
+        uwc.tap(K_A);
+        l.key_log().len()
+    };
+    assert_eq!(typed(&mut l), 2);
+
+    // The first one is unplugged: what covers the other is still there, and takes the keys.
+    assert!(a.configure(false, &[Want { off: true, ..one() }, two()]));
+    role.destroy();
+    surface.destroy();
+    l.sync();
+    assert_eq!(typed(&mut l), 2);
+    // It gets another size: so does what covers it.
+    l.app.lock_events.clear();
+    assert!(a.configure(false, &[Want { off: true, ..one() }, Want { scale: Some(2.0), ..two() }]));
+    l.wait_lock("configure 400x300");
+
+    // It is back, bare at first. The keys do not get lost, wherever the pointer is.
+    assert!(a.configure(false, &[one(), two()]));
+    l.sync();
+    for x in [500.0, 1300.0] {
+        Pointer::new(&uwc).to(&mut uwc, x, 100.0);
+        l.key_log();
+        uwc.tap(K_A);
+        assert_eq!(l.key_log().len(), 2, "at {x}");
+    }
+    lock.unlock_and_destroy();
+    l.sync();
+    assert_eq!(uwc.cmd("action focus-next-window")["ok"], true);
+}
+
+#[test]
 fn nothing_gets_past_the_lock_screen() {
     use wl_pointer::ButtonState::{Pressed, Released};
     let mut uwc = Uwc::start("lock-input", Some("options { open-ms 0; move-ms 0; view-ms 0; snap-distance 0 }"));

@@ -187,10 +187,10 @@ impl Uwc {
     }
 
     /// Point the keyboard at the focused layer surface if there is one, else at the focused window.
-    /// A session lock takes it over: the lock surface of the pointer's monitor gets every key.
+    /// A session lock takes it over: what covers the pointer's monitor gets every key.
     pub fn update_keyboard_focus(&mut self) {
         let target = if self.is_locked() {
-            self.lock_surface_on(self.cur).map(|s| KeyTarget::new(s.wl_surface().clone(), None))
+            self.lock_surface_for_keys().map(|s| KeyTarget::new(s.wl_surface().clone(), None))
         } else if let Some(layer) = &self.layer_focus {
             Some(KeyTarget::new(layer.clone(), None))
         } else {

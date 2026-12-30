@@ -404,6 +404,7 @@ impl Uwc {
         }
         crate::output_management::refresh(self);
         self.refit();
+        self.lock_monitors_changed();
         self.refresh_pointer();
         self.damage();
     }

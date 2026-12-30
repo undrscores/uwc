@@ -324,6 +324,16 @@ impl Client {
         o
     }
 
+    /// All of them, in the order that they came.
+    pub fn bind_outputs(&mut self) -> Vec<wl_output::WlOutput> {
+        let qh = self.queue.handle();
+        let all = self.globals.contents().clone_list();
+        let outputs = all.iter().filter(|g| g.interface == "wl_output");
+        let bound = outputs.map(|g| self.globals.registry().bind(g.name, 4, &qh, ())).collect();
+        self.sync();
+        bound
+    }
+
     pub fn bind_seat(&mut self) -> wl_seat::WlSeat {
         let qh = self.queue.handle();
         let s = self.globals.bind(&qh, 1..=7, ()).expect("wl_seat");
@@ -406,6 +416,17 @@ impl Client {
             .bind::<wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::ExtSessionLockManagerV1, _, _>(&qh, 1..=1, ())
             .expect("ext_session_lock_manager_v1");
         let lock = manager.lock(&qh, ());
+        let (surface, role) = self.cover(&lock, output);
+        (lock, surface, role)
+    }
+
+    /// Covers one more output.
+    pub fn cover(
+        &mut self,
+        lock: &ext_session_lock_v1::ExtSessionLockV1,
+        output: &wl_output::WlOutput,
+    ) -> (wl_surface::WlSurface, ext_session_lock_surface_v1::ExtSessionLockSurfaceV1) {
+        let qh = self.queue.handle();
         let surface = self.app.compositor.create_surface(&qh, ());
         let role = lock.get_lock_surface(&surface, output, &qh, ());
         self.sync();
@@ -414,6 +435,7 @@ impl Client {
             .app
             .lock_events
             .iter()
+            .rev()
             .find_map(|e| {
                 e.strip_prefix("configure ")
                     .and_then(|s| s.split_once('x'))
@@ -424,7 +446,7 @@ impl Client {
         surface.attach(Some(&buf), 0, 0);
         surface.commit();
         self.sync();
-        (lock, surface, role)
+        (surface, role)
     }
 
     /// Roundtrips until the text input got a leave event.
