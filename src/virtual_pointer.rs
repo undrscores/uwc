@@ -108,7 +108,7 @@ impl Dispatch<ZwlrVirtualPointerV1, PointerData> for Uwc {
             R::Motion { time, dx, dy } => {
                 drop(f);
                 state.user_active();
-                state.pointer_moved_by(dx, dy, time);
+                state.pointer_moved_by((dx, dy).into(), (dx, dy).into(), time);
             }
             R::MotionAbsolute { time, x, y, x_extent, y_extent } => {
                 drop(f);

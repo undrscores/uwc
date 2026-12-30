@@ -1,5 +1,7 @@
 //! What the client hears, noted in `App`.
 
+use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::{self, ZwpRelativePointerV1};
+
 use super::*;
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for App {
@@ -351,8 +353,27 @@ impl Dispatch<wl_pointer::WlPointer, ()> for App {
                 app.button_serial = serial;
                 format!("{} {button:#x}", if on(state) { "press" } else { "release" })
             }
+            E::Frame => {
+                app.pointer_frames += 1;
+                return;
+            }
             _ => return,
         });
+    }
+}
+
+impl Dispatch<ZwpRelativePointerV1, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &ZwpRelativePointerV1,
+        e: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = e {
+            app.pointer.push(format!("by {dx},{dy}"));
+        }
     }
 }
 

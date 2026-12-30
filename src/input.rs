@@ -53,7 +53,7 @@ impl Uwc {
         match event {
             InputEvent::Keyboard { event } => self.key(event.key_code(), event.state(), Event::time_msec(&event)),
             InputEvent::PointerMotion { event } => {
-                self.pointer_moved_by(event.delta_x(), event.delta_y(), Event::time_msec(&event));
+                self.pointer_moved_by(event.delta(), event.delta_unaccel(), Event::time_msec(&event));
             }
             InputEvent::PointerMotionAbsolute { event } => {
                 let p = self.absolute(&event.device().name(), false, |size| event.position_transformed(size));
@@ -351,30 +351,35 @@ impl Uwc {
             .gesture_pinch_begin(self, &GesturePinchBeginEvent { serial: SERIAL_COUNTER.next_serial(), time, fingers });
     }
 
-    /// The pointer moved by `(dx, dy)` (a mouse, or a virtual pointer).
-    pub fn pointer_moved_by(&mut self, dx: f64, dy: f64, t: u32) {
+    /// The pointer moved by `delta` (a mouse, or a virtual pointer); `raw` is that without acceleration.
+    pub fn pointer_moved_by(&mut self, delta: Point<f64, Logical>, raw: Point<f64, Logical>, t: u32) {
         self.mouse_used(t);
-        let p: Point<f64, Logical> = (self.cursor.x + dx, self.cursor.y + dy).into();
-        // A locked pointer consumes the motion (the client reads the deltas); a
-        // confined one is kept inside the window.
-        if let Some(p) = self.apply_pointer_constraint(p, (dx, dy), t) {
-            self.cursor = crate::monitors::confine(&self.monitor_rects(), Some(self.cur), p);
-            self.real_motion(t);
-        }
+        self.relative_motion(delta, raw, t);
+        self.cursor_goes(self.cursor + delta, Some(self.cur), t);
     }
 
     /// The pointer was put at `p` (an absolute device, or a virtual pointer).
     pub fn pointer_moved_to(&mut self, p: Point<f64, Logical>, t: u32) {
         self.mouse_used(t);
+        let delta = p - self.cursor;
+        self.relative_motion(delta, delta, t);
         self.cursor_to(p, t);
     }
 
     /// The same for whatever moves the cursor there (a pen too).
     pub fn cursor_to(&mut self, p: Point<f64, Logical>, t: u32) {
-        let d = (p.x - self.cursor.x, p.y - self.cursor.y);
-        if let Some(p) = self.apply_pointer_constraint(p, d, t) {
-            self.cursor = crate::monitors::confine(&self.monitor_rects(), None, p);
-            self.real_motion(t);
+        self.cursor_goes(p, None, t);
+    }
+
+    /// As far as a program that holds the pointer lets it: a locked one stays, a confined one is kept inside the window.
+    fn cursor_goes(&mut self, p: Point<f64, Logical>, from: Option<usize>, t: u32) {
+        match self.apply_pointer_constraint(p) {
+            Some(p) => {
+                self.cursor = crate::monitors::confine(&self.monitor_rects(), from, p);
+                self.real_motion(t);
+            }
+            // The program may have heard of a relative motion.
+            None => self.pointer().frame(self),
         }
     }
 

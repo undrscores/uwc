@@ -998,6 +998,49 @@ def dnd():
     check("and gone after the drop", at(460, 140), "blue")
 
 
+def aim():
+    """A game of Xwayland (Proton's too) that looks around with the mouse, or only keeps it in its window."""
+    if not shutil.which("Xwayland"):
+        print("SKIP aim: no Xwayland here", flush=True)
+        return
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    display = need("Xwayland", lambda: cmd("state")["x11_display"])
+    app = spawn([XPAINT, "Game", "300", "200", "d03030"], env=dict(wenv, DISPLAY=display), stdin=subprocess.PIPE, text=True)
+    win("Game")
+    title = lambda: cmd("state")["windows"][0]["title"]
+    cursor = lambda: tuple(round(cmd("state")["cursor"][k]) for k in "xy")
+
+    def tell(line):
+        print(line, file=app.stdin, flush=True)
+    move(200, 180)
+    # Only kept in the window: the pointer goes on moving, and the movement goes on where the pointer cannot.
+    tell("hold")
+    check("a game keeps the pointer in its window", title, "hold SUCCESS")
+    xdo("mousemove", 230, 160)
+    check("and hears how far the mouse moves", title, "moved 30,-20")
+    check("the pointer goes along", cursor, (230, 160))
+    xdo("mousemove", 600, 160)
+    check("also at the edge", title, "moved 400,-20")
+    check("where the pointer stays", cursor, (399, 160))
+    xdo("mousemove", 640, 160)
+    check("and on it goes", title, "moved 641,-20")
+    tell("let-go")
+    move(200, 180)
+    # Looking around: the pointer is not shown and stays where it is.
+    tell("aim")
+    check("a game takes the pointer to look around", title, "aim SUCCESS")
+    check("it is in the middle", cursor, (250, 200))
+    # (All it moved since the start: also on the way back to 200,180.)
+    xdo("mousemove", 290, 170)
+    check("and hears how far the mouse moves", title, "moved 482,-30")
+    check("the pointer is not shown", lambda: cmd("state")["cursor"]["hidden"], True)
+    # (Its pointer, which X moves along, has come to the edge of the window by then.)
+    for i in range(1, 5):
+        xdo("mousemove", 700 + i, 170)
+    check("however far", lambda: int(title().split()[1].split(",")[0]) > 1500, True)
+    check("it still has the pointer", lambda: cmd("state")["cursor"].get("under"), f"window:{cmd('state')['windows'][0]['id']}")
+
+
 def x11():
     """X11 windows (Xwayland): programs get DISPLAY, menus are on top, maximize, resizing by the top left corner."""
     if not shutil.which("Xwayland"):
@@ -1570,7 +1613,7 @@ def sleeps():
     check("woken at most twice in two seconds", lambda: (n := often()) <= 2 or print("  ", n))
 
 
-SECTIONS = {f.__name__: f for f in [sleeps, capture, borders, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, tabs, colors, icc]}
+SECTIONS = {f.__name__: f for f in [sleeps, capture, borders, animations, zoom, drag, aim, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, tabs, colors, icc]}
 
 # ---- running them --------------------------------------------------------------------------------
 

@@ -105,6 +105,8 @@ pub struct App {
     pub layers_closed: u32,
     /// What wl_pointer and the tablet tools said, as words: "enter 10,20", "motion 11,20", "pressure 0.5", ...
     pub pointer: Vec<String>,
+    /// How often wl_pointer said that this was all of an event.
+    pub pointer_frames: u32,
     /// What wl_keyboard said: "enter", "down 30", "up 30", "mods 0x40", "leave".
     pub keys: Vec<String>,
     /// What the global shortcuts heard: "+talk", "-talk".
@@ -210,6 +212,7 @@ impl Client {
             bg_caps: None,
             layers_closed: 0,
             pointer: Vec::new(),
+            pointer_frames: 0,
             keys: Vec::new(),
             shortcuts: Vec::new(),
             pen: Vec::new(),

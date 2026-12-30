@@ -15,12 +15,17 @@
 //!     title TITLE | urgent          change the title; ask for attention
 //!     hotkey CODE                   grab that key everywhere, as a call does for push-to-talk: the title says
 //!                                   whether it is `down` or `up`
+//!     aim | hold                    hold the pointer in the window as a game does (`aim`: not shown, and put back in the
+//!                                   middle, for looking around with it); the title says how far the mouse has moved
+//!     let-go                        and no longer
 
 use std::io::BufRead;
 
 use x11rb::{
     connection::Connection,
     protocol::{
+        xfixes::ConnectionExt as _,
+        xinput::{ConnectionExt as _, EventMask as XiMask, XIEventMask},
         xproto::{
             AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, CreateGCAux, CreateWindowAux,
             EventMask, GrabMode, ModMask, PropMode, Rectangle, Window, WindowClass,
@@ -117,6 +122,28 @@ fn main() {
                         app.conn.grab_key(false, app.root, ModMask::ANY, code, mode, mode).unwrap();
                         app.conn.flush().unwrap();
                     }
+                    [how @ ("aim" | "hold")] => {
+                        app.conn.xinput_xi_query_version(2, 2).unwrap().reply().unwrap();
+                        app.conn.xfixes_query_version(5, 0).unwrap().reply().unwrap();
+                        // (Of the master pointers, as Wine.)
+                        let raw = XiMask { deviceid: 1, mask: vec![XIEventMask::RAW_MOTION] };
+                        app.conn.xinput_xi_select_events(app.root, &[raw]).unwrap();
+                        if how == "aim" {
+                            app.conn.xfixes_hide_cursor(app.win).unwrap();
+                        }
+                        let (mode, what) = (GrabMode::ASYNC, EventMask::POINTER_MOTION);
+                        let held = app.conn.grab_pointer(true, app.win, what, mode, mode, app.win, 0u32, CURRENT_TIME);
+                        let held = held.unwrap().reply().unwrap().status;
+                        if how == "aim" {
+                            app.conn.warp_pointer(0u32, app.win, 0, 0, 0, 0, 150, 100).unwrap();
+                        }
+                        app.title(&format!("{how} {held:?}"));
+                    }
+                    ["let-go"] => {
+                        app.conn.ungrab_pointer(CURRENT_TIME).unwrap();
+                        app.conn.xfixes_show_cursor(app.win).unwrap();
+                        app.conn.flush().unwrap();
+                    }
                     // WM_HINTS with just the bit for urgency.
                     ["urgent"] => {
                         let (hints, data) = (AtomEnum::WM_HINTS, [256, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -147,6 +174,7 @@ fn main() {
                 }
             }
         });
+        let (mut moved, mut last) = ((0.0, 0.0), 0);
         while let Ok(event) = app.conn.wait_for_event() {
             match (event, a.get(5).and_then(|s| s.parse().ok())) {
                 (Event::ButtonPress(e), _) if e.event != app.win => {
@@ -162,6 +190,16 @@ fn main() {
                     app.ask("_NET_WM_MOVERESIZE", [e.root_x as u32, e.root_y as u32, direction, e.detail as u32, 1]);
                 }
                 (Event::KeyPress(e), _) if e.event == app.root => app.title("down"),
+                // (The X server says everything twice to a program that has grabbed the pointer.)
+                (Event::XinputRawMotion(e), _) if e.time != last => {
+                    last = e.time;
+                    let has = |axis: u32| e.valuator_mask.first().is_some_and(|m| m >> axis & 1 == 1);
+                    let mut by =
+                        e.axisvalues_raw.iter().map(|v| f64::from(v.integral) + f64::from(v.frac) / 2f64.powi(32));
+                    moved.0 += if has(0) { by.next().unwrap_or(0.0) } else { 0.0 };
+                    moved.1 += if has(1) { by.next().unwrap_or(0.0) } else { 0.0 };
+                    app.title(&format!("moved {:.0},{:.0}", moved.0, moved.1));
+                }
                 (Event::KeyRelease(_), _) => app.title("up"),
                 (Event::KeyPress(_), _) => {
                     let green = ChangeWindowAttributesAux::new().background_pixel(0x20d020);

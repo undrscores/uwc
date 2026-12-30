@@ -74,6 +74,53 @@ fn pointer_constraints_activate_over_the_window() {
 }
 
 #[test]
+fn a_game_hears_how_far_the_mouse_moves() {
+    use wayland_protocols::wp::{
+        pointer_constraints::zv1::client::zwp_pointer_constraints_v1 as constraints,
+        relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    };
+    let mut uwc = Uwc::start("mouse-look", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }"));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let w = c.window("Game", 300, 200);
+    let id = win(&uwc.state(), "Game")["id"].clone();
+    uwc.ok(&format!("move {id} 100 100"));
+    uwc.ok("home");
+    let pointer = c.bind_seat().get_pointer(&qh, ());
+    let relative: ZwpRelativePointerManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let _relative = relative.get_relative_pointer(&pointer, &qh, ());
+    let hold: constraints::ZwpPointerConstraintsV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 200.0, 200.0);
+    let mut heard = |c: &mut Client, uwc: &mut Uwc, dx: f64, dy: f64| {
+        c.sync();
+        c.app.pointer.clear();
+        let frames = c.app.pointer_frames;
+        let at = p.by(uwc, dx, dy);
+        c.sync();
+        // (Xwayland passes nothing on before that.)
+        assert_eq!(c.app.pointer_frames, frames + 1, "each move is one event");
+        (at, c.app.pointer.join(", "))
+    };
+    // Free, then kept in the window, all of it: the mouse goes on where the pointer cannot.
+    assert_eq!(heard(&mut c, &mut uwc, 10.0, -5.0), ((210.0, 195.0), "by 10,-5, motion 110,95".into()));
+    let confined = hold.confine_pointer(&w.surface, &pointer, None, constraints::Lifetime::Persistent, &qh, ());
+    c.wait_constraint("confined");
+    assert_eq!(heard(&mut c, &mut uwc, 500.0, 5.0), ((399.0, 200.0), "by 500,5, motion 299,100".into()));
+    assert_eq!(heard(&mut c, &mut uwc, 500.0, 0.0), ((399.0, 200.0), "by 500,0, motion 299,100".into()));
+    assert_eq!(heard(&mut c, &mut uwc, -99.0, 900.0), ((300.0, 299.0), "by -99,900, motion 200,199".into()));
+    confined.destroy();
+    // Locked: the pointer stays, wherever the program says that it should be later.
+    let lock = hold.lock_pointer(&w.surface, &pointer, None, constraints::Lifetime::Persistent, &qh, ());
+    c.wait_constraint("locked");
+    assert_eq!(heard(&mut c, &mut uwc, 40.0, -30.0), ((300.0, 299.0), "by 40,-30".into()));
+    lock.set_cursor_position_hint(900.0, 50.0);
+    w.surface.commit();
+    c.sync();
+    assert_eq!(heard(&mut c, &mut uwc, 7.0, 8.0), ((399.0, 150.0), "by 7,8".into()), "it does not lose the pointer");
+}
+
+#[test]
 fn a_program_can_put_the_pointer_elsewhere_on_its_window() {
     let mut uwc = Uwc::start("pointerwarp", Some("options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }"));
     let mut c = uwc.connect();
