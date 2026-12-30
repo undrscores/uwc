@@ -709,7 +709,9 @@ setInterval(()=>post({dpr:devicePixelRatio,w:innerWidth,full:!!document.fullscre
     check("and back", lambda: (got["full"], title()["fullscreen"], geometry(i)), (False, False, (800, 600)))
     cmd(f"close {i}")
     check("it closes when asked", title, None)
-    check("the program is gone", lambda: p.poll() is not None)
+    # (Now and then it waits for up to 30 seconds to send its statistics, in glean_core::uploader_shutdown.)
+    n.wait(lambda: p.poll() is not None, 45)
+    check("the program is gone", p.poll() is not None)
 
 
 def portal():
