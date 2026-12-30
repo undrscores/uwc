@@ -26,11 +26,36 @@ use crate::{
 };
 
 const MAX_LINE: usize = 511;
+/// What waits for a client that reads nothing: some twenty of the longest answers. With more it is gone.
+const MAX_UNSENT: usize = 4 << 20;
 
 struct Conn {
     id: u32,
     out: UnixStream,
     subscribed: bool,
+    /// What did not fit into the socket. While there is any, an event source waits until more does.
+    unsent: Vec<u8>,
+}
+
+impl Conn {
+    /// Writes as much as fits. `Err`: nobody is there.
+    fn write(&mut self) -> std::io::Result<()> {
+        let mut done = 0;
+        let result = loop {
+            if done == self.unsent.len() {
+                break Ok(());
+            }
+            match self.out.write(&self.unsent[done..]) {
+                Ok(0) => break Err(ErrorKind::WriteZero.into()),
+                Ok(n) => done += n,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break Ok(()),
+                Err(e) if e.kind() == ErrorKind::Interrupted => (),
+                Err(e) => break Err(e),
+            }
+        };
+        self.unsent.drain(..done);
+        result
+    }
 }
 
 pub struct Ipc {
@@ -136,7 +161,7 @@ impl Uwc {
         let Ok(out) = stream.try_clone() else { return };
         let id = self.ipc.next;
         self.ipc.next += 1;
-        self.ipc.conns.push(Conn { id, out, subscribed: false });
+        self.ipc.conns.push(Conn { id, out, subscribed: false, unsent: Vec::new() });
 
         let mut buf: Vec<u8> = Vec::new();
         let res = self.loop_handle.insert_source(
@@ -197,15 +222,41 @@ impl Uwc {
             self.picking = None;
             self.damage();
         }
-        self.ipc.conns.retain(|c| c.id != id);
+        self.ipc.conns.retain(|c| {
+            if c.id == id {
+                // (The event sources have it open too, and see by this that it is over.)
+                let _ = c.out.shutdown(std::net::Shutdown::Both);
+            }
+            c.id != id
+        });
     }
 
-    /// Write one JSON line to a client; a client that cannot keep up is dropped.
+    /// Write one JSON line to a client. One that is busy gets it later; one that never reads is dropped.
     fn ipc_send(&mut self, id: u32, v: &Value) {
         let mut line = v.to_string();
         line.push('\n');
         let Some(c) = self.ipc.conns.iter_mut().find(|c| c.id == id) else { return };
-        if c.out.write_all(line.as_bytes()).is_err() {
+        let waited = !c.unsent.is_empty();
+        c.unsent.extend_from_slice(line.as_bytes());
+        if (!waited && c.write().is_err()) || c.unsent.len() > MAX_UNSENT {
+            return self.ipc_drop(id);
+        }
+        if waited || c.unsent.is_empty() {
+            return;
+        }
+        // (Another file descriptor: the one that is read from is in the loop already.)
+        let Ok(out) = c.out.try_clone() else { return self.ipc_drop(id) };
+        let source = Generic::new(out, Interest::WRITE, Mode::Level);
+        let more = self.loop_handle.insert_source(source, move |_, _, state| {
+            let Some(c) = state.ipc.conns.iter_mut().find(|c| c.id == id) else { return Ok(PostAction::Remove) };
+            match c.write() {
+                Ok(()) if !c.unsent.is_empty() => return Ok(PostAction::Continue),
+                Ok(()) => (),
+                Err(_) => state.ipc_drop(id),
+            }
+            Ok(PostAction::Remove)
+        });
+        if more.is_err() {
             self.ipc_drop(id);
         }
     }

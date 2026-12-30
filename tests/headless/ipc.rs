@@ -389,3 +389,28 @@ fn describe_tells_about_every_option() {
     assert_eq!(options.len(), uwc.cmd("get")["options"].as_object().unwrap().len());
     assert!(std::path::Path::new(d["config"].as_str().unwrap()).exists());
 }
+
+#[test]
+fn a_program_that_is_busy_gets_its_answers_later() {
+    let mut uwc = Uwc::start("busy", None);
+    let connect = || {
+        let s = UnixStream::connect(uwc.dir.join(format!("uwc-{}.sock", uwc.display))).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s
+    };
+    let (mut busy, mut never) = (connect(), connect());
+    for i in 0..30 {
+        writeln!(busy, "describe").unwrap();
+        writeln!(busy, "get gap-{i}").unwrap();
+    }
+    assert_eq!(uwc.state()["event"], "state", "others do not wait for it");
+    let mut lines = BufReader::new(busy).lines().map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap());
+    for i in 0..30 {
+        assert_eq!(lines.next().unwrap()["event"], "described");
+        assert!(lines.next().unwrap()["error"].as_str().unwrap().contains(&format!("gap-{i}")), "in their order");
+    }
+    // One that never reads is let go, and not remembered for ever.
+    let gone = (0..2000).any(|_| writeln!(never, "describe").is_err());
+    assert!(gone);
+    assert_eq!(uwc.state()["event"], "state");
+}
