@@ -84,6 +84,12 @@ testers.runNixOSTest {
     machine.succeed("test -e /etc/pam.d/swaylock")
     machine.succeed("uwc -t -c /run/current-system/sw/share/uwc/config.def.kdl")
 
+    # The doctor finds nothing wrong with a system that works.
+    doctor = machine.execute(alice("uwc doctor"))[1]
+    print(doctor)
+    assert "libraries: those of the Nix package" in doctor and "xdg-desktop-portal found" in doctor
+    assert "libEGL" not in doctor and "libinput.so" not in doctor
+
     # And when it is over, systemd knows that too.
     machine.succeed(alice("systemctl --user is-active graphical-session.target"))
     machine.succeed(alice("uwc msg quit"))

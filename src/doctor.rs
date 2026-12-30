@@ -203,10 +203,14 @@ fn input_checks(out: &mut Vec<Check>) {
 }
 
 fn library_checks(out: &mut Vec<Check>) {
-    // `ldconfig -p` knows the libraries uwc opens or links; absent on NixOS, where the package
-    // carries its own paths.
+    // The Nix package has the paths of its libraries in itself, and `ldconfig` there, if any, knows of none.
+    if std::env::current_exe().is_ok_and(|p| p.starts_with("/nix/store")) {
+        out.push(check(Level::Ok, "libraries: those of the Nix package", None));
+        return;
+    }
+    // `ldconfig -p` knows the libraries uwc opens or links.
     let Ok(o) = std::process::Command::new("ldconfig").arg("-p").output() else {
-        out.push(check(Level::Info, "libraries not checked (no ldconfig; fine on NixOS)", None));
+        out.push(check(Level::Info, "libraries not checked (no ldconfig)", None));
         return;
     };
     let listing = String::from_utf8_lossy(&o.stdout);
@@ -243,7 +247,10 @@ fn helper_checks(out: &mut Vec<Check>, cfg: Option<&crate::config::Config>) {
         }
     }
     let portals = ["/usr/libexec", "/usr/lib/xdg-desktop-portal-wlr", "/usr/lib"];
-    if in_path("xdg-desktop-portal-wlr", &portals) || in_path("xdg-desktop-portal", &portals) {
+    // (Or by the file that says what it can do: it is in no PATH on NixOS.)
+    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
+    let told = std::env::split_paths(&dirs).any(|d| d.join("xdg-desktop-portal/portals/wlr.portal").is_file());
+    if told || in_path("xdg-desktop-portal-wlr", &portals) || in_path("xdg-desktop-portal", &portals) {
         out.push(check(Level::Ok, "xdg-desktop-portal found (screen sharing)", None));
     } else {
         out.push(check(
