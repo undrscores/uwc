@@ -188,10 +188,12 @@ pub struct Framed<'a> {
 
 impl<'a> Framed<'a> {
     pub fn new(o: &'a Deco, look: &'a Look, ids: &'a [Id; 4], content: Rectangle<f64, Physical>, k: f64) -> Framed<'a> {
-        let border = o.border_width as f64 * k;
+        // Whole px around where the content is drawn, so that it is as wide on every side, and there at any zoom.
+        let border = whole_border(o, k);
+        let at: Rectangle<i32, Physical> = content.to_i32_round();
         let outer = Rectangle::new(
-            (content.loc.x - border, content.loc.y - border).into(),
-            Size::from((content.size.w + 2.0 * border, content.size.h + 2.0 * border)),
+            (at.loc.x as f64 - border, at.loc.y as f64 - border).into(),
+            Size::from((at.size.w as f64 + 2.0 * border, at.size.h as f64 + 2.0 * border)),
         );
         let radius = o.corner_radius * k;
         let inner_radius = (radius - border).max(0.0);
@@ -209,6 +211,15 @@ impl<'a> Framed<'a> {
             return self;
         }
         Framed { outer: self.content, border: 0.0, radius: 0.0, inner_radius: 0.0, ..self }
+    }
+}
+
+/// How wide the border is on the screen, at `k` physical px per px of the options.
+fn whole_border(o: &Deco, k: f64) -> f64 {
+    if o.border_width > 0 {
+        (o.border_width as f64 * k).round().max(1.0)
+    } else {
+        0.0
     }
 }
 
@@ -797,20 +808,19 @@ impl Uwc {
 
     /// Square solid borders, for when the shaders are not available.
     fn solid_border(&self, m: usize, c: &Client, o: &Deco, look: &Look, scale: f64) -> Vec<UwcElement> {
-        let bw = o.border_width;
-        if bw <= 0 {
+        let pl = self.place_on(m, c, &c.fx);
+        let b = whole_border(o, pl.zoom * scale) as i32;
+        if b <= 0 {
             return vec![];
         }
-        let pl = self.place_on(m, c, &c.fx);
         // Window px (relative to the geometry's top-left) to physical px.
         let phys = |x: f64, y: f64| -> Point<i32, Physical> {
             (((pl.origin.x + x * pl.zoom) * scale).round() as i32, ((pl.origin.y + y * pl.zoom) * scale).round() as i32)
                 .into()
         };
         let s = c.size();
-        let (w, h, b) = (s.w as f64, s.h as f64, bw as f64);
-        let (o0, o1) = (phys(-b, -b), phys(w + b, h + b));
-        let (i0, i1) = (phys(0.0, 0.0), phys(w, h));
+        let (i0, i1) = (phys(0.0, 0.0), phys(s.w as f64, s.h as f64));
+        let (o0, o1) = (i0 - Point::from((b, b)), i1 + Point::from((b, b)));
         let color = match &look.border {
             Paint::Solid(c) => *c,
             Paint::Gradient(g, _) => g.colors[0],

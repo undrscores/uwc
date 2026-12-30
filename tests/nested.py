@@ -363,6 +363,27 @@ def zoom():
     check("and tag 1 has the global one again", lambda: px(1270, 700), ROOT)
 
 
+def borders():
+    """A border is as wide on every side, and there at every zoom."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n focus-ms 0\n title-below-zoom 0")
+    cmd("set border-width 1"); cmd('set focus-color "#00aa00"')
+    W = paint("W", 301, 201, "d03030")
+    green = (0, 0xaa, 0)
+
+    def sides():
+        """How many px of border there are left of, above, right of and below the window."""
+        w, v = find("W"), view()
+        x = int((w["x"] + 150 - v["x"]) * v["zoom"])
+        y = int((w["y"] + 100 - v["y"]) * v["zoom"])
+        now = shot()
+        across, down = [now.getpixel((i, y)) for i in range(1280)], [now.getpixel((x, i)) for i in range(720)]
+        return [sum(p == green for p in part) for part in (across[:x], down[:y], across[x:], down[y:])]
+    for zoom, wide in [("1", 1), ("0.7", 1), ("0.33", 1), ("0.15", 1), ("1.37", 1), ("2", 2)]:
+        for at in [100, 101, 103]:
+            cmd(f"move {W} {at} {at + 1}"); cmd(f"zoom {zoom} 0 0"); cmd("panto 0 0")
+            check(f"zoom {zoom}, at {at}", sides, [wide] * 4)
+
+
 def capture():
     """What the capture protocols hand out: windows, the output, regions."""
     # Decorated and animated around the windows, none of which may show in a window's own capture.
@@ -1455,7 +1476,7 @@ def icc():
     is_like("without a profile", 200, 450, plain, 0)
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, colors, icc]}
+SECTIONS = {f.__name__: f for f in [capture, borders, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, colors, icc]}
 
 # ---- running them --------------------------------------------------------------------------------
 
