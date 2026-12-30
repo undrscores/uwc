@@ -153,13 +153,13 @@ fn readable(c: [f32; 4]) -> [f32; 4] {
     }
 }
 
-/// The size its program was asked for. (What it draws may be a bit less, as terminals do: going by that, a frame
+/// The size its program was asked for last, whether it has that already or not. (What it draws may be a bit less, as terminals do: going by that, a frame
 /// would get smaller with every tab that shows.)
 fn frame_size(c: &Client) -> Size<i32, Logical> {
     if c.fullscreen {
         return c.prev_size.unwrap_or(c.size());
     }
-    let asked = c.toplevel().and_then(|t| t.current_state().size).filter(|s| s.w > 0 && s.h > 0);
+    let asked = c.toplevel().and_then(|t| t.with_pending_state(|s| s.size)).filter(|s| s.w > 0 && s.h > 0);
     asked.unwrap_or(c.size())
 }
 

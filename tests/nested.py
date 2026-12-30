@@ -992,6 +992,18 @@ def x11():
     X = win("X")["id"]
     check("it opens where it asked", rect, (100, 100, 300, 200))
     check("and is drawn", at(250, 250), "red")
+    # Among tabs, with a Wayland window: each is drawn, clicked and as large as the frame in turn.
+    P = paint("P", 300, 200, "50d050")
+    cmd(f"move {P} 700 300"); cmd(f"tab-into {X} {P}")
+    check("an X11 window has the frame", lambda: (rect(), color(px(850, 400))), ((700, 300, 300, 200), "red"))
+    cmd(f"focus {P}")
+    check("and another shows", lambda: (color(px(850, 400)), color(px(250, 250)) == "red"), (str((80, 208, 80)), False))
+    cmd(f"focus {X}"); cmd(f"resize {X} 340 240"); cmd(f"move {X} 600 300")
+    check("moved and resized there", lambda: (rect(), color(px(930, 530))), ((600, 300, 340, 240), "red"))
+    move(700, 400)
+    check("the pointer is on it", lambda: cmd("state")["cursor"].get("under"), f"window:{X}")
+    cmd(f"tab-out {X}"); cmd(f"close {P}"); cmd(f"resize {X} 300 200"); cmd(f"move {X} 100 100")
+    check("out again", rect, (100, 100, 300, 200))
     spawn([PAINT, "--wallpaper", "3050d0"])
     check("a wallpaper is behind it", lambda: (color(px(250, 250)), color(px(600, 600))), ("red", "blue"))
     tell("menu 350 250 200 100 20d020")

@@ -857,6 +857,16 @@ fn windows_share_a_frame_with_tabs() {
     apps.wait_rect(&mut uwc, "B", (200, 150, 320, 240));
     apps.wait_rect(&mut uwc, "A", (200, 150, 320, 240));
 
+    // A size it does not have yet counts.
+    uwc.ok(&format!("resize {b} 310 230"));
+    uwc.ok(&format!("tab-out {b}"));
+    uwc.ok(&format!("tab-into {b} {a}"));
+    uwc.ok(&format!("resize {b} 320 240"));
+    uwc.ok(&format!("focus {c}"));
+    for t in ["A", "B", "C"] {
+        apps.wait_rect(&mut uwc, t, (200, 150, 320, 240));
+    }
+
     // One out: it has its size, a place of its own and the keyboard.
     uwc.ok(&format!("focus {c}"));
     uwc.tap(K_R);
