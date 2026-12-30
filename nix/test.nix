@@ -5,10 +5,15 @@ testers.runNixOSTest {
   name = "uwc";
 
   nodes.machine =
-    { pkgs, ... }:
+    { lib, pkgs, ... }:
     {
       imports = [ module ];
       programs.uwc.enable = true;
+      programs.uwc.config = "options { border-width 5; }";
+      # What `nixos-rebuild switch` does with a session that runs.
+      specialisation.other.configuration = {
+        programs.uwc.config = lib.mkForce "options { border-width 6; }";
+      };
       users.users.alice = {
         isNormalUser = true;
         linger = true; # so that her services can be asked about after the session, too
@@ -45,6 +50,9 @@ testers.runNixOSTest {
     machine.wait_for_file("/run/user/1000/uwc-wayland-1.sock")
     state('.backend == "udev" and .config_error == null')
     print(machine.succeed("uwc --version"))
+    machine.succeed(alice("uwc msg get border-width") + " | jq -e '.value == 5'")
+    print(machine.succeed("/run/current-system/specialisation/other/bin/switch-to-configuration test 2>&1"))
+    machine.wait_until_succeeds(alice("uwc msg get border-width") + " | jq -e '.value == 6'", timeout=30)
 
     # The key for a terminal, and a program for X11.
     machine.send_key("meta_l-ret")

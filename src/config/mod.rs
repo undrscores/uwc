@@ -228,12 +228,15 @@ impl Config {
         let Some(path) = path else {
             return (Config::default(), Vec::new());
         };
-        match std::fs::read_to_string(path) {
-            Ok(text) => Config::parse_what_works(&text, Some(path)),
-            // There is none yet: as if it were empty, so that it is watched and works from when it is made.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::parse_what_works("", Some(path)),
-            Err(e) => (Config::defaults_for(Some(path)), vec![format!("reading {}: {e}", path.display())]),
-        }
+        // If there is none yet, or it cannot be read: as if it were empty, so that it is watched and works from when it is
+        // made.
+        let (text, wrong) = match std::fs::read_to_string(path) {
+            Ok(text) => (text, None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), None),
+            Err(e) => (String::new(), Some(format!("reading {}: {e}", path.display()))),
+        };
+        let (cfg, more) = Config::parse_what_works(&text, Some(path));
+        (cfg, wrong.into_iter().chain(more).collect())
     }
 
     /// Parse `text` on top of the built-in defaults. `path` is where includes are resolved from.
@@ -241,26 +244,32 @@ impl Config {
         whole(Config::parse_what_works(text, path))
     }
 
-    /// The defaults in place of a file that cannot be read, which is watched all the same.
-    fn defaults_for(path: Option<&Path>) -> Config {
-        Config { files: path.iter().map(|p| p.to_path_buf()).collect(), ..Config::default() }
+    /// `parse`, going on after an error. A file that is not KDL at all is as good as empty.
+    fn parse_what_works(text: &str, path: Option<&Path>) -> (Config, Vec<String>) {
+        Config::parse_over(text, path, path.and_then(system_config).as_deref())
     }
 
-    /// `parse`, going on after an error. A file that is not KDL at all gives the defaults.
-    fn parse_what_works(text: &str, path: Option<&Path>) -> (Config, Vec<String>) {
-        let mut doc = match kdl::parse(text) {
-            Ok(d) => d,
-            Err(e) => return (Config::defaults_for(path), vec![e]),
-        };
+    /// `system` is a file that goes between the built-in defaults and `text`, if it is there.
+    fn parse_over(text: &str, path: Option<&Path>, system: Option<&Path>) -> (Config, Vec<String>) {
         let mut wrong = Problems::default();
+        let mut doc = kdl::parse(text).unwrap_or_else(|e| {
+            wrong.add(e);
+            Vec::new()
+        });
         let mut files = Vec::new();
         let mut nodes = Vec::new();
         if let Some(p) = path {
             files.push(p.to_path_buf());
             expand_includes(&mut doc, p.parent().unwrap_or(Path::new(".")), &mut files, &mut 0, &mut wrong);
-            nodes = defaults_under(&doc);
+            nodes = kdl::parse(DEFAULT_CONFIG).expect("built-in config.def.kdl must be valid");
         }
+        let mut under: Vec<Node> = system.map(include_if_there).into_iter().collect();
+        expand_includes(&mut under, Path::new("/"), &mut files, &mut 0, &mut wrong);
+        make_room(&mut nodes, &under);
+        make_room(&mut nodes, &doc);
+        make_room(&mut under, &doc);
         let built_in = nodes.len();
+        nodes.extend(under);
         nodes.extend(doc);
 
         let vars = parse_vars(&nodes, &mut wrong);
@@ -541,16 +550,13 @@ impl Config {
     }
 }
 
-/// The built-in config, for the sections of `doc` to go over. The user's binds replace the default ones as a whole,
-/// like in uwm, unless they say `defaults=true`; options merge.
-fn defaults_under(doc: &[Node]) -> Vec<Node> {
-    let mut nodes = kdl::parse(DEFAULT_CONFIG).expect("built-in config.def.kdl must be valid");
+/// A plain `binds { }` in `doc` takes the place of those in the files under it; one with `defaults=true` goes over them.
+fn make_room(under: &mut Vec<Node>, doc: &[Node]) {
     let has = |n: &Node| n.props.iter().any(|(k, v)| k == "defaults" && v.as_bool() == Some(true));
     let mut binds = doc.iter().filter(|n| n.name == "binds").peekable();
     if binds.peek().is_some() && !binds.any(has) {
-        nodes.retain(|n| n.name != "binds");
+        under.retain(|n| n.name != "binds");
     }
-    nodes
 }
 
 fn parse_vars(nodes: &[Node], wrong: &mut Problems) -> HashMap<String, String> {
@@ -571,10 +577,47 @@ pub fn config_path(arg: Option<&str>) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("UWC_CONFIG") {
         return Some(p.into());
     }
+    own_config()
+}
+
+fn own_config() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".config")))?;
     Some(base.join("uwc/config.kdl"))
+}
+
+/// The config for everybody who uses the computer, which is under yours. (Not under another one that was asked for.)
+fn system_config(path: &Path) -> Option<PathBuf> {
+    if own_config().as_deref() != Some(path) {
+        return None;
+    }
+    let dirs = std::env::var("XDG_CONFIG_DIRS").unwrap_or_default();
+    let dirs = dirs.split(':').filter(|d| d.starts_with('/')).chain(["/etc/xdg"]);
+    let mut all = dirs.map(|d| Path::new(d).join("uwc/config.kdl")).peekable();
+    let first = all.peek().cloned(); // (Where it would be, if there is none yet.)
+    all.find(|f| f.exists()).or(first)
+}
+
+/// `include "FILE" optional=true`
+fn include_if_there(file: &Path) -> Node {
+    Node {
+        name: "include".into(),
+        line: 0,
+        args: vec![Val::Str(file.to_string_lossy().into_owned())],
+        props: vec![("optional".into(), Val::Bool(true))],
+        kids: Vec::new(),
+    }
+}
+
+/// What tells whether a file is another one than before. (Its time alone does not: everything in the Nix store has the
+/// same, and a new config there is a link to another file.)
+pub type Stamp = (u64, u64, i64, i64, u64);
+
+pub fn stamp(file: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.dev(), m.ino(), m.mtime(), m.mtime_nsec(), m.size()))
 }
 
 fn expand_includes(doc: &mut Vec<Node>, dir: &Path, files: &mut Vec<PathBuf>, depth: &mut u32, wrong: &mut Problems) {

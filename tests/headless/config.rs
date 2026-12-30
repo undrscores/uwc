@@ -295,6 +295,44 @@ fn a_session_starts_with_what_is_right_in_a_broken_config() {
 }
 
 #[test]
+fn the_config_of_the_system_is_under_yours() {
+    let dir = std::env::temp_dir().join(format!("uwc-test-{}-system", std::process::id()));
+    for d in ["one/uwc", "two/uwc", "system/uwc", "home"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("one/uwc/config.kdl"), "options { border-width 5; tile-gap 3 }").unwrap();
+    std::fs::write(dir.join("two/uwc/config.kdl"), "options { border-width 6 }").unwrap();
+    // As on NixOS: a link to a file, which becomes a link to another one with the same time.
+    let file = dir.join("system/uwc/config.kdl");
+    for d in ["one", "two"] {
+        let f = std::fs::File::open(dir.join(d).join("uwc/config.kdl")).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+    }
+    std::os::unix::fs::symlink(dir.join("one/uwc/config.kdl"), &file).unwrap();
+    let (home, dirs) = (dir.join("home"), format!("/nowhere:{}", dir.join("system").display()));
+    let env = [("XDG_CONFIG_HOME", home.to_str().unwrap()), ("XDG_CONFIG_DIRS", &dirs)];
+    let mut uwc = Uwc::start_env("system", None, &env);
+    let get = |uwc: &mut Uwc, what: &str| uwc.cmd(&format!("get {what}"))["value"].clone();
+    assert_eq!(get(&mut uwc, "border-width"), 5);
+    // Yours is made later, and says something about one of the two.
+    std::fs::create_dir_all(home.join("uwc")).unwrap();
+    std::fs::write(home.join("uwc/config.kdl"), "options { tile-gap 4 }").unwrap();
+    uwc.wait("your own", |s| num(&s["config_rev"]) == 2.0);
+    assert_eq!((get(&mut uwc, "border-width"), get(&mut uwc, "tile-gap")), (5.into(), 4.into()));
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(dir.join("two/uwc/config.kdl"), &file).unwrap();
+    uwc.wait("the other file", |s| num(&s["config_rev"]) == 3.0);
+    assert_eq!((get(&mut uwc, "border-width"), get(&mut uwc, "tile-gap")), (6.into(), 4.into()));
+    drop(uwc);
+    // Not under a file that was asked for.
+    let out = Command::new(env!("CARGO_BIN_EXE_uwc")).args(["-t"]).envs(env).env_remove("UWC_CONFIG").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let mut uwc = Uwc::start_env("system-not", Some("options { tile-gap 4 }"), &env[1..]);
+    assert_ne!(get(&mut uwc, "border-width"), 6);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_config_that_is_not_kdl_gives_the_defaults_and_is_still_watched() {
     let mut uwc = Uwc::start("not-kdl", Some("options { border-width 5"));
     let s = uwc.state();

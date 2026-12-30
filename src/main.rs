@@ -522,6 +522,6 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for GlLog {
 }
 
 /// Modification times of the config files; a change means reload.
-fn config_stamp(files: &[PathBuf]) -> Vec<Option<std::time::SystemTime>> {
-    files.iter().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
+fn config_stamp(files: &[PathBuf]) -> Vec<Option<config::Stamp>> {
+    files.iter().map(|f| config::stamp(f)).collect()
 }

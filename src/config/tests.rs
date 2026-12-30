@@ -260,7 +260,7 @@ fn uwm_grid_is_accepted_and_ignored() {
 #[test]
 fn binds_go_over_the_default_ones_when_asked() {
     let p = Some(Path::new("/x/c.kdl"));
-    let plain = Config::defaults_for(p);
+    let plain = Config::default();
     // One replaced (its modifiers in another order), two taken away, one new.
     let c = Config::parse(
         "binds defaults=true { Shift+Mod+Q { spawn \"bye\"; }\n Mod+G { none; }\n Mod+Shift+WheelUp { none; }\n \
@@ -458,4 +458,34 @@ fn the_examples_in_the_default_config_work() {
     for s in sections {
         assert!(found.contains(&s), "no example of `{s}`");
     }
+}
+
+#[test]
+fn your_config_goes_over_that_of_the_system() {
+    let dir = std::env::temp_dir().join(format!("uwc-test-{}-layers", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (yours, system) = (dir.join("yours.kdl"), dir.join("system.kdl"));
+    let default = Config::default().keys.len();
+    let keys = |under: &str, over: &str| {
+        std::fs::write(&system, under).unwrap();
+        let (c, wrong) = Config::parse_over(over, Some(&yours), Some(&system));
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert_eq!(c.files, [yours.clone(), system.clone()]);
+        c.keys.len()
+    };
+    let (more, all) = ("binds defaults=true { Mod+F9 { zoom 2; } }", "binds { Mod+F9 { zoom 2; } }");
+    assert_eq!(keys("", ""), default);
+    assert_eq!(keys(more, ""), default + 1);
+    assert_eq!(keys(all, ""), 1);
+    // Yours in place of all, or on top of what the system has.
+    let (mine, too) = ("binds { Mod+F8 { zoom 2; } }", "binds defaults=true { Mod+F8 { zoom 2; } }");
+    assert_eq!(keys(more, mine), 1);
+    assert_eq!(keys(more, too), default + 2);
+    assert_eq!(keys(all, too), 2);
+    assert_eq!(keys(all, "binds defaults=true { Mod+F9 { none; } }"), 0);
+    // It need not be there, but is watched.
+    std::fs::remove_file(&system).unwrap();
+    let (c, wrong) = Config::parse_over("", Some(&yours), Some(&system));
+    assert!(wrong.is_empty() && c.keys.len() == default && c.files.len() == 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -50,6 +50,16 @@ in
 uwc alone is a canvas and windows. A bar, launcher, notifications, lock screen and login screen for it are in
 [oblong](https://github.com/undrscores/oblong#nixos), which has a module too, and brings the uwc it was tested with.
 
+Your config can be in there as well, instead of in your home directory or under it (what you have in
+`~/.config/uwc/config.kdl` goes over it). A mistake in it stops the build, and a uwc that runs takes it over at once:
+
+```nix
+programs.uwc.config = ''
+  monitor "DP-1" { mode 3440 1440 175; }
+  binds defaults=true { Mod+T { spawn "kitty"; } }
+'';
+```
+
 Then `sudo nixos-rebuild switch`, which builds uwc (a few minutes), and log in again. To update:
 
 ```sh
@@ -139,7 +149,8 @@ it exits non-zero if something would stop a session from starting.
 ## Config and startup
 
 - `~/.config/uwc/config.kdl` is read when present and reloaded when you save it; a file only needs what it changes.
-  `config.def.kdl` is the built-in default and documents every option. `uwc -t` checks a config and exits.
+  `config.def.kdl` is the built-in default and documents every option. `uwc -t` checks a config and exits. One for
+  everybody who uses the computer goes in `/etc/xdg/uwc/config.kdl` (or another of `$XDG_CONFIG_DIRS`): yours goes over it.
 - Your own keys go in `binds defaults=true { Mod+T { spawn "kitty"; } }`: the keys it names change, the other default
   binds stay (`Mod+G { none; }` takes one away). A plain `binds { ... }` **replaces** them all.
 - `~/.config/uwc/startup`, if executable, runs once the compositor is up: start your bar, notification daemon,

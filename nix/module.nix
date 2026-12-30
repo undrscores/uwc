@@ -21,6 +21,20 @@ in
       description = "The uwc to use.";
     };
 
+    config = lib.mkOption {
+      type = lib.types.lines;
+      default = "";
+      example = ''
+        monitor "DP-1" { mode 3440 1440 175; }
+        input { keyboard { xkb-layout "de"; } }
+        binds defaults=true { Mod+T { spawn "kitty"; } }
+      '';
+      description = ''
+        The config for everybody, as in {file}`~/.config/uwc/config.kdl`, which goes over it. A mistake in it stops the
+        build. A uwc that runs has the new one at once.
+      '';
+    };
+
     extraPackages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = with pkgs; [
@@ -37,6 +51,13 @@ in
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ] ++ cfg.extraPackages;
     environment.pathsToLink = [ "/share/uwc" ]; # config.def.kdl, the themes and shaders
+    environment.etc."xdg/uwc/config.kdl" = lib.mkIf (cfg.config != "") {
+      source = pkgs.writeTextFile {
+        name = "uwc-config.kdl";
+        text = cfg.config;
+        checkPhase = "${lib.getExe cfg.package} --check-config --config $target";
+      };
+    };
     services.displayManager.sessionPackages = [ cfg.package ];
     systemd.packages = [ cfg.package ]; # uwc-session.service
 

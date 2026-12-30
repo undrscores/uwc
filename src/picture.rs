@@ -10,7 +10,6 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use smithay::{
@@ -28,6 +27,7 @@ use smithay::{
 };
 
 use crate::{
+    config::{stamp, Stamp},
     deco::{u1, u2, Shaders},
     render::UwcElement,
     state::Uwc,
@@ -71,7 +71,7 @@ struct Loaded {
 #[derive(Default)]
 struct Entry {
     /// The file's time when it was read.
-    stamp: Option<SystemTime>,
+    stamp: Option<Stamp>,
     /// Reading it is over, whether it worked or not.
     done: bool,
     /// Read, for the next frame to give to the GPU.
@@ -81,7 +81,7 @@ struct Entry {
     serial: u32,
 }
 
-type Answer = (Key, Option<SystemTime>, Result<Decoded, String>);
+type Answer = (Key, Option<Stamp>, Result<Decoded, String>);
 
 #[derive(Default)]
 pub struct Pictures {
@@ -111,10 +111,6 @@ struct Drawn {
     alpha: f32,
 }
 
-fn modified(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
-}
-
 impl Uwc {
     fn picture_key(&self) -> Option<Key> {
         let look = &self.config.tag_looks[crate::canvas::lowest_tag(self.tagset)];
@@ -135,7 +131,7 @@ impl Uwc {
         used.extend(self.pictures.now.clone());
         used.extend(self.pictures.before.clone());
         self.pictures.of.retain(|k, e| used.contains(k) && (!e.done || e.fresh.is_some() || e.loaded.is_some()));
-        let changed = |(k, e): (&Key, &Entry)| (e.stamp != modified(&k.0)).then(|| k.clone());
+        let changed = |(k, e): (&Key, &Entry)| (e.stamp != stamp(&k.0)).then(|| k.clone());
         for key in self.pictures.of.iter().filter_map(changed).collect::<Vec<_>>() {
             self.picture_load(key);
         }
@@ -157,7 +153,7 @@ impl Uwc {
             self.pictures.sender = Some(tx);
         }
         let Some(tx) = self.pictures.sender.clone() else { return };
-        let stamp = modified(&key.0);
+        let stamp = stamp(&key.0);
         let e = self.pictures.of.entry(key.clone()).or_default();
         (e.stamp, e.done) = (stamp, false);
         std::thread::spawn(move || {

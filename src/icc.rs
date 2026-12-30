@@ -11,7 +11,6 @@ use std::{
     fmt,
     path::Path,
     sync::{Arc, Weak},
-    time::SystemTime,
 };
 
 use moxcms::{ColorProfile, DataColorSpace, Layout, ProfileClass, RenderingIntent, ToneReprCurve, TransformOptions};
@@ -274,7 +273,7 @@ pub struct Mode {
     /// Which reading of the config it is from, the file that says and that file's time.
     rev: Option<u32>,
     file: Option<String>,
-    stamp: Option<SystemTime>,
+    stamp: Option<crate::config::Stamp>,
 }
 
 impl Mode {
@@ -304,7 +303,7 @@ impl Uwc {
             let name = self.monitors[m].output.name();
             let file = self.config.monitors.iter().find(|c| c.name == name).and_then(|c| c.icc.clone());
             let path = file.as_ref().map(|f| crate::config::resolve(f, &self.config.dir));
-            let stamp = path.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+            let stamp = path.as_ref().and_then(|p| crate::config::stamp(p));
             let mode = &mut self.monitors[m].icc;
             if (&mode.file, mode.stamp) == (&file, stamp) {
                 continue;

@@ -109,7 +109,7 @@ proven.
 
 | What | State |
 |---|---|
-| Config: KDL (uwm's parser, ported), `include` (`optional=true`: fine if the file is not there), `vars`, validation as a whole, live reload; `binds defaults=true { }` goes over the default binds (`none` takes one away), a plain `binds { }` replaces them | done |
+| Config: KDL (uwm's parser, ported), `include` (`optional=true`: fine if the file is not there), `vars`, validation as a whole, live reload; one for everybody in `/etc/xdg/uwc/config.kdl` (`programs.uwc.config` on NixOS) goes under yours; `binds defaults=true { }` goes over the default binds (`none` takes one away), a plain `binds { }` replaces them | done |
 | IPC: `state` (with `protocol`, a number that goes up with every change to commands or fields; also `work_area`, `layers`, `keyboard_focus`, `backend`), `subscribe`, `get`, `set` (any option but `mod-key`, live until the next reload), and commands for windows, views, tags and monitors (`uwc msg --help` has them all); `action NAME ...` does what a key bind can, except starting programs; `uwc completions bash\|zsh\|fish` | done |
 | Event hooks: `hooks { window-open, window-close, focus, tag-change, urgent }` run a command through `sh -c` with `UWC_EVENT`, `UWC_WINDOW_ID`, `UWC_APP_ID`, `UWC_TITLE`, `UWC_TAGS` and `UWC_TAGSET` in its environment; unknown hook names are config errors | done |
 | `startup { }` runs actions once at the start; `environment { }` sets variables for the programs uwc starts; hooks for the laptop lid and tablet mode (`lid-close`, `lid-open`, `tablet-mode-on`, `tablet-mode-off`; never run with a real lid) | done |

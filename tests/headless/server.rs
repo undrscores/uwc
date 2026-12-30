@@ -66,6 +66,9 @@ impl Uwc {
             let f = dir.join("config.kdl");
             std::fs::write(&f, c).unwrap();
             cmd.arg("-c").arg(f);
+        } else if env.iter().any(|e| e.0 == "XDG_CONFIG_HOME") {
+            // (The one that is there.)
+            cmd.env_remove("UWC_CONFIG");
         } else {
             cmd.env("UWC_CONFIG", dir.join("none.kdl"));
         }

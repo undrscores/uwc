@@ -1,6 +1,7 @@
 // uwc config. KDL syntax (KDL v1, the same as uwm: true/false are bare words).
 // This file is built in as the default and documents every option; a config file only needs the
-// parts it changes. It lives at -c FILE, else $UWC_CONFIG, else ~/.config/uwc/config.kdl.
+// parts it changes. It lives at -c FILE, else $UWC_CONFIG, else ~/.config/uwc/config.kdl, which goes over
+// /etc/xdg/uwc/config.kdl if that is there.
 //
 // `binds defaults=true { ... }` changes the keys it names and keeps the other binds of this file:
 //     binds defaults=true { Mod+T { spawn "kitty"; }  Mod+G { none; } }     // another terminal, and no Mod+G
