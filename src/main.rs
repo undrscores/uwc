@@ -260,6 +260,7 @@ fn run() -> Result<()> {
     }
 
     tracing::info!("uwc {}", version());
+    hooks::ask_for_files();
     // A session starts with what is right in the config and shows what is not: see `config_error`.
     let (cfg, wrong) = Config::load_what_works(path.as_deref());
     for w in &wrong {

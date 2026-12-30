@@ -20,8 +20,12 @@
 //! `UWC_TAGSET` is the tags in view. Commands run in the background and must not rely on uwc waiting
 //! for them.
 
-use smithay::reexports::rustix;
-use std::process::{Command, Stdio};
+use smithay::reexports::rustix::{
+    self,
+    process::{getrlimit, prlimit, setrlimit, Pid, Resource, Rlimit},
+};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 
 use crate::state::Uwc;
 
@@ -142,15 +146,37 @@ impl Uwc {
     }
 }
 
+/// How many files uwc could have open at first.
+static FILES: OnceLock<Rlimit> = OnceLock::new();
+
+/// Every picture that a program shares is an open file here too, and a session may have no more than 1024 of them unless
+/// it asks: with that many, programs lose their connection. So this asks for all there can be.
+pub fn ask_for_files() {
+    let now = *FILES.get_or_init(|| getrlimit(Resource::Nofile));
+    if let Err(e) = setrlimit(Resource::Nofile, Rlimit { current: now.maximum, ..now }) {
+        tracing::warn!("no more than {:?} open files: {e}", now.current);
+    }
+}
+
+/// Starts `c`, with what it would have had without uwc: old programs cannot count further than 1024 files. (Right after
+/// its start and not before that, for which all of uwc would have to be copied: programs do not look that soon.)
+fn begin(c: &mut Command) -> std::io::Result<Child> {
+    let child = c.spawn()?;
+    if let Some(files) = FILES.get() {
+        let _ = prlimit(Pid::from_raw(child.id() as i32), Resource::Nofile, *files);
+    }
+    Ok(child)
+}
+
 /// What `-s` started, with everything that this started in turn and that did not go its own way (`setsid`).
-pub struct Startup(Option<rustix::process::Pid>);
+pub struct Startup(Option<Pid>);
 
 impl Startup {
     pub fn run(mut c: Command) -> Startup {
         use std::os::unix::process::CommandExt;
-        let child = c.process_group(0).spawn().map_err(|e| tracing::warn!("startup: {e}"));
+        let child = begin(c.process_group(0)).map_err(|e| tracing::warn!("startup: {e}"));
         let Ok(mut child) = child else { return Startup(None) };
-        let pid = rustix::process::Pid::from_raw(child.id() as i32);
+        let pid = Pid::from_raw(child.id() as i32);
         std::thread::spawn(move || {
             let _ = child.wait();
         });
@@ -168,7 +194,7 @@ impl Startup {
 
 /// Start `c` and leave it to itself; `what` is for the log if it cannot be started.
 pub fn run_apart(mut c: Command, what: &str) -> std::io::Result<()> {
-    match c.spawn() {
+    match begin(&mut c) {
         // Reap it so it doesn't linger as a zombie.
         Ok(mut child) => {
             std::thread::spawn(move || {

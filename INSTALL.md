@@ -47,6 +47,9 @@ in
 }
 ```
 
+uwc alone is a canvas and windows. A bar, launcher, notifications, lock screen and login screen for it are in
+[oblong](https://github.com/undrscores/oblong#nixos), which has a module too, and brings the uwc it was tested with.
+
 Then `sudo nixos-rebuild switch`, which builds uwc (a few minutes), and log in again. To update:
 
 ```sh

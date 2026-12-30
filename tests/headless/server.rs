@@ -48,8 +48,9 @@ impl Uwc {
     ) -> Uwc {
         let dir = std::env::temp_dir().join(format!("uwc-test-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_uwc"));
-        cmd.arg("--headless")
+        // (With no more open files than a session has.)
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "ulimit -Sn 1024; exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_uwc"), "--headless"])
             .arg(screens)
             .env("XDG_RUNTIME_DIR", &dir)
             .env("XDG_STATE_HOME", state)

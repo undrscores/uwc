@@ -277,6 +277,23 @@ fn quit_ends_the_compositor() {
     uwc.quit();
 }
 
+/// Not only 1024 files, which many windows can need; but the programs that it starts get what a session has.
+#[test]
+fn there_is_room_for_the_files_of_many_windows() {
+    let script = "sleep 0.1; ulimit -Sn > $XDG_RUNTIME_DIR/new; mv $XDG_RUNTIME_DIR/new $XDG_RUNTIME_DIR/files";
+    let uwc = Uwc::start_env("files", None, &[("-s", script)]);
+    let limits = std::fs::read_to_string(format!("/proc/{}/limits", uwc.child.id())).unwrap();
+    let files: Vec<&str> =
+        limits.lines().find(|l| l.starts_with("Max open files")).unwrap().split_whitespace().collect();
+    assert_eq!(files[3], files[4], "as many as there can be");
+    let start = Instant::now();
+    while !uwc.dir.join("files").exists() {
+        assert!(start.elapsed() < Duration::from_secs(5), "the script did not run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(uwc.dir.join("files")).unwrap().trim(), "1024");
+}
+
 #[test]
 fn a_startup_script_ends_with_the_session() {
     // One that keeps something going, and something that wants to outlive the session.
