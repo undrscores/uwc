@@ -141,7 +141,7 @@ fn random_commands_do_not_trip_it_up() {
         seed ^= seed << 17;
         (seed >> 20) as usize % n
     };
-    let numbers = ["0", "-1", "300", "-40.5", "1e6", "-1e9", "1e9", "0.001"];
+    let numbers = ["0", "-1", "300", "-40.5", "1e6", "-1e308", "1e308", "0.001"];
     let layouts = ["master-stack", "dwindle", "spiral", "columns", "row", "monocle"];
     let plain = [
         "home",
@@ -269,6 +269,86 @@ fn clients_with_extreme_numbers_cannot_crash_the_compositor() {
     assert!(uwc.state()["windows"].as_array().unwrap().len() >= 100);
     drop(wins);
     assert!(uwc.cmd("overview").get("ok").is_some());
+}
+
+/// The far ends of what can be said over the capture, output and pointer protocols.
+#[test]
+fn extreme_captures_outputs_and_pointers_are_answered() {
+    let mut uwc = Uwc::start("extreme-more", None);
+    let far = [i32::MIN, -1, 0, 1, i32::MAX];
+    let mut c = uwc.connect();
+    let _w = c.window("W", 300, 200);
+    let qh = c.queue.handle();
+    let out = c.bind_output();
+    let m: sc_manager::ZwlrScreencopyManagerV1 = c.globals.bind(&qh, 1..=3, ()).unwrap();
+    for x in far {
+        for w in far {
+            let _f = m.capture_output_region(0, &out, x, x, w, w, &qh, ());
+            c.sync();
+        }
+    }
+    // A buffer that is not as large as the picture ends that client only, with an error that says so.
+    let mut other = uwc.connect();
+    let (qh2, out2) = (other.queue.handle(), other.bind_output());
+    let m2: sc_manager::ZwlrScreencopyManagerV1 = other.globals.bind(&qh2, 1..=3, ()).unwrap();
+    let f = m2.capture_output(0, &out2, &qh2, ());
+    let _ = other.queue.roundtrip(&mut other.app);
+    f.copy(&other.buffer("small", 10, 10));
+    assert!(other.queue.roundtrip(&mut other.app).is_err());
+
+    let mut a = Arranger::new(&uwc);
+    for x in far {
+        a.configure(
+            false,
+            &[Want { name: "HEADLESS-1", at: Some((x, x)), scale: Some(x as f64 / 256.0), ..Want::default() }],
+        );
+    }
+    let p = c.virtual_pointer();
+    for x in far {
+        p.motion(0, x as f64 / 256.0, x as f64 / 256.0);
+        p.motion_absolute(0, x as u32, x as u32, x as u32, 1);
+        p.axis_source(wl_pointer::AxisSource::Wheel);
+        p.axis_discrete(0, wl_pointer::Axis::VerticalScroll, x as f64 / 256.0, x);
+        p.frame();
+        p.button(0, x as u32, wl_pointer::ButtonState::Pressed);
+        p.button(0, x as u32, wl_pointer::ButtonState::Released);
+        p.frame();
+        c.sync();
+    }
+    assert_eq!(uwc.state()["windows"].as_array().unwrap().len(), 1);
+}
+
+/// What is no Wayland at all, or nearly: the one who says it is disconnected, nobody else.
+#[test]
+fn garbage_on_the_wayland_socket_harms_nobody_else() {
+    use std::io::Write;
+    let mut uwc = Uwc::start("garbage", None);
+    let mut c = uwc.connect();
+    let _w = c.window("W", 300, 200);
+    let mut seed = 99u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 32) as u32
+    };
+    for round in 0..300 {
+        let mut s = UnixStream::connect(uwc.dir.join(&uwc.display)).unwrap();
+        let mut words = Vec::new();
+        for _ in 0..1 + random() % 12 {
+            if round % 3 == 0 {
+                words.push(random());
+                continue;
+            }
+            // With a head that is right: an object (mostly the display and what it made), a request, a length.
+            let n = random() % 6;
+            words.push(1 + random() % 4);
+            words.push(((8 + 4 * n) << 16) | (random() % 4));
+            words.extend((0..n).map(|_| if random() % 2 == 0 { 2 + random() % 4 } else { random() }));
+        }
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let _ = s.write_all(&bytes);
+    }
+    c.sync();
+    assert_eq!(uwc.state()["windows"].as_array().unwrap().len(), 1);
 }
 
 #[test]

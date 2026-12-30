@@ -598,6 +598,8 @@ impl Uwc {
                     scene: t.scene.take(),
                     draw: t.draw.take(),
                     turn: t.turn.take(),
+                    shown: t.shown.take(),
+                    missed: std::mem::take(&mut t.missed),
                 });
             }
             R::Rules => {

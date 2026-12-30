@@ -32,9 +32,12 @@ impl Default for Viewport {
 }
 
 impl Viewport {
-    /// Show canvas point `p` at the top-left of the screen.
+    /// Show canvas point `p` at the top-left of the screen. (Sums with numbers near the end of what there is can come out
+    /// as no number at all: the view stays where it is then, as it could never leave such a place.)
     pub fn go_to(&mut self, p: (f64, f64)) {
-        (self.x, self.y) = on_canvas(p);
+        if !p.0.is_nan() && !p.1.is_nan() {
+            (self.x, self.y) = on_canvas(p);
+        }
     }
 
     pub fn canvas_to_screen(&self, p: (f64, f64)) -> (f64, f64) {
@@ -61,7 +64,7 @@ impl Viewport {
     }
 
     pub fn set_zoom_at(&mut self, zoom: f64, at: (f64, f64)) {
-        let zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+        let zoom = if zoom.is_nan() { self.zoom } else { zoom.clamp(ZOOM_MIN, ZOOM_MAX) };
         let c = self.screen_to_canvas(at);
         self.zoom = zoom;
         self.go_to((c.0 - at.0 / zoom, c.1 - at.1 / zoom));
@@ -174,6 +177,36 @@ mod tests {
         assert!(end.abs() < 0.01, "ends at {end}");
         assert!(run(0.016, 1.0).1 < far - 10.0, "more bounce goes further");
         assert_eq!(run(0.016, 0.0).1, 0.0, "none stops there");
+    }
+
+    /// Whatever is asked of a view, it stays a view: finite, on the canvas, with a zoom that is allowed, and whole px
+    /// that fit in 32 bits wherever a window is.
+    #[test]
+    fn a_view_stays_a_view() {
+        let far = [0.0, -0.0, 1.0, -7.5, 1e-300, 1e8, -1e8, 1e17, -1e300, f64::MAX, f64::MIN];
+        let mut seed = 7u64;
+        let mut pick = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            far[(seed >> 33) as usize % far.len()]
+        };
+        let mut v = Viewport::default();
+        for step in 0..20_000 {
+            let (a, b, c, d) = (pick(), pick(), pick(), pick());
+            let area = (0.0, 30.0, 1920.0, 1050.0);
+            match step % 7 {
+                0 => v.pan_screen(a, b),
+                1 => v.pan_canvas(a, b),
+                2 => v.zoom_at(a, (b, c)),
+                3 => v.set_zoom_at(a, (b, c)),
+                4 => v.fit((a, b, c, d), area, 40.0),
+                5 => v.center_on((a, b), area),
+                _ => v.zoom_to(a, area),
+            }
+            assert!((ZOOM_MIN..=ZOOM_MAX).contains(&v.zoom), "{v:?} after {step}: {a} {b} {c} {d}");
+            assert!(v.x.abs() <= EDGE && v.y.abs() <= EDGE, "{v:?} after {step}: {a} {b} {c} {d}");
+            let s = v.canvas_to_screen(on_canvas((a, b)));
+            assert!(s.0.abs() <= f64::from(i32::MAX) && s.1.abs() <= f64::from(i32::MAX), "{s:?}");
+        }
     }
 
     #[test]

@@ -124,7 +124,8 @@ impl Uwc {
             }
             return;
         }
-        wins.sort_by(|a, b| ((a.2 / 60.0).round(), a.1).partial_cmp(&((b.2 / 60.0).round(), b.1)).unwrap());
+        let row = |y: f64| (y / 60.0).round();
+        wins.sort_by(|a, b| row(a.2).total_cmp(&row(b.2)).then(a.1.total_cmp(&b.1)));
         let keys: Vec<char> = self.config.hint_keys.chars().filter(char::is_ascii_alphanumeric).collect();
         let keys = if keys.is_empty() { "asdfghjkl".chars().collect() } else { keys };
         let labels = make_labels(&keys, wins.len()).into_iter().zip(wins).map(|(l, w)| (w.0, l)).collect();

@@ -108,8 +108,7 @@ impl Uwc {
                         (c.0 - pos.x).abs() + (c.1 - pos.y).abs()
                     }
                 };
-                let best =
-                    allowed.iter().min_by(|a, b| key(a).partial_cmp(&key(b)).unwrap()).copied().unwrap_or(window);
+                let best = allowed.iter().min_by(|a, b| key(a).total_cmp(&key(b))).copied().unwrap_or(window);
                 Some(
                     (
                         pos.x.clamp(best.loc.x, best.loc.x + best.size.w),

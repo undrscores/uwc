@@ -37,6 +37,8 @@ pub struct Captures {
     pub watchers: crate::watchers::Watchers,
     /// The render node and formats captures can be written to as dmabufs; set by the udev backend.
     pub dmabuf: Option<DmabufOffer>,
+    /// How many pictures in a row could not be drawn into a dmabuf.
+    refused: u32,
     /// The picture being drawn is for a capture, not for the screen.
     pub drawing: bool,
     /// Frames the output has drawn (with damage), for screencopy's copy_with_damage.
@@ -51,6 +53,7 @@ impl Captures {
             screencopy: crate::screencopy::Screencopy::new(dh),
             watchers: Default::default(),
             dmabuf: None,
+            refused: 0,
             drawing: false,
             frames_drawn: 0,
         }
@@ -133,6 +136,11 @@ fn check_dmabuf(
     Ok(Some(dmabuf.clone()))
 }
 
+/// A client may still have a dmabuf from when they were offered: its frame fails then, and it is told what to use now.
+pub fn no_longer_offered(buffer: &WlBuffer, offer: Option<&DmabufOffer>) -> bool {
+    offer.is_none() && get_dmabuf(buffer).is_ok()
+}
+
 /// Whether `buffer` can take a capture of `size`: a dmabuf that was offered, else shm.
 pub fn check_buffer(buffer: &WlBuffer, size: Size<i32, Physical>, offer: Option<&DmabufOffer>) -> Result<(), String> {
     match check_dmabuf(buffer, size, offer)? {
@@ -176,6 +184,10 @@ fn render_region_to_dmabuf<E: RenderElement<GlesRenderer>>(
     picture: Picture,
     mut dmabuf: Dmabuf,
 ) -> Result<(), String> {
+    // `UWC_DEBUG_REFUSE=1`: like a driver that cannot draw into the memory of a client.
+    if std::env::var_os("UWC_DEBUG_REFUSE").is_some() {
+        return Err("refused for a test".into());
+    }
     let Picture { size, region, turn, scale, clear } = picture;
     if region == Rectangle::from_size(size) {
         let mut fb = r.bind(&mut dmabuf).map_err(|e| format!("bind the client's dmabuf: {e}"))?;
@@ -242,7 +254,26 @@ fn check_shm(buffer: &WlBuffer, size: Size<i32, Physical>) -> Result<(), String>
     .map_err(|_| "not an shm buffer".to_string())?
 }
 
+/// After this many pictures in a row that a driver did not draw into a dmabuf, there are no more of those.
+const REFUSALS: u32 = 3;
+
 impl Uwc {
+    /// How drawing into `buffer` went. A driver that keeps refusing the memory of a client is not offered any more, so
+    /// that programs go on with shared memory instead of failing forever.
+    pub fn capture_went(&mut self, buffer: &WlBuffer, how: &Result<(), String>) {
+        if get_dmabuf(buffer).is_err() {
+            return;
+        }
+        let Err(e) = how else {
+            self.captures.refused = 0;
+            return;
+        };
+        self.captures.refused += 1;
+        if self.captures.refused == REFUSALS && self.captures.dmabuf.take().is_some() {
+            tracing::warn!("captures go through shared memory from now on, drawing into dmabufs keeps failing: {e}");
+        }
+    }
+
     /// What captures may be written into besides shm: with a video card, and `capture-dmabuf` at least at `least`.
     pub fn dmabuf_offer(&self, least: Dmabufs) -> Option<&DmabufOffer> {
         self.captures.dmabuf.as_ref().filter(|_| self.config.capture_dmabuf >= least)

@@ -109,7 +109,9 @@ impl Uwc {
 
     fn screencopy_now(&mut self, frame: &ZwlrScreencopyFrameV1, buffer: &WlBuffer, shot: Shot, damage: bool) {
         let size = shot.size();
-        match self.capture_output(shot, buffer) {
+        let went = self.capture_output(shot, buffer);
+        self.capture_went(buffer, &went);
+        match went {
             Ok(()) => {
                 frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
                 if damage && frame.version() >= 2 {
@@ -231,6 +233,9 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Uwc {
         *used = true;
         drop(used);
         let Some(shot) = data.shot.clone() else { return };
+        if capture::no_longer_offered(&buffer, state.dmabuf_offer(Dmabufs::Auto)) {
+            return frame.failed();
+        }
         if let Err(e) = capture::check_buffer(&buffer, shot.size(), state.dmabuf_offer(Dmabufs::Auto)) {
             frame.post_error(zwlr_screencopy_frame_v1::Error::InvalidBuffer, e);
             return;

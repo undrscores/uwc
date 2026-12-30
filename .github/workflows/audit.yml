@@ -1,0 +1,25 @@
+name: audit
+
+# Known holes in what uwc is built from (rustsec.org). Apart from `ci`: a new advisory says nothing about a change.
+on:
+  push:
+    paths: ["Cargo.toml", "Cargo.lock", ".github/workflows/audit.yml"]
+  pull_request:
+    paths: ["Cargo.toml", "Cargo.lock"]
+  schedule:
+    - cron: "17 5 * * 1"   # Mondays
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install --locked cargo-audit
+      # (Fails on vulnerabilities. What is only unmaintained or unsound is in the log.)
+      - run: cargo audit

@@ -486,6 +486,26 @@ def captures():
     n.check("the turned one, as it is on its wire and upright", [shm[3].size, shm[5].size], [(800, 600), (600, 800)])
 
 
+def refused():
+    """A driver that cannot draw into the memory of a program: after a few times that is not offered any more."""
+    os.environ["UWC_DEBUG_REFUSE"] = "1"
+    start('monitor "Virtual-2" { off; }\noptions { capture-dmabuf true; }')
+    paint("A")
+
+    def capture(*how):
+        return subprocess.run([n.CAPTURE, *how, SHARE + "/refused.ppm"], env=dict(n.wenv, CAPTURE_ON="Virtual-1"),
+                              capture_output=True, timeout=30).returncode
+    n.check("in shared memory", capture("--output"), 0)
+    n.check("the other way it says so", [capture("--dmabuf", "--output"), capture("--dmabuf", "--ext-output"), capture("--dmabuf", "--output")], [2, 2, 2])
+    n.check("and is not offered any more", [capture("--dmabuf", "--output"), capture("--dmabuf", "--ext-output")], [3, 3])
+    n.check("programs go on in shared memory", [capture("--output"), capture("--ext-output")], [0, 0])
+    n.check("uwc says why", lambda: open(SHARE + "/uwc.log").read().count("captures go through shared memory from now on"), 1)
+    n.cmd("timing")
+    for i in range(20):
+        n.cmd(f"pan {i} 0"); n.settle(0.02)
+    n.check("the time until a picture shows is known", n.cmd("timing")["shown"]["count"] > 0)
+
+
 def sharing():
     """The screen shared through xdg-desktop-portal, as in browsers and OBS."""
     from PIL import Image
@@ -931,7 +951,7 @@ def input():
     n.check("and opens", said, "open")
 
 
-SECTIONS = {f.__name__: f for f in [outputs, captures, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, hdr, direct, direct_hdr, hdr_cards, input]}
+SECTIONS = {f.__name__: f for f in [outputs, captures, refused, sharing, terminals, card, cards, swapped, chosen, shared, mirrored, tearing, hdr, direct, direct_hdr, hdr_cards, input]}
 
 
 def inside(section):

@@ -151,7 +151,8 @@ pub enum Request {
 /// - 3: `watched`
 /// - 4: `lines` in the answer to `binds`
 /// - 5: `tab` of a window, `tab-into`, `tab-out`
-pub const PROTOCOL: u32 = 5;
+/// - 6: `shown` and `missed` in the answer to `timing`
+pub const PROTOCOL: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZoneCmd {
@@ -238,7 +239,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
     ("shortcuts", "what programs in the background offer to do when a key is pressed (the action `global-shortcut`)"),
     ("binds", "every key and mouse bind: its mode, keys, action and title"),
-    ("timing", "how long uwc took over frames and turns of its event loop since this was last asked"),
+    ("timing", "how long uwc took over frames and turns of its event loop, and which came too late, since this was last asked"),
     ("reload | quit", ""),
 ];
 
@@ -869,6 +870,8 @@ pub enum Event {
         scene: crate::timing::Took,
         draw: crate::timing::Took,
         turn: crate::timing::Took,
+        shown: crate::timing::Took,
+        missed: u32,
     },
     Rules {
         file: usize,

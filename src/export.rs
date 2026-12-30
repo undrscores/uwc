@@ -209,6 +209,9 @@ impl Dispatch<HyprlandToplevelExportFrameV1, FrameData> for Uwc {
             }
             *used = true;
             drop(used);
+            if capture::no_longer_offered(&buffer, state.dmabuf_offer(Dmabufs::All)) {
+                return frame.failed();
+            }
             if let Some(size) = state.window_capture_size(data.window) {
                 if let Err(e) = capture::check_buffer(&buffer, size, state.dmabuf_offer(Dmabufs::All)) {
                     frame.post_error(hyprland_toplevel_export_frame_v1::Error::InvalidBuffer, e);

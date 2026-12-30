@@ -243,6 +243,8 @@ impl Uwc {
         }
         if let Err(e) = capture::check_buffer(&buffer, size, self.dmabuf_offer(Dmabufs::All)) {
             tracing::debug!("image copy capture: {e}");
+            // (What is offered may have changed since it was told.)
+            self.announce_constraints(session_res, size);
             frame.failed(FailureReason::BufferConstraints);
             return true;
         }
@@ -253,6 +255,7 @@ impl Uwc {
                 self.capture_output(Shot { output: o.clone(), region, turn, cursor: session.paint_cursors }, &buffer)
             }
         };
+        self.capture_went(&buffer, &res);
         match res {
             Ok(()) => {
                 session.inner.lock().unwrap().last_key = Some(key);
@@ -264,7 +267,11 @@ impl Uwc {
             }
             Err(e) => {
                 tracing::debug!("image copy capture failed: {e}");
-                frame.failed(FailureReason::Unknown);
+                let lost = capture::no_longer_offered(&buffer, self.dmabuf_offer(Dmabufs::All));
+                if lost {
+                    self.announce_constraints(session_res, size);
+                }
+                frame.failed(if lost { FailureReason::BufferConstraints } else { FailureReason::Unknown });
             }
         }
         true

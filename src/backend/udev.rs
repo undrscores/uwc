@@ -130,6 +130,7 @@ struct Out {
     drm_output: GbmDrmOutput,
     /// A frame is queued and its vblank has not arrived yet.
     pending: bool,
+    paced: crate::timing::Paced,
     /// The monitor was turned off (`dpms`); the next frame turns it on.
     dark: bool,
     can_tear: bool,
@@ -941,6 +942,7 @@ impl Uwc {
             let takes = crate::direct::hint(gpu.node, &gpu.renderer.dmabuf_formats(), &takes);
             let (connector, global, mirrors, mirror, encoder) = (info.handle(), None, None, None, None);
             gpu.outs.push(Out {
+                paced: Default::default(),
                 crtc,
                 connector,
                 output,
@@ -1009,8 +1011,13 @@ impl Uwc {
             }
         };
         out.pending = false;
+        let paced = out.paced.shown(Instant::now(), metadata.as_ref().map_or(0, |m| m.sequence));
         let output = out.output.clone();
         let torn = out.drm_output.with_compositor(|c| c.surface().torn());
+        if let Some((took, missed)) = paced {
+            self.timing.shown.add(took);
+            self.timing.missed += missed;
+        }
         // Clients that asked when their content was shown are told what the kernel measured: the flip's
         // own timestamp (CLOCK_MONOTONIC unless the driver only has the realtime clock, then now) and its
         // sequence number.
@@ -1098,6 +1105,7 @@ impl Uwc {
         if std::mem::take(&mut out.dark) {
             out.drm_output.reset_buffers();
         }
+        let began = Instant::now();
         let mut elements = self.frame_elements(renderer, m);
         let mut clear = self.tag_look().0;
         // (What moves by itself would be drawn as often as the monitor takes it.)
@@ -1158,6 +1166,7 @@ impl Uwc {
             Ok(true) => match out.drm_output.queue_frame(self.take_feedback(&out.output)) {
                 Ok(()) => {
                     out.pending = true;
+                    out.paced.queue(began, Instant::now(), crate::presentation::refresh_period(&out.output));
                     self.captures.frames_drawn += 1;
                     true
                 }

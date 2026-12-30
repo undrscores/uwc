@@ -191,7 +191,7 @@ impl Uwc {
             if f.value[i] != 0.0 {
                 frame = frame.value(axis, f.value[i]);
                 if f.discrete[i] != 0 {
-                    frame = frame.v120(axis, f.discrete[i] * 120);
+                    frame = frame.v120(axis, f.discrete[i].saturating_mul(120));
                 }
             }
             if f.stop[i] {
