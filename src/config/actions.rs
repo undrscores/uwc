@@ -31,6 +31,8 @@ pub enum Action {
     None,
     Spawn(Vec<String>),
     SpawnSh(String),
+    /// Whichever terminal there is (terminal.rs).
+    SpawnTerminal,
     CloseWindow,
     Quit,
     ViewTag(usize),
@@ -148,7 +150,7 @@ impl Action {
         }
         let action = parse_action(n)?;
         match &action {
-            Action::Spawn(_) | Action::SpawnSh(_) | Action::SendKey { .. } => {
+            Action::Spawn(_) | Action::SpawnSh(_) | Action::SpawnTerminal | Action::SendKey { .. } => {
                 bail!("`{}` is for the config file only", n.name)
             }
             Action::ToggleApp { command, .. } if !command.is_empty() => {
@@ -166,6 +168,7 @@ impl Action {
 pub const ACTIONS: &[&str] = &[
     "spawn",
     "spawn-sh",
+    "spawn-terminal",
     "close-window",
     "none",
     "quit",
@@ -266,6 +269,7 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
             Action::Spawn(s)
         }
         "spawn-sh" => Action::SpawnSh(strs()?.into_iter().next().ok_or_else(|| anyhow!("spawn-sh needs a command"))?),
+        "spawn-terminal" => Action::SpawnTerminal,
         "close-window" => Action::CloseWindow,
         "none" => Action::None,
         "quit" => Action::Quit,

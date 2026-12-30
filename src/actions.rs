@@ -7,6 +7,7 @@ impl Uwc {
         match action {
             Action::Spawn(argv) => self.spawn(&argv[0], &argv[1..]),
             Action::SpawnSh(cmd) => self.spawn("sh", &["-c".to_string(), cmd.clone()]),
+            Action::SpawnTerminal => self.spawn_terminal(),
             Action::CloseWindow => {
                 if let Some(id) = self.focus {
                     self.close_client(id);
@@ -199,9 +200,66 @@ impl Uwc {
         }
     }
 
-    pub fn spawn(&self, cmd: &str, args: &[String]) {
+    pub fn spawn(&mut self, cmd: &str, args: &[String]) {
         let mut c = self.command(cmd);
         c.args(args);
-        crate::hooks::run_apart(c, &format!("spawn {cmd}"));
+        if let Err(e) = crate::hooks::run_apart(c, &format!("spawn {cmd}")) {
+            // A key that does nothing at all would be a riddle.
+            self.notice_for_a_moment(match e.kind() {
+                std::io::ErrorKind::NotFound => format!("{cmd} is not installed"),
+                _ => format!("{cmd} does not start: {e}"),
+            });
+        }
+    }
+
+    /// `spawn-terminal`.
+    fn spawn_terminal(&mut self) {
+        let set = self.config.environment.iter().rev().find(|(name, _)| name == "TERMINAL");
+        let named = match set {
+            Some((_, value)) => value.clone(),
+            None => std::env::var("TERMINAL").ok(),
+        };
+        match terminal(named.as_deref(), |p| crate::doctor::in_path(p, &[])) {
+            Some(t) => self.spawn(&t, &[]),
+            None => self.notice_for_a_moment(
+                "no terminal is installed (foot, kitty, alacritty...); a bind in the config can start yours".into(),
+            ),
+        }
+    }
+}
+
+/// The terminals that are looked for, the ones that start by themselves with nothing else to say first.
+const TERMINALS: &[&str] = &[
+    "xdg-terminal-exec",
+    "foot",
+    "kitty",
+    "alacritty",
+    "ghostty",
+    "wezterm",
+    "konsole",
+    "gnome-terminal",
+    "ptyxis",
+    "kgx",
+    "xfce4-terminal",
+    "xterm",
+];
+
+/// The terminal to start: what $TERMINAL says, or else the first one that is there.
+pub fn terminal(named: Option<&str>, there: impl Fn(&str) -> bool) -> Option<String> {
+    let named = named.map(str::trim).filter(|t| !t.is_empty() && there(t));
+    named.or_else(|| TERMINALS.iter().copied().find(|t| there(t))).map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_terminal_that_is_there() {
+        let there = |all: &'static [&str]| move |p: &str| all.contains(&p);
+        assert_eq!(terminal(Some("kitty"), there(&["foot", "kitty"])).as_deref(), Some("kitty"));
+        assert_eq!(terminal(Some("gone"), there(&["foot", "xterm"])).as_deref(), Some("foot"));
+        assert_eq!(terminal(Some(" "), there(&["xterm"])).as_deref(), Some("xterm"));
+        assert_eq!(terminal(None, there(&[])), None);
     }
 }

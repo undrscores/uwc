@@ -693,7 +693,7 @@ def backdrop():
     check("far away", lambda: (px(100, 200), px(150, 250)), (green, black))
     W = paint("W", 200, 200, "d03030")
     cmd(f"move {W} 100100 -99800"); settled()
-    check("behind the windows", px(200, 300), (0xd0, 0x30, 0x30))
+    check("behind the windows", lambda: px(200, 300), (0xd0, 0x30, 0x30))
     cmd("set background-grid \"none\""); cmd(f"close {W}")
 
     # A shader without `time` shows the canvas where the view is now, not where it was.

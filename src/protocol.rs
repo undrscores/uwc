@@ -780,6 +780,8 @@ pub enum Event {
         protocol: u32,
         selmon: String,
         config_error: Option<String>,
+        /// What uwc says at the top of the screen right now: that the program of a key is not installed.
+        notice: Option<String>,
         config_rev: u32,
         /// User shader files that did not compile (or load), by the path in the config.
         shader_errors: std::collections::BTreeMap<String, String>,

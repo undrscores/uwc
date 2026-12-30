@@ -1,5 +1,7 @@
 //! Messages uwc shows on the screen itself, for when there is nothing else to show them: what is wrong with the
-//! config (or a shader), until it is fixed or clicked away, and the key mode in use.
+//! config (or a shader), until it is fixed or clicked away, that a program cannot be started, and the key mode in use.
+
+use std::time::{Duration, Instant};
 
 use smithay::{
     backend::renderer::{
@@ -9,6 +11,7 @@ use smithay::{
         },
         gles::GlesRenderer,
     },
+    reexports::calloop::timer::{TimeoutAction, Timer},
     utils::{Logical, Physical, Point, Rectangle},
 };
 
@@ -17,6 +20,9 @@ use crate::{
     state::Uwc,
     text::{self, Span, Style},
 };
+
+/// How long something shows that is only about now.
+const BRIEF: Duration = Duration::from_secs(5);
 
 /// Lines of errors shown at most; `uwc -t` has them all.
 const MAX_LINES: usize = 12;
@@ -33,6 +39,9 @@ pub struct Notices {
     /// Where the errors were last drawn (global px), to be clicked.
     at: Option<Rectangle<f64, Logical>>,
     errors: Drawn,
+    /// Something that went wrong just now, and when it goes away.
+    brief: Option<(String, Instant)>,
+    brief_drawn: Drawn,
     mode: Drawn,
     /// The list of binds is up (`show-binds`).
     pub binds_shown: bool,
@@ -141,6 +150,18 @@ impl Uwc {
             n.at = Some(Rectangle::new(r.loc + self.origin_of(m), r.size));
         }
 
+        if let Some((text, _)) = n.brief.as_ref().filter(|(_, until)| Instant::now() < *until) {
+            // (Under the errors, if there are any.)
+            let top = n.at.map_or(ay, |r| r.loc.y - self.origin_of(m).y + r.size.h);
+            let columns = (((aw - 40.0) * scale) as usize / (6 * px as usize)).clamp(20, 90);
+            let (buf, w, _) = n.brief_drawn.get(format!("{px} {columns} {text}"), || {
+                let body = text::wrap(text, columns).into_iter().map(|l| vec![(l, WHITE)]).collect();
+                let (bg, border) = ([0.07, 0.07, 0.09, 0.96], [0.45, 0.45, 0.5, 1.0]);
+                (body, Style { px, pad: 5, leading: 3, frame: 1, bg, border })
+            });
+            draw(buf, (ax + aw / 2.0) * scale - w as f64 / 2.0, (top + 12.0) * scale);
+        }
+
         if n.binds_shown {
             let mode = self.keys.mode.as_deref();
             let rows = crate::bindlist::rows(&self.config.bind_lines, mode);
@@ -166,6 +187,27 @@ impl Uwc {
         }
         self.notices = n;
         out
+    }
+
+    /// Say `text` at the top of the screen, for a few seconds.
+    pub fn notice_for_a_moment(&mut self, text: String) {
+        if !self.config.show_config_errors {
+            return;
+        }
+        self.notices.brief = Some((text, Instant::now() + BRIEF));
+        self.damage();
+        let _ = self.loop_handle.insert_source(Timer::from_duration(BRIEF), |_, _, state| {
+            // (Unless there is a newer one.)
+            if state.notices.brief.take_if(|(_, until)| Instant::now() >= *until).is_some() {
+                state.damage();
+            }
+            TimeoutAction::Drop
+        });
+    }
+
+    /// What `notice_for_a_moment` said last, if it still shows.
+    pub fn notice_now(&self) -> Option<String> {
+        self.notices.brief.as_ref().map(|(text, _)| text.clone())
     }
 
     /// A click on the errors hides them, until there are others.

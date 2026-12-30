@@ -27,8 +27,8 @@ options {
     fullscreen-bg "#000000"     // behind a fullscreen window that does not cover the whole output
 
     // Window decoration. Sizes are canvas px and scale with zoom.
-    corner-radius 10            // rounded window corners; 0 = square
-    shadow-size 24              // shadow blur distance; 0 = no shadow
+    corner-radius 0             // rounded window corners, 10 for example; 0 = square
+    shadow-size 0               // shadow blur distance, 24 for example; 0 = no shadow
     shadow-offset-x 0
     shadow-offset-y 6
     shadow-color "#00000099"    // "#rrggbbaa"
@@ -188,7 +188,7 @@ options {
     zone-color "#ffffff40"
     fit-margin 40               // fit-window, fit-group and the overview leave this many screen px around the windows
     fit-zoom-max 8              // ... and fit-window and fit-group zoom in at most this far; 1 = never larger than life
-    show-config-errors true     // what is wrong with the config (or a shader) in a box at the top of the screen, until it is fixed or clicked away
+    show-config-errors true     // what is wrong with the config (or a shader) in a box at the top of the screen, until it is fixed or clicked away; and for a moment, that the program of a key is not installed
     show-key-mode true          // the name of the key mode in use (enter-mode) at the bottom of the screen
     message-scale 2             // size of those messages, in screen px per font pixel
     edge-pan-size 12            // dragging a window (Mod+drag) with the pointer this many px from a screen edge pans the view that way, the window with it; 0 = off. Not uwm's option
@@ -269,8 +269,12 @@ options {
 //     off                        // don't use this output
 // }
 
-// Keyboard and pointers. Unset keyboard fields come from the XKB_DEFAULT_* variables. touchpad applies to devices
-// that can tap, mouse to the rest.
+// On a touchpad a tap is a click, and what is on the screen goes with your fingers.
+input {
+    touchpad { tap; natural-scroll }        // the other way: `tap false`, `natural-scroll false`
+}
+// All there is about keyboards and pointers. Unset keyboard fields come from the XKB_DEFAULT_* variables. touchpad applies
+// to devices that can tap, mouse to the rest; what is not set is what libinput does by itself.
 // input {
 //     keyboard {
 //         xkb-layout "us"            // also xkb-model, xkb-variant, xkb-options, xkb-rules
@@ -417,8 +421,10 @@ options {
 // portal, which needs the package xdg-desktop-portal-hyprland (INSTALL.md). send-key needs a window; an X11 program
 // gets the key together with the X11 window that has the focus, if one has.
 binds {
-    Mod+T title="Terminal" { spawn "foot"; }
-    Mod+Return title="Terminal" { spawn "foot"; }
+    // The terminal is the one $TERMINAL names, or the system (xdg-terminal-exec), or the first of the usual ones that is
+    // installed. For another: Mod+Return title="Terminal" { spawn "kitty"; }
+    Mod+T title="Terminal" { spawn-terminal; }
+    Mod+Return title="Terminal" { spawn-terminal; }
     Mod+Q { close-window; }
     Mod+Shift+Q { quit; }
     Ctrl+Alt+BackSpace { quit; }

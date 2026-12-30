@@ -91,7 +91,7 @@ mod tests {
             assert!(o.kind != "words" || o.words.len() > 1, "{}", o.name);
         }
         let corner = get("corner-radius");
-        assert_eq!((corner.kind, &corner.default), ("number", &json!(10.0)));
+        assert_eq!((corner.kind, &corner.default), ("number", &json!(0.0)));
         assert!(corner.about.starts_with("rounded window corners") && corner.more.contains("scale with zoom"));
         assert_eq!(get("mod-key").about, "what `Mod` means in binds: Super (default), Alt, Ctrl, Shift");
         assert_eq!(get("background-grid").words, ["none", "dots", "crosses", "lines"]);

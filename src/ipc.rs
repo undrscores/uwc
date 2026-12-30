@@ -455,6 +455,7 @@ impl Uwc {
             zones: self.zones().into_iter().map(|(zone, saved)| P::Zone { zone, saved }).collect(),
             selmon,
             config_error: self.config_file.error.clone(),
+            notice: self.notice_now(),
             config_rev: self.config_file.rev,
             shader_errors: self.shaders.errors.clone(),
             version: crate::version(),

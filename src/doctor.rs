@@ -268,7 +268,16 @@ fn helper_checks(out: &mut Vec<Check>, cfg: Option<&crate::config::Config>) {
             out.push(check(
                 Level::Warn,
                 format!("a key bind starts `{m}`, which is not installed"),
-                Some("install it or change the bind (the default terminal is foot)"),
+                Some("install it or change the bind"),
+            ));
+        }
+        let terminal = cfg.keys.iter().any(|b| b.action == crate::config::Action::SpawnTerminal);
+        let named = std::env::var("TERMINAL").ok();
+        if terminal && crate::actions::terminal(named.as_deref(), |t| in_path(t, &[])).is_none() {
+            out.push(check(
+                Level::Warn,
+                "no terminal found, and a key bind starts one (spawn-terminal)",
+                Some("install one (foot, kitty, alacritty...), or bind yours: Mod+Return { spawn \"yours\"; }"),
             ));
         }
     }

@@ -201,6 +201,43 @@ fn a_tag_has_a_name_and_a_layout_it_starts_with() {
 }
 
 #[test]
+fn a_program_that_is_not_installed_is_told() {
+    let dir = std::env::temp_dir().join(format!("uwc-test-{}-terminal", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (terminal, ran) = (dir.join("terminal"), dir.join("ran"));
+    std::fs::write(&terminal, format!("#!/bin/sh\necho yes > {}\n", ran.display())).unwrap();
+    std::fs::set_permissions(&terminal, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let config = format!(
+        "binds {{ Mod+T {{ spawn \"no-such-program\"; }}\n Mod+Return {{ spawn-terminal; }}\n }}
+         environment {{ TERMINAL \"{}\"; }}",
+        terminal.display()
+    );
+    let mut uwc = Uwc::start("missing", Some(&config));
+    assert!(uwc.state()["config_error"].is_null(), "{}", uwc.state()["config_error"]);
+    assert!(uwc.state()["notice"].is_null());
+    let press = |code: u32, uwc: &mut Uwc| {
+        for key in ["down 125".into(), format!("down {code}"), format!("up {code}"), "up 125".into()] {
+            uwc.ok(&format!("key {key}"));
+        }
+    };
+    press(28, &mut uwc);
+    let start = Instant::now();
+    while !ran.exists() {
+        assert!(start.elapsed() < Duration::from_secs(5), "$TERMINAL was not started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    press(20, &mut uwc);
+    uwc.wait("what is missing", |s| s["notice"] == "no-such-program is not installed");
+    // It goes by itself, and nobody has to click it away.
+    let start = Instant::now();
+    while !uwc.state()["notice"].is_null() {
+        assert!(start.elapsed() < Duration::from_secs(8), "it is still there");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
 fn startup_commands_and_lid_hooks_run_with_the_environment_of_the_config() {
     let log = std::env::temp_dir().join(format!("uwc-test-{}-startup.log", std::process::id()));
     let _ = std::fs::remove_file(&log);

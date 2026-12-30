@@ -99,7 +99,8 @@ impl Uwc {
                 .env("UWC_TITLE", w.title())
                 .env("UWC_TAGS", w.tags.to_string());
         }
-        run_apart(c, name);
+        // (The log says it if it does not.)
+        let _ = run_apart(c, name);
     }
 
     /// The lid was closed or opened, or the machine folded into a tablet or back.
@@ -141,15 +142,19 @@ impl Uwc {
 }
 
 /// Start `c` and leave it to itself; `what` is for the log if it cannot be started.
-pub fn run_apart(mut c: Command, what: &str) {
+pub fn run_apart(mut c: Command, what: &str) -> std::io::Result<()> {
     match c.spawn() {
         // Reap it so it doesn't linger as a zombie.
         Ok(mut child) => {
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
+            Ok(())
         }
-        Err(e) => tracing::warn!("{what}: {e}"),
+        Err(e) => {
+            tracing::warn!("{what}: {e}");
+            Err(e)
+        }
     }
 }
 
