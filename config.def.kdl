@@ -202,6 +202,12 @@ options {
     view-history-ms 600         // view-back returns to views that were still for this long before they moved. Not uwm's option
     move-step 50                // canvas px for move-window / resize-window
     group-gap 24                // drag-move-group and move-group take along the windows next to the one you move: with at most this many canvas px between them, and the ones next to those
+    // false: no zooming at all. The canvas is as endless as ever, but always at zoom 1, where every window is drawn pixel
+    // for pixel. Keys, scrolling and pinches do not change that (a pinch goes to the program), fitting a window centers
+    // it, and the views and bookmarks you had are at zoom 1 too. Only the overview (and jump-hints) still zooms out, to
+    // find a window; zooming in goes from there to what is under the pointer. toggle-zoom (Mod+Z) switches it until the
+    // config is read again.
+    zoom true
     zoom-scroll 1.1             // zoom factor per scroll notch with Mod held (a Mod+WheelUp bind goes first)
     // Sharp zoom: windows are asked to render at output scale x zoom (fractional scale), so zooming in
     // shows more detail instead of stretched pixels. They are asked once the zoom has stayed put for
@@ -509,6 +515,7 @@ binds {
     Mod+minus { zoom 0.8; }
     Mod+equal { zoom 1.25; }
     Mod+Shift+0 { zoom-reset; }
+    Mod+Z { toggle-zoom; }              // no zooming at all, or again (the option zoom)
     // A window's own scale on the canvas (it stays sharp and usable); Mod+Ctrl+scroll scales the one
     // under the pointer.
     Mod+Ctrl+minus { scale-window 0.8; }

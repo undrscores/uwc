@@ -83,9 +83,10 @@ impl Uwc {
             }
             Action::Zoom(f) => self.zoom_by(*f),
             Action::ZoomReset => {
-                let c = (self.cursor.x, self.cursor.y);
-                self.with_viewport_eased(|v, _| v.set_zoom_at(1.0, c));
+                let p = self.cursor - self.origin_of(self.cur);
+                self.with_viewport_eased(|v, _| v.set_zoom_at(1.0, (p.x, p.y)));
             }
+            Action::ToggleZoom => self.toggle_zoom(),
             Action::CenterWindow => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let r = self.clients[i].rect();

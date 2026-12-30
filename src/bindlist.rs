@@ -50,7 +50,8 @@ pub fn group(action: &str) -> &'static str {
     match name {
         "view-tag" | "toggle-view-tag" | "send-to-tag" | "view-all" | "view-previous" | "cycle-tag" => "Tags",
         "toggle-float" => "Tiling",
-        "fit-window" | "fit-group" | "center-window" | "jump-hints" | "toggle-overview" | "drag-pan" => "Canvas",
+        "fit-window" | "fit-group" | "center-window" | "jump-hints" | "toggle-overview" | "toggle-zoom"
+        | "drag-pan" => "Canvas",
         "toggle-app" | "global-shortcut" | "send-key" => "Programs",
         "toggle-shortcuts-inhibit" | "toggle-hdr" | "switch-vt" => "System",
         _ if name.starts_with("spawn") => "Programs",

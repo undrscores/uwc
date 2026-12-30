@@ -123,6 +123,7 @@ uwc-session
 | `Mod+O` | overview |
 | `Mod+/` | label and jump to a window |
 | `Mod+minus` / `Mod+equal` | zoom out / in |
+| `Mod+Z` | turn zooming off, so everything stays at 100%, or on again |
 | `Mod+1` through `Mod+9` | view a tag |
 | `Mod+Shift+1` through `Mod+Shift+9` | send the focused window to a tag |
 | `Mod+E` | fullscreen |

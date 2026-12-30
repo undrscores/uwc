@@ -61,7 +61,10 @@ impl Uwc {
             return false;
         }
         let tagset = self.tagset;
-        self.monitors[f.mon].overview = None;
+        // (Without zoom it goes on: see `with_viewport_on`.)
+        if self.config.zoom {
+            self.monitors[f.mon].overview = None;
+        }
         self.monitors[f.mon].viewport_mut(tagset).pan_screen(f.vx * dt, f.vy * dt);
         self.coast.fling = Some(f);
         self.refresh_pointer();

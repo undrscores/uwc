@@ -20,6 +20,15 @@ impl Uwc {
 
     /// `with_viewport`, on monitor `m`.
     pub fn with_viewport_on(&mut self, m: usize, f: impl FnOnce(&mut Viewport, crate::canvas::Area)) {
+        // Without zoom the only way to look at the overview is as an overview: panning in it does not end it.
+        let overview = self.monitors.get(m).and_then(|m| m.overview).filter(|_| !self.config.zoom);
+        self.jump_view(m, f);
+        if let Some(mon) = self.monitors.get_mut(m) {
+            mon.overview = overview;
+        }
+    }
+
+    fn jump_view(&mut self, m: usize, f: impl FnOnce(&mut Viewport, crate::canvas::Area)) {
         self.coast.fling = None;
         let area = self.work_area_of(m);
         let tagset = self.tagset;
@@ -37,11 +46,22 @@ impl Uwc {
         self.with_viewport_eased_on(self.cur, f);
     }
 
-    /// `with_viewport_eased`, on monitor `m`.
+    /// `with_viewport_eased`, on monitor `m`. With the option `zoom` off, whatever `f` asks ends at zoom 1.
     pub fn with_viewport_eased_on(&mut self, m: usize, f: impl FnOnce(&mut Viewport, crate::canvas::Area)) {
+        let zoom = self.config.zoom;
+        self.ease_view(m, |v, area| {
+            f(v, area);
+            if !zoom {
+                v.zoom_to(1.0, area);
+            }
+        });
+    }
+
+    /// The same at any zoom, also with `zoom` off: for the overview.
+    pub fn ease_view(&mut self, m: usize, f: impl FnOnce(&mut Viewport, crate::canvas::Area)) {
         self.coast.fling = None;
         if self.config.view_ms <= 0.0 {
-            return self.with_viewport_on(m, f);
+            return self.jump_view(m, f);
         }
         let area = self.work_area_of(m);
         let idle = !self.anim_running();
@@ -65,7 +85,44 @@ impl Uwc {
     pub fn zoom_by(&mut self, factor: f64) {
         // The viewport's screen space is the monitor's own.
         let p = self.cursor - self.origin_of(self.cur);
-        self.with_viewport_eased(|v, _| v.zoom_at(factor, (p.x, p.y)));
+        if self.config.zoom {
+            self.with_viewport_eased(|v, _| v.zoom_at(factor, (p.x, p.y)));
+        } else {
+            self.leave_overview(factor, (p.x, p.y));
+        }
+    }
+
+    /// Zooming with the option `zoom` off: in is the way out of the overview, to what is at `at`; else nothing.
+    pub fn leave_overview(&mut self, factor: f64, at: (f64, f64)) {
+        if factor > 1.0 && self.target_viewport_of(self.cur).zoom < 1.0 {
+            self.with_viewport_eased(|v, _| v.set_zoom_at(1.0, at));
+        }
+    }
+
+    /// The action `toggle-zoom`: until the config is read again, like IPC `set`.
+    pub fn toggle_zoom(&mut self) {
+        self.config.zoom = !self.config.zoom;
+        self.zoom_option();
+        self.notice_for_a_moment(if self.config.zoom { "Zoom is on" } else { "Zoom is off" }.into());
+        self.ipc.dirty = true;
+    }
+
+    /// The option `zoom` may have changed, or views were loaded: with it off, all of them are at zoom 1.
+    pub fn zoom_option(&mut self) {
+        if self.config.zoom {
+            return;
+        }
+        let seen = lowest_tag(self.tagset);
+        for m in 0..self.monitors.len() {
+            let area = self.work_area_of(m);
+            let mon = &mut self.monitors[m];
+            for (_, v) in mon.vp.iter_mut().enumerate().filter(|(tag, v)| *tag != seen && v.zoom != 1.0) {
+                v.zoom_to(1.0, area);
+            }
+            if mon.overview.is_none() && mon.view_of(seen).zoom != 1.0 {
+                self.with_viewport_eased_on(m, |_, _| {});
+            }
+        }
     }
 
     /// Pan (not zoom) so the window is fully on screen if it is not; used by keyboard focus changes.
@@ -105,12 +162,13 @@ impl Uwc {
         let tagset = self.tagset;
         let Some(m) = self.monitors.get_mut(cur) else { return };
         if let Some(prev) = m.overview.take() {
-            self.with_viewport_eased(|v, _| *v = prev);
+            self.ease_view(cur, |v, _| *v = prev);
+            self.zoom_option();
         } else if let Some(first) = rects.first() {
             let all = rects.iter().fold(*first, |a, r| a.merge(*r));
             let before = m.target_viewport(tagset);
             let margin = self.config.fit_margin;
-            self.with_viewport_eased(|v, _| {
+            self.ease_view(cur, |v, _| {
                 v.fit((all.loc.x, all.loc.y, all.size.w, all.size.h), screen, margin);
                 // Few or small windows are not blown up to fill the screen: this is for seeing more, not less.
                 v.zoom_to(v.zoom.min(1.0), screen);

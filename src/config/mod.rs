@@ -145,6 +145,8 @@ pub struct Config {
     pub move_step: f64,
     /// Windows at most this far apart move together in a group.
     pub group_gap: f64,
+    /// Whether views zoom at all; without it only the overview does.
+    pub zoom: bool,
     pub zoom_scroll: f64,
     /// Zoom is told to clients only after it stayed put this long.
     pub zoom_settle_ms: f64,
@@ -374,6 +376,7 @@ impl Config {
             focus_ms: 0.0,
             move_step: 50.0,
             group_gap: 24.0,
+            zoom: true,
             zoom_scroll: 1.1,
             zoom_settle_ms: 200.0,
             zoom_snap: 0.05,

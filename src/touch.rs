@@ -184,13 +184,17 @@ impl Uwc {
         let local = pos - self.origin_of(self.cur);
         if self.touch.pinch.owns(slot) {
             if let Some(s) = self.touch.pinch.motion(slot, (local.x, local.y)) {
+                let zoom = self.config.zoom;
                 self.pan_sample(s.dx, s.dy);
                 self.with_viewport(|v, _| {
                     v.pan_screen(s.dx, s.dy);
-                    if s.zoom != 1.0 {
+                    if s.zoom != 1.0 && zoom {
                         v.zoom_at(s.zoom, s.at);
                     }
                 });
+                if !zoom {
+                    self.leave_overview(s.zoom, s.at);
+                }
             }
             return;
         }

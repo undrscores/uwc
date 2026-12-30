@@ -239,7 +239,9 @@ impl Uwc {
         if self.drag.what.is_some() || self.pointer().is_grabbed() {
             return self.forward_pinch_begin(fingers, time);
         }
-        match self.config.pinch_plan(fingers) {
+        // Without zoom a pinch is for the program (a browser's page), unless it can end the overview.
+        let still = !self.config.zoom && self.target_viewport_of(self.cur).zoom >= 1.0;
+        match self.config.pinch_plan(fingers).filter(|g| !(still && matches!(g, Gesture::Zoom { .. }))) {
             Some(g) => {
                 tracing::debug!("pinch begin: {fingers} fingers -> {g:?}");
                 self.gesture = Some(g);

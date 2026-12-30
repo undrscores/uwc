@@ -31,6 +31,16 @@ impl Uwc {
             return;
         }
         if self.tagset != tags {
+            // Without zoom a tag is not left zoomed out.
+            if !self.config.zoom {
+                let tagset = self.tagset;
+                for m in &mut self.monitors {
+                    if let Some(before) = m.overview.take() {
+                        *m.viewport_mut(tagset) = before;
+                    }
+                }
+                self.zoom_option();
+            }
             self.prev_tagset = self.tagset;
             self.tagset = tags;
             for m in &mut self.monitors {

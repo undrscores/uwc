@@ -723,6 +723,7 @@ impl Uwc {
             R::PanTo(x, y) => self.with_viewport_eased(|v, _| {
                 v.go_to((x, y));
             }),
+            R::Zoom(z, _) if !self.config.zoom && z != 1.0 => return Err("zooming is off (the option `zoom`)".into()),
             R::Zoom(z, at) => {
                 let (sw, sh) = self.screen_size();
                 let at = at.unwrap_or((sw / 2.0, sh / 2.0));
@@ -818,6 +819,7 @@ impl Uwc {
         self.pointer_look.theme.configure(&self.config.cursor_theme, self.config.cursor_size);
         self.deco_commit.increment();
         self.retile_all();
+        self.zoom_option();
         self.damage();
         Ok(())
     }

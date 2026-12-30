@@ -572,3 +572,82 @@ fn the_view_goes_back_and_forward() {
     uwc.ok("back");
     assert_eq!(at(&mut uwc), (1, 0.0, 1.0));
 }
+
+#[test]
+fn without_zoom_the_canvas_stays_at_zoom_1() {
+    let mut uwc = Uwc::start("no-zoom", Some("options { view-ms 0 }"));
+    let mut c = uwc.connect();
+    let _a = c.window("A", 300, 200);
+    let _b = c.window("B", 300, 200);
+    let s = uwc.wait("two", |s| s["windows"].as_array().unwrap().len() == 2);
+    let ib = win(&s, "B")["id"].as_u64().unwrap();
+    uwc.ok(&format!("move {ib} 3000 2000"));
+    let view = |uwc: &mut Uwc| {
+        let v = uwc.state()["monitors"][0]["viewport"].clone();
+        (num(&v["x"]), num(&v["y"]), num(&v["zoom"]))
+    };
+    let pinch = |uwc: &mut Uwc, scale: f64| {
+        uwc.ok("pinch-begin 2");
+        uwc.ok(&format!("pinch-update 0 0 {scale}"));
+        uwc.ok("pinch-end");
+    };
+    // What was zoomed on this tag and another one, and a bookmark.
+    uwc.ok("view 2");
+    uwc.ok("zoom 0.3");
+    uwc.ok("view 1");
+    uwc.ok("zoom 0.5");
+    uwc.ok("bookmark save 1");
+    uwc.ok("set zoom false");
+    assert_eq!(view(&mut uwc).2, 1.0);
+    uwc.ok("view 2");
+    assert_eq!(view(&mut uwc).2, 1.0, "the other tag too");
+    uwc.ok("view 1");
+    let at = view(&mut uwc);
+    assert!(uwc.cmd("zoom 2").get("error").is_some());
+    for cmd in ["zoom 1", "action zoom 0.8", "action zoom 1.25", "action zoom-reset"] {
+        uwc.ok(cmd);
+    }
+    pinch(&mut uwc, 0.5);
+    pinch(&mut uwc, 2.0);
+    assert_eq!(view(&mut uwc), at, "nothing zooms, and nothing moves");
+    uwc.ok("bookmark goto 1");
+    assert_eq!(view(&mut uwc).2, 1.0);
+    uwc.ok("pan 100 0");
+    assert_eq!(view(&mut uwc).2, 1.0);
+    // A window is centered instead of fitted.
+    uwc.ok(&format!("fit {ib}"));
+    let (x, y, z) = view(&mut uwc);
+    let (w, h) = (num(&uwc.state()["monitors"][0]["width"]), num(&uwc.state()["monitors"][0]["height"]));
+    assert_eq!((x + w / 2.0, y + h / 2.0, z), (3150.0, 2100.0, 1.0));
+    // The overview zooms out, goes on while the view pans, and goes back.
+    let before = view(&mut uwc);
+    uwc.ok("overview");
+    assert!(view(&mut uwc).2 < 0.5);
+    uwc.ok("swipe-begin 3");
+    uwc.ok("swipe-update 30 0");
+    uwc.ok("swipe-end");
+    assert!(view(&mut uwc).2 < 0.5);
+    std::thread::sleep(Duration::from_millis(400)); // (no settling takes it to zoom 1)
+    assert!(view(&mut uwc).2 < 0.5);
+    uwc.ok("overview");
+    assert_eq!(view(&mut uwc), before);
+    // Zooming in goes into it, and a tag is not left in it.
+    uwc.ok("overview");
+    pinch(&mut uwc, 0.9);
+    assert!(view(&mut uwc).2 < 0.5, "out is no way out");
+    pinch(&mut uwc, 1.1);
+    assert_eq!(view(&mut uwc).2, 1.0);
+    uwc.ok("overview");
+    uwc.ok("view 2");
+    uwc.ok("view 1");
+    assert_eq!(view(&mut uwc).2, 1.0);
+    uwc.ok("overview");
+    uwc.ok("pan 100 0");
+    assert_eq!(view(&mut uwc).2, 1.0);
+    // And on again.
+    uwc.ok("action toggle-zoom");
+    uwc.ok("zoom 2");
+    assert_eq!(view(&mut uwc).2, 2.0);
+    uwc.ok("action toggle-zoom");
+    assert_eq!(view(&mut uwc).2, 1.0);
+}

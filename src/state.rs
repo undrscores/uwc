@@ -731,6 +731,7 @@ impl Uwc {
         self.deco_commit.increment();
         self.tile_begin_again(&before.tag_looks);
         self.retile_all();
+        self.zoom_option();
         self.damage();
         Ok(())
     }

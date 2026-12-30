@@ -106,7 +106,7 @@ impl Uwc {
         let inside = p.x >= 0.0 && p.y >= 0.0 && p.x < size.w as f64 && p.y < size.h as f64;
         let at = if inside { (p.x, p.y) } else { (size.w as f64 / 2.0, size.h as f64 / 2.0) };
         let overview = self.monitors[m].overview;
-        self.with_viewport_eased_on(m, |v, _| v.set_zoom_at(rest, at));
+        self.ease_view(m, |v, _| v.set_zoom_at(rest, at));
         // (A step does not take the view out of the overview.)
         self.monitors[m].overview = overview;
         true

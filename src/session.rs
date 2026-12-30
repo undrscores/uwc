@@ -339,6 +339,7 @@ impl Uwc {
         if s.tagset & crate::canvas::ALLTAGS != 0 {
             self.tagset = s.tagset & crate::canvas::ALLTAGS;
         }
+        self.zoom_option();
         // A tag that had windows then had them in the layout it has below, or in none.
         let used = s.windows.iter().fold(0, |tags, w| tags | w.tags);
         for (tag, t) in self.tiling.tags.iter_mut().enumerate() {

@@ -75,6 +75,8 @@ pub enum Action {
     PanView(Dir),
     Zoom(f64),
     ZoomReset,
+    /// Turn the option `zoom` off and on.
+    ToggleZoom,
     CenterWindow,
     FitWindow,
     /// With the windows next to it (group.rs).
@@ -202,6 +204,7 @@ pub const ACTIONS: &[&str] = &[
     "pan-view",
     "zoom",
     "zoom-reset",
+    "toggle-zoom",
     "center-window",
     "fit-window",
     "fit-group",
@@ -333,6 +336,7 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
             Action::Zoom(range(z, 0.1, 10.0)?)
         }
         "zoom-reset" => Action::ZoomReset,
+        "toggle-zoom" => Action::ToggleZoom,
         "center-window" => Action::CenterWindow,
         "fit-window" => Action::FitWindow,
         "fit-group" => Action::FitGroup,
