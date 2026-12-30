@@ -88,7 +88,8 @@ Windows and the view
 ```
 src/client.rs         a window: its kind, its place on the canvas, how it is drawn right now
 src/stack.rs          which windows are in view, what lies over what, where each is drawn (`place`)
-src/view.rs           panning, zooming, the overview, bookmarks; the animations a frame steps
+src/zones.rs          named places on a tag's canvas: saved, gone to, drawn when zoomed out
+src/view.rs           panning, zooming, the overview, fitting windows, bookmarks; the animations a frame steps
 src/tags.rs           tags: which are in view, going from one to another
 src/focus.rs          the keyboard: which window has it, going to the next; its X11 window (which needs X input focus too)
 src/placement.rs      where new windows open
@@ -118,6 +119,7 @@ src/deco.rs               decoration shaders: rounded box/ring with gradients, s
 src/color.rs              what the numbers of a picture mean, and turning them into those of a monitor (unit-tested)
 src/icc.rs                ICC profiles of monitors and pictures, as tables for the GPU (unit-tested)
 src/color_management.rs   wp-color-management-v1: programs that say what theirs mean
+src/backdrop.rs           behind the canvas: the grid on it, and the user's background shader
 src/blur.rs               background blur: a pre-pass draws what is behind a window, dual Kawase filter, element under the window
 src/background_effect.rs  ext-background-effect: the parts that ask for blur
 src/picture.rs            `background-image`: a picture on the canvas

@@ -62,6 +62,7 @@ impl KeyBind {
                 | Action::MoveWindow(_)
                 | Action::MoveGroup(_)
                 | Action::ResizeWindow(_)
+                | Action::ResizeGroup(_)
                 | Action::ScaleWindow(_)
                 | Action::TileRatio(_)
                 | Action::SwitchWindows(_)
@@ -180,7 +181,7 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
         }
     }
     if let Some(dir) = wheel {
-        if matches!(action, Action::DragMove | Action::DragMoveGroup | Action::DragResize | Action::DragPan) {
+        if action.is_drag() {
             bail!("`{}` needs a mouse button to hold", act.name);
         }
         return Ok(Bind::Wheel(crate::wheel::WheelBind { mods, dir, action }));

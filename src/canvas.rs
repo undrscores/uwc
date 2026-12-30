@@ -81,6 +81,11 @@ impl Viewport {
         self.zoom = zx.min(zy).clamp(ZOOM_MIN, ZOOM_MAX);
         self.center_on((x + w / 2.0, y + h / 2.0), area);
     }
+
+    /// This zoom, with the middle of `area` staying where it is.
+    pub fn zoom_to(&mut self, zoom: f64, area: Area) {
+        self.set_zoom_at(zoom, (area.0 + area.2 / 2.0, area.1 + area.3 / 2.0));
+    }
 }
 
 /// Number of tags (workspaces); each has its own canvas and viewport.

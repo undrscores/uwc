@@ -250,6 +250,89 @@ fn bookmarks_remember_views_per_tag() {
 }
 
 #[test]
+fn zones_are_named_places_on_a_canvas() {
+    let config = "options { view-ms 0; view-history-ms 0; }\nzone \"mail\" { tag 2; position 5000 0; size 2000 1200 }";
+    let mut uwc = Uwc::start("zones", Some(config));
+    let view = |uwc: &mut Uwc| {
+        let s = uwc.state();
+        let v = &s["monitors"][0]["viewport"];
+        let tag = s["monitors"][0]["tags"].as_array().unwrap().iter().position(|t| t["active"] == true).unwrap() + 1;
+        (tag, num(&v["x"]), num(&v["y"]), num(&v["zoom"]))
+    };
+    // To its tag, and it fills the screen of 1000x600.
+    uwc.ok("zone goto mail");
+    assert_eq!(view(&mut uwc), (2, 5000.0, 0.0, 0.5));
+    // What the screen shows is a zone, whose name may have spaces.
+    uwc.ok("view 1");
+    uwc.ok("panto -300 40");
+    uwc.ok("zoom 2 0 0");
+    let saved = view(&mut uwc);
+    uwc.ok("zone save side project");
+    uwc.ok("home");
+    uwc.ok("view 3");
+    uwc.ok("action zone-goto \"side project\"");
+    assert_eq!(view(&mut uwc), saved);
+    uwc.ok("back");
+    assert_eq!(view(&mut uwc).0, 3, "going to one is a step in the history");
+    // One saved with the name of the config's goes over it, until it is removed.
+    uwc.ok("zone set 4 0 0 1000 600 mail");
+    let zones = |uwc: &mut Uwc| uwc.state()["zones"].clone();
+    let mail = zones(&mut uwc)[0].clone();
+    let want = serde_json::json!(
+        {"name": "mail", "tag": 4, "x": 0.0, "y": 0.0, "width": 1000.0, "height": 600.0, "saved": true}
+    );
+    assert_eq!(mail, want);
+    uwc.ok("zone remove mail");
+    assert_eq!((zones(&mut uwc)[0]["tag"].clone(), zones(&mut uwc)[0]["saved"].clone()), (2.into(), false.into()));
+    let no = uwc.cmd("zone remove mail");
+    assert!(no["error"].as_str().unwrap().contains("config"), "{no}");
+    assert!(uwc.cmd("zone goto mial")["error"].as_str().unwrap().contains("mail"));
+    for bad in
+        ["zone", "zone save", "zone goto", "zone set 1 0 0 10 10", "zone set 0 0 0 10 10 x", "zone set 1 0 0 0 10 x"]
+    {
+        assert!(uwc.cmd(bad)["error"].is_string(), "should refuse: {bad}");
+    }
+    // The saved ones are there again after a restart.
+    uwc.ok("session save");
+    let session = std::fs::read_to_string(uwc.dir.join("state/uwc/session.json")).unwrap();
+    assert!(session.contains("side project") && !session.contains("mail"), "{session}");
+}
+
+#[test]
+fn the_view_fits_a_window_or_all_that_hang_together() {
+    let mut uwc = Uwc::start("fit", Some("options { view-ms 0; move-ms 0; open-ms 0; fit-margin 50; }"));
+    let mut c = uwc.connect();
+    let _w: Vec<Window> = ["A", "B", "C"].iter().map(|t| c.window(t, 200, 100)).collect();
+    let s = uwc.wait("three", |s| s["windows"].as_array().unwrap().len() == 3);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    for (t, x, y) in [("A", 0, 0), ("B", 210, 0), ("C", 5000, 0)] {
+        uwc.ok(&format!("move {} {x} {y}", id(t)));
+    }
+    let view = |uwc: &mut Uwc| {
+        let v = uwc.state()["monitors"][0]["viewport"].clone();
+        (num(&v["x"]), num(&v["y"]), num(&v["zoom"]))
+    };
+    // 1000 px less 2 times 50, over 200.
+    uwc.ok(&format!("fit {}", id("A")));
+    assert_eq!(view(&mut uwc).2, 4.5);
+    assert_eq!(win(&uwc.state(), "A")["focused"], true);
+    uwc.ok(&format!("fit-group {}", id("B")));
+    let (x, y, zoom) = view(&mut uwc);
+    assert!((zoom - 900.0 / 410.0).abs() < 1e-9, "{zoom}");
+    let middle = (x + 500.0 / zoom, y + 300.0 / zoom);
+    assert!((middle.0 - 205.0).abs() < 0.5 && (middle.1 - 50.0).abs() < 0.5, "in the middle: {middle:?}");
+    // Not larger than life, and still in the middle.
+    uwc.ok("set fit-zoom-max 1");
+    uwc.ok("action fit-window");
+    assert_eq!(view(&mut uwc), (310.0 - 500.0, 50.0 - 300.0, 1.0));
+    assert!(uwc.cmd("fit 9999")["error"].is_string());
+    // The overview does not blow up what is small either.
+    uwc.ok(&format!("move {} 420 0", id("C")));
+    uwc.ok("overview");
+    assert_eq!(view(&mut uwc).2, 1.0);
+}
+
+#[test]
 fn zoomed_windows_are_asked_to_render_sharper() {
     let mut uwc = Uwc::start("sharp-zoom", Some("options { zoom-settle-ms 60 }"));
     let mut c = uwc.connect();

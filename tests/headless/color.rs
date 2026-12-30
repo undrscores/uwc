@@ -380,6 +380,17 @@ fn a_monitor_in_hdr_mode() {
     uwc.ok("hdr-white HEADLESS-1 900");
     hdr(&mut uwc, serde_json::json!({"white": 900.0, "peak": 900.0}));
     assert!(uwc.cmd("hdr-white HEADLESS-9 200")["error"].is_string());
+    // What was set while running outlives a config that is read again for something else...
+    uwc.ok("hdr-white HEADLESS-1 280");
+    let config = "monitor \"HEADLESS-1\" { hdr-white 250 }\noptions { pan-step 100 }";
+    std::fs::write(uwc.dir.join("config.kdl"), config).unwrap();
+    uwc.ok("reload");
+    assert_eq!(uwc.cmd("get pan-step")["value"], 100.0);
+    hdr(&mut uwc, serde_json::json!({"white": 280.0, "peak": 812.0}));
+    // ... but not one that says something new about it.
+    std::fs::write(uwc.dir.join("config.kdl"), "monitor \"HEADLESS-1\" { hdr-white 260 }").unwrap();
+    uwc.ok("reload");
+    hdr(&mut uwc, serde_json::json!({"white": 260.0, "peak": 812.0}));
     uwc.ok("hdr HEADLESS-1 off");
     hdr(&mut uwc, Value::Null);
     let config = "monitor \"HEADLESS-1\" { hdr true }\nmonitor \"HEADLESS-2\" { hdr; hdr-peak 600 }";

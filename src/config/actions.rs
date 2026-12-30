@@ -69,11 +69,14 @@ pub enum Action {
     MoveWindow(Dir),
     MoveGroup(Dir),
     ResizeWindow(Dir),
+    ResizeGroup(Dir),
     PanView(Dir),
     Zoom(f64),
     ZoomReset,
     CenterWindow,
     FitWindow,
+    /// With the windows next to it (group.rs).
+    FitGroup,
     ToggleOverview,
     /// Take the keyboard back from a client that inhibited the shortcuts (works while inhibited).
     ToggleShortcutsInhibit,
@@ -117,15 +120,24 @@ pub enum Action {
     /// 0-based slot.
     BookmarkSave(usize),
     BookmarkGoto(usize),
+    ZoneSave(String),
+    ZoneGoto(String),
     DragMove,
     /// With the windows next to it (group.rs).
     DragMoveGroup,
     DragResize,
+    DragResizeGroup,
     DragPan,
     SwitchVt(i32),
 }
 
 impl Action {
+    /// It goes on for as long as a mouse button is down.
+    pub fn is_drag(&self) -> bool {
+        use Action as A;
+        matches!(self, A::DragMove | A::DragMoveGroup | A::DragResize | A::DragResizeGroup | A::DragPan)
+    }
+
     /// One written on a line, as in a bind: `focus-direction "left"`. For the control socket, so not the ones that run
     /// a program or type into one (docs/SECURITY.md), or need a mouse button.
     pub fn from_line(line: &str) -> Result<Action> {
@@ -142,7 +154,7 @@ impl Action {
             Action::ToggleApp { command, .. } if !command.is_empty() => {
                 bail!("`toggle-app` takes no command here, only the app-id: programs are started from the config")
             }
-            Action::DragMove | Action::DragMoveGroup | Action::DragResize | Action::DragPan => {
+            a if a.is_drag() => {
                 bail!("`{}` needs a mouse button", n.name)
             }
             _ => Ok(action),
@@ -178,11 +190,13 @@ pub const ACTIONS: &[&str] = &[
     "move-window",
     "move-group",
     "resize-window",
+    "resize-group",
     "pan-view",
     "zoom",
     "zoom-reset",
     "center-window",
     "fit-window",
+    "fit-group",
     "toggle-overview",
     "toggle-shortcuts-inhibit",
     "jump-hints",
@@ -210,9 +224,12 @@ pub const ACTIONS: &[&str] = &[
     "scale-window-reset",
     "bookmark-save",
     "bookmark-goto",
+    "zone-save",
+    "zone-goto",
     "drag-move",
     "drag-move-group",
     "drag-resize",
+    "drag-resize-group",
     "drag-pan",
     "switch-vt",
 ];
@@ -296,6 +313,7 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
         "move-window" => Action::MoveWindow(dir()?),
         "move-group" => Action::MoveGroup(dir()?),
         "resize-window" => Action::ResizeWindow(dir()?),
+        "resize-group" => Action::ResizeGroup(dir()?),
         "pan-view" => Action::PanView(dir()?),
         "zoom" => {
             let z = args.first().and_then(Val::as_num).ok_or_else(|| anyhow!("zoom needs a factor"))?;
@@ -304,6 +322,7 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
         "zoom-reset" => Action::ZoomReset,
         "center-window" => Action::CenterWindow,
         "fit-window" => Action::FitWindow,
+        "fit-group" => Action::FitGroup,
         "toggle-overview" => Action::ToggleOverview,
         "toggle-shortcuts-inhibit" => Action::ToggleShortcutsInhibit,
         "jump-hints" => Action::JumpHints,
@@ -375,9 +394,19 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
                 Action::BookmarkGoto(b as usize - 1)
             }
         }
+        "zone-save" | "zone-goto" => {
+            let name = strs()?.into_iter().next().filter(|s| !s.trim().is_empty());
+            let name = name.ok_or_else(|| anyhow!("{} needs the name of a zone", n.name))?;
+            if n.name == "zone-save" {
+                Action::ZoneSave(name)
+            } else {
+                Action::ZoneGoto(name)
+            }
+        }
         "drag-move" => Action::DragMove,
         "drag-move-group" => Action::DragMoveGroup,
         "drag-resize" => Action::DragResize,
+        "drag-resize-group" => Action::DragResizeGroup,
         "drag-pan" => Action::DragPan,
         "switch-vt" => {
             let vt = args.first().and_then(Val::as_num).ok_or_else(|| anyhow!("switch-vt needs a number"))?;

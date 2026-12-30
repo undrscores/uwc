@@ -109,9 +109,33 @@ impl Uwc {
         } else if let Some(first) = rects.first() {
             let all = rects.iter().fold(*first, |a, r| a.merge(*r));
             let before = m.target_viewport(tagset);
-            self.with_viewport_eased(|v, _| v.fit((all.loc.x, all.loc.y, all.size.w, all.size.h), screen, 60.0));
+            let margin = self.config.fit_margin;
+            self.with_viewport_eased(|v, _| {
+                v.fit((all.loc.x, all.loc.y, all.size.w, all.size.h), screen, margin);
+                // Few or small windows are not blown up to fill the screen: this is for seeing more, not less.
+                v.zoom_to(v.zoom.min(1.0), screen);
+            });
             self.monitors[cur].overview = Some(before);
         }
+    }
+
+    /// The view goes to the window (`group`: and everything that hangs together with it), as large as the screen has
+    /// room for with `fit-margin` around it, but not larger than `fit-zoom-max`.
+    pub fn fit_window(&mut self, id: u32, group: bool) {
+        let Some(i) = self.client_index(id) else { return };
+        let m = self.mon_of(&self.clients[i]);
+        // Pinned and fullscreen windows are on screen as they are.
+        if !self.place_on(m, &self.clients[i], &Fx::REST).on_canvas {
+            return;
+        }
+        let along = if group { self.group_of(id) } else { Vec::new() };
+        let rects = along.iter().filter_map(|&id| self.client_index(id)).map(|i| self.clients[i].rect());
+        let r = rects.fold(self.clients[i].rect(), Rectangle::merge);
+        let (margin, most) = (self.config.fit_margin, self.config.fit_zoom_max);
+        self.with_viewport_eased_on(m, |v, area| {
+            v.fit((r.loc.x, r.loc.y, r.size.w, r.size.h), area, margin);
+            v.zoom_to(v.zoom.min(most), area);
+        });
     }
 
     /// Remember the view of the tag in use as bookmark `n` (0-based).

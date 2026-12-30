@@ -199,7 +199,7 @@ impl Uwc {
         let back = p.before == want && p.fade < 1.0;
         p.before = std::mem::replace(&mut p.now, want);
         p.fade = if back { 1.0 - p.fade } else { 0.0 };
-        if self.config.layer_ms <= 0.0 {
+        if self.config.deco.layer_ms <= 0.0 {
             (p.fade, p.before) = (1.0, None);
         }
         self.begin_anim();
@@ -214,7 +214,7 @@ impl Uwc {
             return false;
         }
         let p = &mut self.pictures;
-        p.fade = (p.fade + dt * 1000.0 / self.config.layer_ms.max(1.0)).min(1.0);
+        p.fade = (p.fade + dt * 1000.0 / self.config.deco.layer_ms.max(1.0)).min(1.0);
         if p.fade >= 1.0 {
             p.before = None;
             self.pictures_refresh();

@@ -443,6 +443,8 @@ impl Uwc {
         // The monitor the pointer is on, the way bars pick theirs.
         let selmon = self.monitors.get(self.cur).map(|m| m.output.name()).unwrap_or_default();
         P::Event::State {
+            protocol: P::PROTOCOL,
+            zones: self.zones().into_iter().map(|(zone, saved)| P::Zone { zone, saved }).collect(),
             selmon,
             config_error: self.config_file.error.clone(),
             config_rev: self.config_file.rev,
@@ -596,6 +598,16 @@ impl Uwc {
                     return Err(format!("bookmark {} is not set on this tag", n + 1));
                 }
             }
+            R::Fit(w, group) => {
+                self.focus_client(Some(w));
+                self.fit_window(w, group);
+            }
+            R::Zone(z) => match z {
+                P::ZoneCmd::Save(name) => self.zone_save(&name)?,
+                P::ZoneCmd::Goto(name) => self.zone_goto(&name)?,
+                P::ZoneCmd::Remove(name) => self.zone_remove(&name)?,
+                P::ZoneCmd::Set(zone) => self.zone_set(zone)?,
+            },
             R::Pan(dx, dy) => self.pan_canvas(dx, dy),
             R::Layout(n) => {
                 if n.is_some_and(|n| n >= self.kb.layout.2) {

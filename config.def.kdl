@@ -84,8 +84,8 @@ options {
     // which stays where it is. For a rule: rule { match app-id="firefox"; windowed-fullscreen true }. By hand, for any
     // window: Mod+Shift+E. Mod+E still makes a window really fullscreen.
     windowed-fullscreen false
-    // uwm's `grid` (a grid drawn on the canvas) is accepted so uwm themes load, and ignored: draw the
-    // canvas grid with background-shader (see shaders/) and snap windows to it with snap-grid.
+    // uwm's `grid` is accepted so uwm themes load, and ignored: background-grid draws one (below), snap-grid snaps
+    // windows to it.
     // grid 32 "#1a1b26"
     // Border gradients replace the border / focus color: 2 to 6 colors, angle in CSS degrees
     // (0 = first color at the bottom, last at the top; 90 = first at the left; the default).
@@ -119,6 +119,11 @@ options {
     background-image-mode "tile"
     background-image-scale 1
     background-image-parallax 1
+    // A grid on the canvas, so you see how far you pan and zoom: "dots", "crosses", "lines" or "none". Its points are
+    // this many canvas px apart; zoomed out far, more and more of them are left out. Over the shader and the picture.
+    background-grid "none"
+    background-grid-size 64
+    background-grid-color "#ffffff20"
     // All of these can be changed live over IPC:  set focus-gradient "#ff0000" "#0000ff" angle=45
     pan-step 200                // canvas px for the pan-view action
     open-ms 160                 // a new window fades in and grows from open-scale over this long; 0 = appears at once
@@ -176,6 +181,13 @@ options {
     // Not uwm's option.
     offscreen-marks "all"
     offscreen-mark-size 4       // how thick, in screen px
+    offscreen-mark-color ""     // one color for them all (those that want attention stay urgent-color); "" = that of the border
+    // Zones are named places on the canvas (`zone "mail" { ... }` below, or zone-save). Zoomed out further than this
+    // they show, with their outline and name; 0 = never, 100 = always.
+    zone-below-zoom 0.4
+    zone-color "#ffffff40"
+    fit-margin 40               // fit-window, fit-group and the overview leave this many screen px around the windows
+    fit-zoom-max 8              // ... and fit-window and fit-group zoom in at most this far; 1 = never larger than life
     show-config-errors true     // what is wrong with the config (or a shader) in a box at the top of the screen, until it is fixed or clicked away
     show-key-mode true          // the name of the key mode in use (enter-mode) at the bottom of the screen
     message-scale 2             // size of those messages, in screen px per font pixel
@@ -244,7 +256,8 @@ options {
 //     hdr                        // HDR mode (`uwc msg hdr OUTPUT on`, the action toggle-hdr): films and games that
 //                                // are made for it get their brightest parts, the rest looks as it did. New, and
 //                                // not tried on a real monitor yet
-//     hdr-white 203              // how bright white is in it, in cd/m² (40-10000): the brightness of your desktop
+//     hdr-white 203              // how bright white is in it, in cd/m² (40-10000): the brightness of your desktop.
+//                                // Set while running (`uwc msg hdr-white OUTPUT 250`) it stays until you change it here
 //     hdr-peak 1000              // the brightest it can, if the monitor does not say or is wrong about it
 //     icc "~/monitor.icc"        // the ICC profile of this monitor, e.g. from measuring it with DisplayCAL or from its
 //                                // maker: colors are what they are meant to be, and a monitor with a wide gamut
@@ -310,7 +323,7 @@ options {
 // - Bars, menus and notifications have rules too, with `match namespace="waybar"` (a glob; `uwc msg state` has the
 //   names, in "layers") or `match layer="top"` (background, bottom, top, overlay). They get nothing from the options
 //   above by themselves; a rule can set opacity, corner-radius, border-width / -color / -gradient, shadow-*,
-//   backdrop-color, blur-* and hide-from-capture (they are left out of captures then).
+//   backdrop-color, blur-*, layer-ms (how long they fade) and hide-from-capture (they are left out of captures then).
 //
 // rule {
 //     match namespace="waybar"
@@ -329,6 +342,14 @@ options {
 //     match focused=false
 //     exclude app-id="mpv"
 //     inactive-opacity 0.85
+// }
+
+// Named places on a tag's canvas. The action zone-goto "mail" (and `uwc msg zone goto mail`) goes there: to its tag, and
+// it fills the screen. zone-save "mail" makes what the screen shows now a zone; those are kept with the session.
+// zone "mail" {
+//     tag 2                      // 1 if left out
+//     position 0 0               // canvas px of its top-left corner
+//     size 2560 1440
 // }
 
 // Hot zones: an action when the pointer rests in a screen corner or edge (corners and edges are of the whole
@@ -429,6 +450,7 @@ binds {
     Mod+Shift+Escape { toggle-shortcuts-inhibit; }
     Mod+C { center-window; }
     Mod+M { fit-window; }
+    Mod+Alt+M { fit-group; }            // with the windows next to it (group-gap)
     Mod+E { toggle-fullscreen; }
     Mod+Shift+E { toggle-windowed-fullscreen; } // the program thinks it is fullscreen, its window stays as it is
     Mod+Shift+M { toggle-maximize; }    // fill what the screen shows, under the bar; again: back to where it was
@@ -547,6 +569,7 @@ binds {
     Mod+Shift+MouseLeft { drag-move-group; }    // with the windows next to it (group-gap); move-group "left" does it with keys
     Mod+MouseMiddle { drag-pan; }
     Mod+MouseRight { drag-resize; }     // by the corner nearest to the pointer; the opposite one stays
+    Mod+Shift+MouseRight { drag-resize-group; } // the whole block it is in, gaps as they are; resize-group "left" does it with keys
     // Scrolling: WheelUp, WheelDown, WheelLeft and WheelRight take any action, once per notch (or 50 px on a touchpad).
     // `cycle-tag "next" "used"` skips the tags without windows.
     Mod+Shift+WheelUp { cycle-tag "previous"; }

@@ -45,6 +45,10 @@ impl Uwc {
                 let (v, s) = (d.vec(), self.config.move_step);
                 self.move_group(v.0 * s, v.1 * s);
             }
+            Action::ResizeGroup(d) => {
+                let (v, s) = (d.vec(), self.config.move_step);
+                self.resize_group(v.0 * s, v.1 * s);
+            }
             Action::MoveWindow(d) => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let v = d.vec();
@@ -89,9 +93,23 @@ impl Uwc {
                 }
             }
             Action::FitWindow => {
-                if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
-                    let r = self.clients[i].rect();
-                    self.with_viewport_eased(|v, s| v.fit((r.loc.x, r.loc.y, r.size.w, r.size.h), s, 40.0));
+                if let Some(id) = self.focus {
+                    self.fit_window(id, false);
+                }
+            }
+            Action::FitGroup => {
+                if let Some(id) = self.focus {
+                    self.fit_window(id, true);
+                }
+            }
+            Action::ZoneSave(name) => {
+                if let Err(e) = self.zone_save(name) {
+                    tracing::warn!("zone-save: {e}");
+                }
+            }
+            Action::ZoneGoto(name) => {
+                if let Err(e) = self.zone_goto(name) {
+                    tracing::warn!("zone-goto: {e}");
                 }
             }
             Action::ToggleOverview => self.toggle_overview(),
@@ -172,7 +190,11 @@ impl Uwc {
                 self.bookmark_goto(*n);
             }
             // Mouse-only actions are handled where the button press is.
-            Action::DragMove | Action::DragMoveGroup | Action::DragResize | Action::DragPan => {}
+            Action::DragMove
+            | Action::DragMoveGroup
+            | Action::DragResize
+            | Action::DragResizeGroup
+            | Action::DragPan => {}
             Action::SwitchVt(vt) => self.backend.switch_vt(*vt),
         }
     }

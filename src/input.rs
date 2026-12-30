@@ -511,6 +511,10 @@ impl Uwc {
                 let (dx, dy) = delta(start, zooms(self, id).1);
                 self.drag_resize(id, orig, edges, dx, dy);
             }
+            Drag::ResizeGroup { start, edges, zoom } => {
+                let (dx, dy) = delta(start, zoom);
+                self.drag_resize_group(edges, dx, dy);
+            }
             Drag::TileResize { id, region, start, ratio0, zoom } => {
                 self.tile_resize_to(region, id, ratio0, (pos.x - start.x) / zoom.max(1e-6));
             }
@@ -573,7 +577,7 @@ impl Uwc {
         match drag {
             Drag::Move { id, .. } => self.tile_drop(id),
             Drag::Resize { id, .. } => self.end_resize(id),
-            Drag::Pan | Drag::TileResize { .. } => {}
+            Drag::Pan | Drag::TileResize { .. } | Drag::ResizeGroup { .. } => {}
         }
         self.drag.by_finger = false;
         // The alignment lines go with the drag.
@@ -639,11 +643,15 @@ impl Uwc {
                         return;
                     }
                 }
-                Some(Action::DragResize) => {
+                Some(a @ (Action::DragResize | Action::DragResizeGroup)) => {
                     if let Some(id) = under.map(|i| self.clients[i].id) {
                         self.focus_client(Some(id));
                         if let Some(i) = self.client_index(id) {
-                            self.begin_resize(i, None);
+                            if a == Action::DragResizeGroup {
+                                self.begin_resize_group(i);
+                            } else {
+                                self.begin_resize(i, None);
+                            }
                         }
                         return;
                     }

@@ -122,6 +122,7 @@ fn random_text_never_crashes_the_parsers() {
         "open",
         "tag",
         "hot-zones",
+        "zone",
         "hooks",
         "input",
         "keyboard",
@@ -421,7 +422,7 @@ fn mod_key_option_changes_mod() {
 #[test]
 fn the_examples_in_the_default_config_work() {
     // The sections in comments, taken out of them: from `// name ... {` to `// }`.
-    let sections = ["monitor", "input", "rule", "hot-zones", "tag", "hooks", "startup", "environment"];
+    let sections = ["monitor", "input", "rule", "zone", "hot-zones", "tag", "hooks", "startup", "environment"];
     let mut lines = DEFAULT_CONFIG.lines();
     let mut found = Vec::new();
     while let Some(line) = lines.next() {

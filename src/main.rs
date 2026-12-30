@@ -3,6 +3,7 @@
 
 mod actions;
 mod activation;
+mod backdrop;
 mod backend;
 mod background_effect;
 mod bindlist;
@@ -100,6 +101,7 @@ mod widgets;
 mod windowed;
 mod workspace;
 mod xwayland;
+mod zones;
 
 use std::{path::PathBuf, time::Duration};
 

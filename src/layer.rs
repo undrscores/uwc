@@ -258,7 +258,7 @@ impl Uwc {
             });
         drop(map);
         if let Some(d) = layer.user_data().get::<Drawn>() {
-            if mapped && !d.mapped.replace(mapped) && self.config.layer_ms > 0.0 {
+            if mapped && !d.mapped.replace(mapped) && self.deco_for_layer(&layer).layer_ms > 0.0 {
                 if !self.anim_running() {
                     self.begin_anim();
                 }
@@ -354,7 +354,8 @@ impl Uwc {
     /// draw it with (headless), or the program took its picture away already.
     fn layer_ghost(&mut self, l: &LayerSurface, m: usize, geo: Rectangle<i32, Logical>) -> Option<Ghost> {
         let shown = with_buffer(l.wl_surface()) && !geo.is_empty() && !self.is_locked();
-        if self.config.layer_ms <= 0.0 || !shown {
+        let deco = self.deco_for_layer(l);
+        if deco.layer_ms <= 0.0 || !shown {
             return None;
         }
         let k = self.output_of(m)?.current_scale().fractional_scale();
@@ -364,7 +365,6 @@ impl Uwc {
             crate::capture::render_to_memory(r, &els, px, k)
         })?;
         let drawn = l.user_data().get::<Drawn>()?;
-        let deco = self.deco_for_layer(l);
         let blur = if deco.blur_radius > 0.0 {
             Some(WindowBlur { key: drawn.blur_key, radius: deco.blur_radius, parts: None })
         } else {
@@ -382,12 +382,12 @@ impl Uwc {
             fullscreen: false,
             fs_mon: m,
             plane: Plane::Layer(l.layer()),
+            fade_ms: deco.layer_ms,
             deco,
             focused: false,
             alpha: drawn.fade.get(),
             scale_fx: 1.0,
             shrink_to: 1.0,
-            fade_ms: self.config.layer_ms,
             deco_ids: std::array::from_fn(|_| Id::new()),
             blur,
         })
@@ -404,9 +404,10 @@ impl Uwc {
         if !self.layers_fading() {
             return false;
         }
-        let k = (-dt / (self.config.layer_ms / 1000.0 / 4.0).max(1e-4)).exp();
         for m in &self.monitors {
-            for d in layer_map_for_output(&m.output).layers().filter_map(|l| l.user_data().get::<Drawn>()) {
+            for l in layer_map_for_output(&m.output).layers() {
+                let Some(d) = l.user_data().get::<Drawn>().filter(|d| d.fade.get() < 1.0) else { continue };
+                let k = (-dt / (self.deco_for_layer(l).layer_ms / 1000.0 / 4.0).max(1e-4)).exp();
                 let left = (1.0 - d.fade.get()) * k;
                 d.fade.set(if left < 0.01 { 1.0 } else { 1.0 - left });
             }

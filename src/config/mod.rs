@@ -37,6 +37,8 @@ pub struct ConfigFile {
     pub rev: u32,
     /// Rules added over IPC (`rule { ... }`), until the next reload.
     pub ipc_rules: Vec<crate::rules::Rule>,
+    /// The monitors as the file has them, whatever was changed over IPC since.
+    pub monitors: Vec<MonitorConfig>,
 }
 
 pub const DEFAULT_CONFIG: &str = include_str!("../../config.def.kdl");
@@ -75,8 +77,6 @@ pub struct Config {
     /// The `vars` of the file, so IPC `set` can use them too.
     pub vars: HashMap<String, String>,
     pub pan_step: f64,
-    /// How long bars, launchers and notifications take to fade in and out.
-    pub layer_ms: f64,
     /// How much windows that glide or grow swing past where they are going: 0 not at all, 1 a lot.
     pub bounce: f64,
     /// How long eased view moves (pan keys, centre, fit, bookmarks, home) take; 0 = jump.
@@ -114,6 +114,12 @@ pub struct Config {
     pub offscreen_marks: crate::marks::Which,
     /// Screen px.
     pub offscreen_mark_size: f64,
+    /// `None`: that of the window's border.
+    pub offscreen_mark_color: Option<Color>,
+    pub zone_below_zoom: f64,
+    pub zone_color: Color,
+    pub fit_margin: f64,
+    pub fit_zoom_max: f64,
     /// Screen px per font px of uwc's own messages (notice.rs).
     pub message_scale: f64,
     pub show_config_errors: bool,
@@ -166,6 +172,9 @@ pub struct Config {
     pub background_image_mode: crate::picture::Mode,
     pub background_image_scale: f64,
     pub background_image_parallax: f64,
+    pub background_grid: crate::backdrop::Grid,
+    pub background_grid_size: f64,
+    pub background_grid_color: Color,
     /// Remember the canvas (views, window layouts) across restarts.
     pub session_restore: bool,
     /// Run Xwayland so X11 apps work (real sessions only).
@@ -188,6 +197,7 @@ pub struct Config {
     pub environment: Vec<(String, Option<String>)>,
     /// `hot-zones { top-left { action; } ... }`.
     pub hot_zones: Vec<(crate::hotzones::Zone, Action)>,
+    pub zones: Vec<crate::zones::Zone>,
     pub hot_zone_size: f64,
     pub per_window_layout: bool,
     pub hot_zone_delay_ms: f64,
@@ -307,6 +317,11 @@ impl Config {
             wake_on_input: true,
             offscreen_marks: crate::marks::Which::All,
             offscreen_mark_size: 4.0,
+            offscreen_mark_color: None,
+            zone_below_zoom: 0.4,
+            zone_color: [1.0, 1.0, 1.0, 0.25],
+            fit_margin: 40.0,
+            fit_zoom_max: crate::canvas::ZOOM_MAX,
             message_scale: 2.0,
             show_config_errors: true,
             show_key_mode: true,
@@ -314,7 +329,6 @@ impl Config {
             open_ms: 160.0,
             open_scale: 0.92,
             bounce: 0.0,
-            layer_ms: 120.0,
             move_ms: 140.0,
             tag_ms: 140.0,
             close_ms: 160.0,
@@ -342,6 +356,9 @@ impl Config {
             background_image_mode: crate::picture::Mode::Tile,
             background_image_scale: 1.0,
             background_image_parallax: 1.0,
+            background_grid: crate::backdrop::Grid::None,
+            background_grid_size: 64.0,
+            background_grid_color: [1.0, 1.0, 1.0, 0.125],
             session_restore: true,
             xwayland: true,
             dir: path.and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_default(),
@@ -355,6 +372,7 @@ impl Config {
             startup: Vec::new(),
             environment: Vec::new(),
             hot_zones: Vec::new(),
+            zones: Vec::new(),
             hot_zone_size: 2.0,
             per_window_layout: false,
             hot_zone_delay_ms: 250.0,
@@ -378,6 +396,13 @@ impl Config {
                         self.hot_zones.retain(|(h, _)| *h != zone);
                         self.hot_zones.push((zone, action));
                     }
+                }
+            }
+            "zone" => {
+                let zone = crate::zones::Zone::parse(n).with_context(|| format!("zone (line {})", n.line));
+                if let Some(zone) = wrong.unless(zone) {
+                    self.zones.retain(|z| z.name != zone.name);
+                    self.zones.push(zone);
                 }
             }
             "tag" => {
@@ -454,6 +479,7 @@ impl Config {
                     "rule",
                     "hooks",
                     "hot-zones",
+                    "zone",
                     "startup",
                     "environment",
                     "include",
@@ -492,9 +518,9 @@ impl Config {
             return Ok(());
         }
         // uwm's `grid` (a grid drawn on the canvas): accepted so uwm themes load as a whole; uwc
-        // draws the canvas grid with a background-shader (see shaders/) and snaps with snap-grid.
+        // draws one with background-grid and snaps with snap-grid.
         if n.name == "grid" {
-            tracing::debug!("ignoring uwm's `grid` option (line {}); use background-shader / snap-grid", n.line);
+            tracing::debug!("ignoring uwm's `grid` option (line {}); use background-grid / snap-grid", n.line);
             return Ok(());
         }
         let names = DECO.iter().map(|o| o.name).chain(GLOBAL.iter().map(|o| o.name));

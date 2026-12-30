@@ -43,7 +43,6 @@ impl ClientData for ClientState {
 
 /// Ids of the drawn elements there is only one of.
 pub struct Ids {
-    pub background: Id,
     /// The rect behind a fullscreen window (`fullscreen-bg`).
     pub fullscreen_bg: Id,
 }
@@ -76,6 +75,8 @@ pub struct Uwc {
     pub shaders: crate::deco::UserShaders,
     pub color: crate::color_management::ColorManagement,
     pub blur: crate::blur::Blur,
+    pub backdrop: crate::backdrop::Backdrop,
+    pub zones: crate::zones::Zones,
     pub pacing: crate::presentation::Pacing,
     pub away: crate::monitors::Away,
     pub outputs: crate::output_management::Outputs,
@@ -207,7 +208,13 @@ impl Uwc {
             captures: crate::capture::Captures::new(&dh),
             buffers: Default::default(),
             session: Default::default(),
-            config_file: crate::config::ConfigFile { path: config_path, error: None, rev: 1, ipc_rules: Vec::new() },
+            config_file: crate::config::ConfigFile {
+                path: config_path,
+                error: None,
+                rev: 1,
+                ipc_rules: Vec::new(),
+                monitors: config.monitors.clone(),
+            },
             pointer_look: crate::cursor::Look::new(&config),
             drag: Default::default(),
             buttons: Default::default(),
@@ -218,11 +225,13 @@ impl Uwc {
             color: Default::default(),
             shaders: Default::default(),
             blur: Default::default(),
+            backdrop: Default::default(),
+            zones: Default::default(),
             pacing: Default::default(),
             away: Default::default(),
             outputs: Default::default(),
             dnd: Default::default(),
-            ids: Ids { background: Id::new(), fullscreen_bg: Id::new() },
+            ids: Ids { fullscreen_bg: Id::new() },
             stamps: Stamps { next_id: 1, uses: 0, minimized: 0 },
             globals,
             start_time: Instant::now(),
@@ -636,6 +645,7 @@ impl Uwc {
                 // A mode that is gone could not be left with the keys it had.
                 self.keys_reset();
                 self.config_file.ipc_rules.clear();
+                self.hdr_keep(&before);
                 // Shader files may have changed (saving one is what reloaded the config).
                 self.shaders.programs.clear();
                 self.shaders.errors.clear();

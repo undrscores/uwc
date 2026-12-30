@@ -61,7 +61,7 @@ impl Edges {
     }
 
     /// The size after the pointer moved by `(dx, dy)`.
-    fn apply(self, orig: Size<i32, Logical>, dx: f64, dy: f64) -> (i32, i32) {
+    pub fn apply(self, orig: Size<i32, Logical>, dx: f64, dy: f64) -> (i32, i32) {
         let along = |neg: bool, pos: bool, d: f64| match (neg, pos) {
             (true, _) => -d.round() as i32,
             (_, true) => d.round() as i32,
@@ -220,7 +220,7 @@ impl Uwc {
     pub fn drag_cursor(&self) -> Option<CursorIcon> {
         Some(match self.drag.what? {
             Drag::Move { .. } | Drag::Pan => CursorIcon::Grabbing,
-            Drag::Resize { edges, .. } => edges.cursor(),
+            Drag::Resize { edges, .. } | Drag::ResizeGroup { edges, .. } => edges.cursor(),
             Drag::TileResize { .. } => CursorIcon::EwResize,
         })
     }

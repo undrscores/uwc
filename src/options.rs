@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     activation::FocusOn,
+    backdrop::Grid,
     capture::Dmabufs,
     config::{parse_color, range, Color, Config, Gradient, ModKey},
     kdl::{Node, Val},
@@ -109,6 +110,19 @@ impl OptValue for Color {
     }
 }
 
+/// A color that can be left out: "".
+impl OptValue for Option<Color> {
+    fn parse(n: &Node, vars: &Vars, r: Option<(f64, f64)>) -> Result<Self> {
+        if first(n)?.as_str() == Some("") {
+            return Ok(None);
+        }
+        Color::parse(n, vars, r).map(Some)
+    }
+    fn json(&self) -> Value {
+        self.as_ref().map_or(json!(""), OptValue::json)
+    }
+}
+
 impl OptValue for Option<Gradient> {
     fn parse(n: &Node, vars: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         parse_gradient(n, vars)
@@ -153,6 +167,7 @@ words!(Which: "all" => Which::All, "urgent" => Which::Urgent, "off" => Which::Of
 words!(FocusOn: "input" => FocusOn::Input, "always" => FocusOn::Always, "never" => FocusOn::Never);
 words!(Offer: "all" => Offer::All, "tag" => Offer::Tag);
 words!(Tearing: "off" => Tearing::Off, "asked" => Tearing::Asked, "on" => Tearing::On);
+words!(Grid: "none" => Grid::None, "dots" => Grid::Dots, "crosses" => Grid::Crosses, "lines" => Grid::Lines);
 words!(Mode: "tile" => Mode::Tile, "once" => Mode::Once, "fill" => Mode::Fill);
 words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
 
@@ -247,6 +262,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "tearing" => tearing,
     "swallow" => swallow,
     "windowed-fullscreen" => windowed_fullscreen,
+    "layer-ms" => layer_ms (0, 5000),
 );
 
 /// Everything else in the `options` block.
@@ -286,6 +302,11 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "title-scale" => title_scale (1, 12),
     "offscreen-marks" => offscreen_marks,
     "offscreen-mark-size" => offscreen_mark_size (1, 100),
+    "offscreen-mark-color" => offscreen_mark_color,
+    "zone-below-zoom" => zone_below_zoom (0, 100),
+    "zone-color" => zone_color,
+    "fit-margin" => fit_margin (0, 1000),
+    "fit-zoom-max" => fit_zoom_max (0.05, 8),
     "message-scale" => message_scale (1, 12),
     "show-config-errors" => show_config_errors,
     "show-key-mode" => show_key_mode,
@@ -293,7 +314,6 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "open-ms" => open_ms (0, 5000),
     "open-scale" => open_scale (0.1, 1),
     "move-ms" => move_ms (0, 5000),
-    "layer-ms" => layer_ms (0, 5000),
     "bounce" => bounce (0, 1),
     "tag-ms" => tag_ms (0, 5000),
     "close-ms" => close_ms (0, 5000),
@@ -321,6 +341,9 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "background-image-mode" => background_image_mode,
     "background-image-scale" => background_image_scale (0.01, 100),
     "background-image-parallax" => background_image_parallax (0, 2),
+    "background-grid" => background_grid,
+    "background-grid-size" => background_grid_size (4, 10000),
+    "background-grid-color" => background_grid_color,
     "session-restore" => session_restore,
     "xwayland" => xwayland,
 );

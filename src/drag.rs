@@ -20,6 +20,8 @@ pub struct Dragging {
     pub by_finger: bool,
     /// The windows that move along with the one being dragged.
     pub along: crate::group::Along,
+    /// The windows that are resized as one, as they were when that began.
+    pub group: crate::group::Group,
     /// `drag_motion` is running (see `pointer_motion_to`).
     pub in_motion: bool,
     /// Alignment lines drawn while a window is dragged (snap.rs).
@@ -44,6 +46,12 @@ pub enum Drag {
         start: Point<f64, Logical>,
         orig: Size<i32, Logical>,
         edges: crate::resize::Edges,
+    },
+    /// Every window of `Dragging::group`; `zoom` is that of the view.
+    ResizeGroup {
+        start: Point<f64, Logical>,
+        edges: crate::resize::Edges,
+        zoom: f64,
     },
     Pan,
     /// Resizing a tile moves its region's main split, or changes its own share of a row: `ratio0` is what that was

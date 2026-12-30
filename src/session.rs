@@ -141,6 +141,9 @@ pub struct Session {
     /// Per tag, `None` when nothing is tiled there. Absent in sessions written before it existed.
     #[serde(default)]
     pub tiling: Vec<Option<SavedTiling>>,
+    /// The zones saved while running (zones.rs).
+    #[serde(default)]
+    pub zones: Vec<crate::zones::Zone>,
     pub windows: Vec<SavedWindow>,
 }
 
@@ -260,6 +263,7 @@ impl Uwc {
                     })
                 })
                 .collect(),
+            zones: self.zones_saved().to_vec(),
             windows: windows.into_iter().map(|(_, w)| w).collect(),
         }
     }
@@ -353,6 +357,7 @@ impl Uwc {
             t.state.widths = widths.map(|&(w, s)| (STAND_INS + w as u32, share(s))).collect();
         }
         tracing::info!("session: {} remembered windows from {}", s.windows.len(), path.display());
+        self.zones_load(s.zones);
         self.session.pool = s.windows;
         for (i, w) in self.session.pool.iter_mut().enumerate() {
             w.stand_in = STAND_INS + i as u32;
@@ -446,6 +451,7 @@ mod tests {
                     widths: vec![(0, 0.75)],
                 }),
             ],
+            zones: vec![crate::zones::Zone::new("mail", 2, (0.0, 0.5), (800.0, 600.0)).unwrap()],
             windows: vec![w("foot", "a")],
         };
         let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();

@@ -402,6 +402,8 @@ pub struct Shaders {
     pub tweak: Option<GlesTexProgram>,
     /// The picture behind the canvas (picture.rs).
     pub picture: Option<GlesTexProgram>,
+    /// The grid on the canvas (backdrop.rs).
+    pub grid: Option<GlesPixelProgram>,
 }
 
 /// Cached per GL context; `None` once compiling failed.
@@ -508,6 +510,11 @@ impl Shaders {
         )?;
         let corners = [f4("u_dst"), f4("u_rect"), f1("u_radius")];
         let round = r.compile_custom_texture_shader(format!("{TEXTURE}{AS_IT_IS}{ROUND}"), &corners)?;
+        let grid = r.compile_custom_pixel_shader(
+            format!("{PRECISION}{}", crate::backdrop::GRID),
+            &[f4("u_color"), UniformName::new("u_offset", UniformType::_2f), f1("u_cell"), f1("u_kind"), f1("u_px")],
+        );
+        let grid = grid.inspect_err(|e| tracing::error!("background-grid shows nothing, its shader: {e}")).ok();
         let mut or_else = |what: &str, src: String, uniforms: &[UniformName<'_>]| {
             let compiled = r.compile_custom_texture_shader(src, uniforms);
             compiled.inspect_err(|e| tracing::error!("a shader failed to compile, {what}: {e}")).ok()
@@ -540,7 +547,7 @@ impl Shaders {
         );
         let uniforms = [f2("u_from"), f2("u_span"), f2("u_size"), f2("u_texels"), f1("u_tile")];
         let picture = or_else("background-image shows nothing", format!("{TEXTURE}{PICTURE}"), &uniforms);
-        Ok(Shaders { boxes, shadow, round, convert, encode, profile, blur, tweak, picture })
+        Ok(Shaders { boxes, shadow, round, convert, encode, profile, blur, tweak, picture, grid })
     }
 }
 
@@ -603,11 +610,35 @@ impl ShaderElement {
         ShaderElement { id: id.clone(), commit, geo, program: program.clone(), uniforms }
     }
 
+    /// The grid on the canvas over the whole output: `offset` px from one of its points to the top-left corner, `cell`
+    /// px from one to the next; `kind` as in the shader, `scale` output px per logical px.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grid(
+        program: &GlesPixelProgram,
+        id: Id,
+        commit: CommitCounter,
+        geo: Rectangle<i32, Physical>,
+        color: Color,
+        offset: (f64, f64),
+        cell: f64,
+        kind: f32,
+        scale: f64,
+    ) -> ShaderElement {
+        let uniforms = vec![
+            u4("u_color", color),
+            u2("u_offset", offset),
+            u1("u_cell", cell as f32),
+            u1("u_kind", kind),
+            u1("u_px", scale as f32),
+        ];
+        ShaderElement { id, commit, geo, program: program.clone(), uniforms }
+    }
+
     /// The whole output drawn by a user background shader. `view` is the canvas point at the
     /// top-left, `zoom` physical px per canvas px.
     pub fn user_background(
         program: &GlesPixelProgram,
-        id: &Id,
+        id: Id,
         commit: CommitCounter,
         geo: Rectangle<i32, Physical>,
         time: f64,
@@ -619,7 +650,7 @@ impl ShaderElement {
             Uniform::new("u_view", UniformValue::_2f(view.0 as f32, view.1 as f32)),
             u1("u_zoom", zoom as f32),
         ];
-        ShaderElement { id: id.clone(), commit, geo, program: program.clone(), uniforms }
+        ShaderElement { id, commit, geo, program: program.clone(), uniforms }
     }
 }
 

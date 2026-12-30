@@ -16,6 +16,7 @@ use smithay::backend::{
 use crate::{
     backend::across::{Picture, Shown},
     color::{Curve, Description, Primaries},
+    config::MonitorConfig,
     deco::Shaders,
     icc::Table,
     mirror::Mirror,
@@ -265,7 +266,26 @@ impl Uwc {
         }
     }
 
-    /// IPC `hdr`: until the next config reload.
+    /// The config was read again; `before` is how it was. HDR and its white that were set since then stay, unless
+    /// the file says something else about them now than it did.
+    pub fn hdr_keep(&mut self, before: &crate::config::Config) {
+        let read = std::mem::replace(&mut self.config_file.monitors, self.config.monitors.clone());
+        let find = |all: &[MonitorConfig], name: &str| {
+            let m = all.iter().find(|m| m.name == name);
+            m.map_or((false, None), |m| (m.hdr, m.hdr_white))
+        };
+        for m in &before.monitors {
+            let (was, now) = (find(&read, &m.name), find(&self.config.monitors, &m.name));
+            if m.hdr != was.0 && now.0 == was.0 {
+                self.config.monitor_mut(&m.name).hdr = m.hdr;
+            }
+            if m.hdr_white != was.1 && now.1 == was.1 {
+                self.config.monitor_mut(&m.name).hdr_white = m.hdr_white;
+            }
+        }
+    }
+
+    /// IPC `hdr`: until the config says something else.
     pub fn set_hdr(&mut self, name: &str, on: bool) -> Result<(), String> {
         if !self.monitors.iter().any(|m| m.output.name() == name) {
             return Err(format!("no output `{name}`"));
@@ -279,7 +299,7 @@ impl Uwc {
         Ok(())
     }
 
-    /// IPC `hdr-white`: until the next config reload too. Without HDR it is for when that is on.
+    /// IPC `hdr-white`: until the config says something else too. Without HDR it is for when that is on.
     pub fn set_hdr_white(&mut self, name: &str, light: f64) -> Result<(), String> {
         if !self.monitors.iter().any(|m| m.output.name() == name) {
             return Err(format!("no output `{name}`"));

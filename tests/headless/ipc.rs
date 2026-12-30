@@ -8,6 +8,7 @@ fn state_shape_and_defaults() {
     let s = uwc.state();
     assert_eq!(s["event"], "state");
     assert_eq!(s["config_error"], Value::Null);
+    assert!(s["protocol"].as_u64().unwrap() >= 1);
     let m = &s["monitors"][0];
     assert_eq!(m["tags"].as_array().unwrap().len(), 9);
     assert_eq!((num(&m["width"]), num(&m["height"])), (1000.0, 600.0));

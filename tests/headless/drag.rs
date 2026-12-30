@@ -390,6 +390,42 @@ fn windows_that_lie_together_are_dragged_together() {
 }
 
 #[test]
+fn windows_that_lie_together_are_resized_together() {
+    let config = "options { view-ms 0; move-ms 0; open-ms 0; }\nbinds { MouseRight { drag-resize-group; }\n A { resize-group \"right\"; } }";
+    let mut uwc = Uwc::start("group-resize", Some(config));
+    let mut c = uwc.connect();
+    let mut w: Vec<Window> = ["A", "B", "C"].iter().map(|t| c.window(t, 200, 100)).collect();
+    let s = uwc.wait("three", |s| s["windows"].as_array().unwrap().len() == 3);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    uwc.ok("panto 0 0");
+    uwc.ok("zoom 0.5 0 0");
+    for (t, x, y) in [("A", 100, 100), ("B", 310, 100), ("C", 1000, 800)] {
+        uwc.ok(&format!("move {} {x} {y}", id(t)));
+    }
+    let x = |uwc: &mut Uwc| ["A", "B", "C"].map(|t| num(&win(&uwc.state(), t)["x"]) as i32);
+    // By the right side of the block of the two, 100 px on the screen: 200 on the canvas, half for each.
+    pointer_drag(&mut c, 0x111, (240, 90), (340, 90));
+    assert_eq!(x(&mut uwc), [100, 410, 1000], "10 px between them as before");
+    c.sync();
+    assert_eq!(c.app.asked.take(), Some((300, 100)));
+    for (t, w) in ["A", "B"].iter().zip(&mut w) {
+        c.redraw(t, w, 300, 100);
+    }
+    // By the left side: the right one stays where it is.
+    pointer_drag(&mut c, 0x111, (60, 90), (110, 90));
+    assert_eq!(x(&mut uwc), [200, 460, 1000]);
+    c.sync();
+    assert_eq!(c.app.asked.take(), Some((250, 100)));
+    for (t, w) in ["A", "B"].iter().zip(&mut w) {
+        c.redraw(t, w, 250, 100);
+    }
+    // With keys: 50 px more for the two of them.
+    uwc.ok(&format!("focus {}", id("B")));
+    uwc.tap(K_A);
+    assert_eq!(x(&mut uwc), [200, 485, 1000]);
+}
+
+#[test]
 fn a_window_is_resized_from_the_corner_or_edge_that_is_dragged() {
     use wl_pointer::ButtonState::{Pressed, Released};
     let mut uwc = Uwc::start(

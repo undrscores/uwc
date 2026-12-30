@@ -661,6 +661,61 @@ def picture():
     need("the end of it", lambda: not cmd("state")["monitors"][0]["animating"])
 
 
+def backdrop():
+    """What is on the canvas behind the windows: the grid, zones, a shader that does not move by itself."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0")
+    cmd('set root-color "#000000"')
+    cmd("set background-grid-color \"#00ff00\""); cmd("set background-grid-size 100")
+    cmd("panto -50 -50")
+    black, green = (0, 0, 0), (0, 255, 0)
+    # Points of the grid on the screen at 50, 150, 250...
+    around = lambda: [px(*p) == green for p in ((150, 250), (153, 250), (150, 247), (200, 250), (150, 200), (200, 200))]
+    check("no grid to begin with", around, [False] * 6)
+    cmd("set background-grid \"dots\"")
+    check("dots", around, [True] + [False] * 5)
+    cmd("set background-grid \"crosses\"")
+    check("crosses", around, [True, True, True, False, False, False])
+    cmd("set background-grid \"lines\"")
+    check("lines", around, [True] * 5 + [False])
+    # It moves with the canvas and gets no denser than can be seen.
+    cmd("pan 50 50")
+    check("panned", lambda: (px(100, 200), px(150, 250)), (green, black))
+    cmd("zoom 0.1 0 0"); cmd("panto 0 0")
+    check("zoomed out", lambda: [px(x, 100 + 17) == green for x in (0, 10, 20, 40, 80, 81)],
+          [True, False, False, True, True, False])
+    cmd("zoom 1 0 0"); cmd("panto 100000 -100000")
+    check("far away", lambda: (px(100, 200), px(150, 250)), (green, black))
+    W = paint("W", 200, 200, "d03030")
+    cmd(f"move {W} 100100 -99800"); settled()
+    check("behind the windows", px(200, 300), (0xd0, 0x30, 0x30))
+    cmd("set background-grid \"none\""); cmd(f"close {W}")
+
+    # A shader without `time` shows the canvas where the view is now, not where it was.
+    half = write("half.glsl", "vec4 background(vec2 p, vec2 size, float time, vec2 view, float zoom) "
+                              "{ return vec4(0.0, 0.0, step(500.0, view.x + p.x / zoom), 1.0); }\n")
+    cmd("panto 0 0"); cmd(f'set background-shader "{half}"')
+    blue = (0, 0, 255)
+    check("a shader", lambda: (px(400, 300), px(600, 300)), (black, blue))
+    cmd("panto 200 0")
+    check("a shader that is panned", lambda: (px(200, 300), px(400, 300), px(600, 300)), (black, blue, blue))
+    cmd('set background-shader ""')
+
+    # Zones show when zoomed out, behind the windows.
+    cmd("panto 0 0"); cmd("set zone-color \"#ffff00\"")
+    cmd("zone set 1 1000 1000 2000 1000 here")
+    yellow = (255, 255, 0)
+    outline = lambda: [px(*p) == yellow for p in ((300, 100), (100, 150), (299, 150), (200, 199), (200, 150), (98, 150))]
+    check("not at zoom 1", outline, [False] * 6)
+    cmd("zoom 0.1 0 0"); cmd("panto 0 0")
+    check("the outline of a zone", outline, [False, True, True, True, False, False])
+    name = lambda: sum(n for n, p in shot().crop((104, 104, 190, 125)).getcolors() if p == yellow)
+    check("and its name", lambda: name() > 60)
+    cmd("view 2"); cmd("zoom 0.1 0 0"); cmd("panto 0 0")
+    check("not on another tag", outline, [False] * 6)
+    cmd("view 1"); cmd("zone remove here")
+    check("removed", outline, [False] * 6)
+
+
 def titles():
     """Zoomed out far, windows say what they are."""
     start("open-ms 0\n move-ms 0\n view-ms 0\n title-below-zoom 0.4\n focus-color \"#00aa00\"")
@@ -797,8 +852,14 @@ def fades():
     print("close", file=p.stdin, flush=True)
     check("and out", lambda: 140 < bright() < 220)
     check("until it is gone", bright, 0xf0)
-    cmd("set layer-ms 0")
     p.kill()
+    cmd('rule { match layer="top"; layer-ms 0 }')
+    p = spawn([PAINT, "--glass", "100"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    check("a rule: at once", bright, 0x78)
+    print("close", file=p.stdin, flush=True)
+    check("and gone", bright, 0xf0)
+    p.kill()
+    cmd("set layer-ms 0")
 
     W = paint("W", 200, 200, "d03030")
     cmd(f"move {W} 100 200"); settled()
@@ -1124,6 +1185,10 @@ def marks():
     check("and then the others do not", at(1276, 400), "root")
     cmd("set offscreen-marks \"all\""); cmd(f"focus {B}"); settled(); cmd("home"); settled()
     check("the focused one has its own color", lambda: kind(px(1276, 400)), "blue")
+    cmd("set offscreen-mark-color \"#ffff00\"")
+    check("one color for them all", lambda: (p := px(1276, 400)) and (p[0] == p[1] > 2 * p[2], p[0] > 60), (True, True))
+    cmd("set offscreen-mark-color \"\"")
+    check("and each its own again", lambda: kind(px(1276, 400)), "blue")
     cmd("set border-width 4"); cmd(f"focus {A}"); cmd(f"move {B} 700 300"); cmd(f"urgent {B}")
     check("the border shows that it wants attention", lambda: px(698, 400), (255, 0, 255))
 
@@ -1368,7 +1433,7 @@ def icc():
     is_like("without a profile", 200, 450, plain, 0)
 
 
-SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, titles, colors, icc]}
+SECTIONS = {f.__name__: f for f in [capture, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, colors, icc]}
 
 # ---- running them --------------------------------------------------------------------------------
 

@@ -76,6 +76,8 @@ pub struct Deco {
     pub swallow: bool,
     /// When it asks to be fullscreen, it gets that inside its window (windowed.rs).
     pub windowed_fullscreen: bool,
+    /// How long bars, launchers and notifications take to fade in and out.
+    pub layer_ms: f64,
 }
 
 impl Default for Deco {
@@ -115,6 +117,7 @@ impl Default for Deco {
             tearing: Default::default(),
             swallow: false,
             windowed_fullscreen: false,
+            layer_ms: 120.0,
         }
     }
 }
@@ -233,6 +236,7 @@ const LAYER_OPTIONS: &[&str] = &[
     "blur-saturation",
     "blur-noise",
     "hide-from-capture",
+    "layer-ms",
 ];
 
 impl Matcher {
@@ -462,6 +466,8 @@ impl Rule {
             }
         } else if all.iter().any(|m| m.for_layers()) {
             bail!("a rule for bars and menus says which with `match namespace=\"...\"` or `match layer=\"...\"`");
+        } else if let Some(n) = r.deco.iter().find(|n| n.name == "layer-ms") {
+            bail!("`layer-ms` (line {}) is for bars and menus: `match namespace=\"...\"`", n.line);
         }
         Ok(r)
     }

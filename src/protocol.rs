@@ -98,6 +98,10 @@ pub enum Request {
         save: bool,
         n: usize,
     },
+    /// The view goes to a window; with `true`, to it and all that hangs together with it (group.rs).
+    Fit(u32, bool),
+    /// `zone save|goto|remove NAME`, `zone set TAG X Y W H NAME`.
+    Zone(ZoneCmd),
     /// `session save` (write it now) / `session forget` (drop what is remembered).
     Session {
         save: bool,
@@ -134,6 +138,19 @@ pub enum Request {
     Timing,
     Reload,
     Quit,
+}
+
+/// What `state` reports as `protocol`. It goes up by one whenever a program that reads the state or sends commands
+/// could tell the difference: a new command or field, or one that changed. A bar can then say what it needs.
+/// - 1: `protocol` itself, `zones` and `zone`, `fit`, `fit-group`
+pub const PROTOCOL: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ZoneCmd {
+    Save(String),
+    Goto(String),
+    Remove(String),
+    Set(crate::zones::Zone),
 }
 
 /// Every command with its arguments, for `uwc msg --help` and error messages.
@@ -192,6 +209,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("maximize ID | unmaximize ID", "fill what the screen shows now, minus bars / back to where it was"),
     ("window-scale ID S", "a window's own scale on the canvas (0.1-4), around its centre"),
     ("bookmark save N | bookmark goto N", "remember / return to a view of the tag in use (1-9)"),
+    ("fit ID | fit-group ID", "go to a window (and those next to it), as large as the screen has room for"),
+    (
+        "zone save|goto|remove NAME | zone set TAG X Y W H NAME",
+        "named places on the canvas: what the screen shows now, go to one, forget it, or say where it is (canvas px)",
+    ),
     ("session save | session forget", "write the remembered canvas now / forget it"),
     ("back | forward", "the view (and tags) before the last move / after it"),
     ("overview | home", "fit all windows / back to the origin at zoom 1"),
@@ -218,7 +240,7 @@ impl Request {
             R::GetWindow(w) | R::Focus(w) | R::Summon(w) | R::Send(w, _) | R::Close(w) => Some(*w),
             R::Move(w, ..) | R::Resize(w, ..) | R::Float(w, _) | R::Pin(w, _) | R::Above(w, _) => Some(*w),
             R::Minimize(w, _) | R::Fullscreen(w, _) | R::WindowedFullscreen(w) | R::Maximize(w, _) => Some(*w),
-            R::Urgent(w, _) | R::WindowScale(w, _) => Some(*w),
+            R::Urgent(w, _) | R::WindowScale(w, _) | R::Fit(w, _) => Some(*w),
             _ => None,
         }
     }
@@ -401,6 +423,27 @@ impl Request {
                 }
                 Request::Bookmark { save, n: n as usize - 1 }
             }
+            "fit" | "fit-group" => Request::Fit(id(0)?, cmd == "fit-group"),
+            "zone" => {
+                // The name is last, and may have spaces in it.
+                let what = args.first().copied().unwrap_or("");
+                let name = rest()[what.len()..].trim().to_string();
+                if name.is_empty() {
+                    return Err("zone save|goto|remove NAME, or zone set TAG X Y W H NAME".into());
+                }
+                Request::Zone(match what {
+                    "save" => ZoneCmd::Save(name),
+                    "goto" => ZoneCmd::Goto(name),
+                    "remove" => ZoneCmd::Remove(name),
+                    "set" => {
+                        let (tag, at, size) = (num(1)?, (num(2)?, num(3)?), (num(4)?, num(5)?));
+                        let name = args[6..].join(" ");
+                        let tag = if tag.fract() == 0.0 && tag > 0.0 { tag as usize } else { 0 };
+                        ZoneCmd::Set(crate::zones::Zone::new(&name, tag, at, size).map_err(|e| e.to_string())?)
+                    }
+                    _ => return Err("zone save|goto|remove NAME, or zone set TAG X Y W H NAME".into()),
+                })
+            }
             "session" => match (args.first().copied(), args.len()) {
                 (Some("save"), 1) => Request::Session { save: true },
                 (Some("forget"), 1) => Request::Session { save: false },
@@ -532,6 +575,15 @@ pub struct Tag {
     pub bookmarks: Vec<Bookmark>,
     /// The layout windows on this tag are tiled with, if any.
     pub tiling: Option<Tiling>,
+}
+
+/// A named place on a tag's canvas (zones.rs).
+#[derive(Serialize)]
+pub struct Zone {
+    #[serde(flatten)]
+    pub zone: crate::zones::Zone,
+    /// Saved while running, not from the config: `zone remove` can take it away.
+    pub saved: bool,
 }
 
 #[derive(Serialize)]
@@ -702,6 +754,7 @@ pub enum KeyboardFocus {
 #[allow(clippy::large_enum_variant)] // made, written out and dropped one at a time
 pub enum Event {
     State {
+        protocol: u32,
         selmon: String,
         config_error: Option<String>,
         config_rev: u32,
@@ -725,6 +778,7 @@ pub enum Event {
         /// Something in view keeps the screen on (a video, a window with `inhibit-idle`).
         idle_inhibited: bool,
         monitors: Vec<Monitor>,
+        zones: Vec<Zone>,
         cursor: Cursor,
         windows: Vec<Window>,
     },

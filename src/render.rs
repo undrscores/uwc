@@ -379,19 +379,11 @@ impl Uwc {
         }
         out.extend(self.render_elements(renderer, shaders.as_ref(), &user, scale, m, Pass::Canvas));
         out.extend(self.ghost_elements(renderer, shaders.as_ref(), &user, scale, m, Plane::Pass(Pass::Canvas)));
+        out.extend(self.zone_elements(renderer, m, scale));
         out.extend(self.layer_elements_on(m, renderer, scale, &[Layer::Bottom, Layer::Background]));
-        if let Some((program, _)) = background {
-            let (w, h) = self.screen_size_of(m);
-            let vp = self.viewport_of(m);
-            out.push(UwcElement::from(ShaderElement::user_background(
-                &program,
-                &self.ids.background,
-                self.deco_commit,
-                Rectangle::from_size(Size::from(((w * scale).round() as i32, (h * scale).round() as i32))),
-                self.start_time.elapsed().as_secs_f64(),
-                (vp.x, vp.y),
-                vp.zoom * scale,
-            )));
+        out.extend(self.grid_element(shaders.as_ref(), m, scale));
+        if let Some((program, animated)) = background {
+            out.push(self.background_element(&program, animated, m, scale));
         }
         out.extend(self.picture_elements(renderer, shaders.as_ref(), m, scale));
         // Blurred backdrops need the whole scene, so they are made last (blur.rs).

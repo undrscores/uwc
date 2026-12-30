@@ -36,7 +36,7 @@ struct Key {
 }
 
 /// How much of the titles is to be seen at `zoom` when they start below `below`: they come in over the first tenth.
-fn shown(zoom: f64, below: f64) -> f64 {
+pub fn shown(zoom: f64, below: f64) -> f64 {
     if below <= 0.0 {
         return 0.0;
     }

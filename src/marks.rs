@@ -1,5 +1,5 @@
 //! Marks at the edges of the screen for windows that are outside it (`offscreen-marks`): a bar in the window's
-//! border color where it would come in, as long as the window is wide (or high) there, fading with the distance.
+//! border color (or `offscreen-mark-color`) where it would come in, as long as the window is wide (or high) there, fading with the distance.
 
 use std::collections::HashMap;
 
@@ -92,6 +92,8 @@ impl Uwc {
                 let o = self.deco_for(c);
                 let mut color = if c.urgent {
                     o.urgent_color
+                } else if let Some(own) = self.config.offscreen_mark_color {
+                    own
                 } else if self.focus == Some(c.id) {
                     o.focus_color
                 } else {
