@@ -184,6 +184,20 @@ fn monitors_come_and_go_on_a_locked_screen() {
     assert_eq!(uwc.cmd("action focus-next-window")["ok"], true);
 }
 
+/// The lock is confirmed when everything is covered: also when that is because what was not is unplugged.
+#[test]
+fn the_last_bare_monitor_goes_away() {
+    let uwc = Uwc::start_screens("lock-last", "1000x600,800x600");
+    let mut a = Arranger::new(&uwc);
+    let mut l = uwc.connect();
+    let outputs = l.bind_outputs();
+    let (_lock, _surface, _role) = l.lock_with_surface(&outputs[0]);
+    assert!(!l.app.lock_events.iter().any(|e| e == "locked"), "{:?}", l.app.lock_events);
+    let bare = Want { name: "HEADLESS-2", off: true, ..Want::default() };
+    assert!(a.configure(false, &[Want { name: "HEADLESS-1", ..Want::default() }, bare]));
+    l.wait_lock("locked");
+}
+
 #[test]
 fn nothing_gets_past_the_lock_screen() {
     use wl_pointer::ButtonState::{Pressed, Released};
