@@ -107,7 +107,12 @@ impl KeyboardShortcutsInhibitHandler for Uwc {
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
         if self.keyboard().current_focus().is_some_and(|f| &f.surface == inhibitor.wl_surface()) {
             inhibitor.activate();
+            self.ipc.dirty = true;
         }
+    }
+
+    fn inhibitor_destroyed(&mut self, _: KeyboardShortcutsInhibitor) {
+        self.ipc.dirty = true;
     }
 }
 delegate_keyboard_shortcuts_inhibit!(Uwc);
@@ -129,6 +134,7 @@ impl Uwc {
             } else {
                 i.activate();
             }
+            self.ipc.dirty = true;
         }
     }
 }

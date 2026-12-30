@@ -406,7 +406,19 @@ binds {
 }
 mode "resize" { H { resize-window "left"; } }"#;
     let mut uwc = Uwc::start("binds", Some(config));
-    let got = uwc.cmd("binds")["binds"].clone();
+    let got = uwc.cmd("binds");
+    assert_eq!(got["mod_key"], "Alt");
+    let default = |b: &&Value| b["keys"] == "Alt+T" && b["mode"].is_null();
+    let under: Vec<_> = got["under"].as_array().unwrap().iter().filter(default).collect();
+    assert_eq!(under.len(), 1, "what comes back without the file's own");
+    assert_eq!(under[0]["config"], "Mod+T title=\"Terminal\" { spawn-terminal; }");
+    let written: Vec<_> = got["binds"].as_array().unwrap().iter().map(|b| b["config"].as_str().unwrap()).collect();
+    assert_eq!(written[0], "Mod+T title=\"Terminal\" { spawn \"foot\" \"-e\" \"htop\"; }");
+    assert_eq!((&got["binds"][0]["group"], &got["binds"][0]["what"]), (&"Programs".into(), &"Terminal".into()));
+    let mut got = got["binds"].clone();
+    for b in got.as_array_mut().unwrap() {
+        b.as_object_mut().unwrap().retain(|k, _| !["shown", "what", "group", "config"].contains(&k.as_str()));
+    }
     let line = |mode: Value, keys: &str, action: &str, title: Value| serde_json::json!({"mode": mode, "keys": keys, "on_release": false, "action": action, "title": title});
     assert_eq!(
         got,

@@ -152,7 +152,7 @@ pub enum Request {
 /// - 4: `lines` in the answer to `binds`
 /// - 5: `tab` of a window, `tab-into`, `tab-out`
 /// - 6: `shown` and `missed` in the answer to `timing`
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZoneCmd {
@@ -238,7 +238,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("vrr OUTPUT off|on|fullscreen", "variable refresh rate: never, always, or while a fullscreen window is on it"),
     ("minimap", "per-tag canvas bounds and windows (ids, rects, icons) and each monitor's view per tag, for an overview strip"),
     ("shortcuts", "what programs in the background offer to do when a key is pressed (the action `global-shortcut`)"),
-    ("binds", "every key and mouse bind: its mode, keys, action and title"),
+    ("binds", "every key and mouse bind: its mode, keys, action and title, and how it is written in the config"),
     ("timing", "how long uwc took over frames and turns of its event loop, and which came too late, since this was last asked"),
     ("reload | quit", ""),
 ];
@@ -824,6 +824,8 @@ pub enum Event {
         switcher: Option<Switcher>,
         /// Something in view keeps the screen on (a video, a window with `inhibit-idle`).
         idle_inhibited: bool,
+        /// The program with the keyboard gets the keys of the binds too (a remote desktop asked for that).
+        shortcuts_inhibited: bool,
         /// (A shared screen is watched by the portal, not by the browser that wanted it.)
         watched: Vec<Watcher>,
         monitors: Vec<Monitor>,
@@ -863,6 +865,10 @@ pub enum Event {
     },
     Binds {
         binds: Vec<crate::bindlist::BindLine>,
+        /// What there would be without the `binds { }` in the config file itself.
+        under: Vec<crate::bindlist::BindLine>,
+        /// What `Mod` stands for.
+        mod_key: &'static str,
         /// The same for people to read: those that belong together are one line.
         lines: Vec<crate::bindlist::Line>,
     },

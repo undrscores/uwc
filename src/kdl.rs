@@ -51,6 +51,44 @@ pub struct Node {
     pub kids: Vec<Node>,
 }
 
+/// As it is written in a config.
+impl std::fmt::Display for Val {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Val::Str(s) => {
+                let s = s.replace('\\', "\\\\").replace('"', "\\\"").replace('\0', "\\0");
+                write!(f, "\"{}\"", s.replace('\n', "\\n").replace('\t', "\\t").replace('\r', "\\r"))
+            }
+            Val::Num(n) => write!(f, "{n}"),
+            Val::Bool(b) => write!(f, "{b}"),
+            Val::Null => write!(f, "null"),
+        }
+    }
+}
+
+/// On one line.
+impl std::fmt::Display for Node {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = |s: &str| {
+            let bare = parse(s).is_ok_and(|n| matches!(&n[..], [n] if n.name == s && n.args.is_empty()));
+            if bare {
+                s.to_string()
+            } else {
+                Val::Str(s.into()).to_string()
+            }
+        };
+        write!(f, "{}", name(&self.name))?;
+        self.args.iter().try_for_each(|a| write!(f, " {a}"))?;
+        self.props.iter().try_for_each(|(k, v)| write!(f, " {}={v}", name(k)))?;
+        if !self.kids.is_empty() {
+            write!(f, " {{ ")?;
+            self.kids.iter().try_for_each(|k| write!(f, "{k}; "))?;
+            write!(f, "}}")?;
+        }
+        Ok(())
+    }
+}
+
 impl Node {
     pub fn arg_str(&self, i: usize) -> Option<&str> {
         self.args.get(i).and_then(Val::as_str)
@@ -354,6 +392,19 @@ mod tests {
         ] {
             let e = parse(src).unwrap_err();
             assert!(e.contains(want), "{src:?} -> {e}");
+        }
+    }
+
+    #[test]
+    fn written_as_it_is_read() {
+        for src in [
+            r#"Mod+T title="A \"b\"" repeat=true { spawn "a b" "c\\d\n" 1.5 -2 null; }"#,
+            r#""a b" "x{" { b; "" { c true; }; }"#,
+            r#""/-a" "k 1"=2"#,
+        ] {
+            let n = parse(src).unwrap();
+            assert_eq!(n[0].to_string(), src);
+            assert_eq!(parse(&n[0].to_string()).unwrap(), n);
         }
     }
 

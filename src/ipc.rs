@@ -477,6 +477,7 @@ impl Uwc {
             mod_held: self.mod_held(&self.keyboard().modifier_state()),
             switcher: self.switcher.as_ref().map(|s| P::Switcher { windows: s.ids.clone(), selected: s.ids[s.at] }),
             idle_inhibited: self.idle.inhibited,
+            shortcuts_inhibited: self.shortcuts_inhibited(),
             watched: self.captures.watchers.told.clone(),
             monitors,
             cursor: P::Cursor {
@@ -590,7 +591,9 @@ impl Uwc {
             }
             R::Binds => {
                 let binds = self.config.bind_lines.clone();
-                return Self::event(P::Event::Binds { lines: crate::bindlist::all_lines(&binds), binds });
+                let under = crate::config::Config::without_its_binds(self.config_file.path.as_deref()).bind_lines;
+                let (lines, mod_key) = (crate::bindlist::all_lines(&binds), self.config.mod_key.name());
+                return Self::event(P::Event::Binds { lines, binds, under, mod_key });
             }
             R::Timing => {
                 let t = &mut self.timing;

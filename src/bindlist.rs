@@ -13,12 +13,20 @@ pub struct BindLine {
     pub mode: Option<String>,
     /// The keys, with the modifier `Mod` stands for.
     pub keys: String,
+    /// The same as they are called on a keyboard: `Super+[`.
+    pub shown: String,
     /// When the key is let go, rather than pressed.
     pub on_release: bool,
     /// The action with its arguments, as in the config.
     pub action: String,
     /// What the config calls it (`title="..."`); "" keeps it off the screen.
     pub title: Option<String>,
+    /// The title, or the action in words.
+    pub what: String,
+    /// What it is about, as in the lists of keys.
+    pub group: &'static str,
+    /// The whole bind as it could be in a config: for a program that writes it there with another key.
+    pub config: String,
     #[serde(skip)]
     pub trigger: Trigger,
 }
@@ -82,29 +90,37 @@ impl BindLine {
             None => is_modifier(keys.last()?),
         };
         let action: Vec<String> = std::iter::once(act.name.clone()).chain(act.args.iter().map(arg)).collect();
-        Some(BindLine {
+        let action = action.join(" ");
+        let title = n.props.iter().find(|(k, _)| k == "title").map(|(_, v)| arg(v));
+        let mut bind = BindLine {
             mode: mode.map(str::to_string),
             keys: keys.join("+"),
+            shown: String::new(),
             on_release,
-            action: action.join(" "),
-            title: n.props.iter().find(|(k, _)| k == "title").map(|(_, v)| arg(v)),
+            what: title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| words(&action)),
+            group: group(&action),
+            config: n.to_string(),
+            action,
+            title,
             trigger,
-        })
+        };
+        bind.shown = format!("{}{}", bind.split().0, keys_of(&bind));
+        Some(bind)
     }
 
     /// The modifiers with their `+`, and the key.
     fn split(&self) -> (&str, &str) {
         self.keys.split_at(self.keys.rfind('+').map_or(0, |i| i + 1))
     }
+}
 
-    /// What it does, in words.
-    fn words(&self) -> String {
-        let (name, args) = self.action.split_once(' ').unwrap_or((&self.action, ""));
-        match name {
-            // The command says it all.
-            "spawn" | "spawn-sh" => args.to_string(),
-            _ => format!("{} {args}", name.replace('-', " ")).trim_end().to_string(),
-        }
+/// What an action does, in words.
+fn words(action: &str) -> String {
+    let (name, args) = action.split_once(' ').unwrap_or((action, ""));
+    match name {
+        // The command says it all.
+        "spawn" | "spawn-sh" => args.to_string(),
+        _ => format!("{} {args}", name.replace('-', " ")).trim_end().to_string(),
     }
 }
 
@@ -209,7 +225,7 @@ pub fn lines(binds: &[BindLine], mode: Option<&str>) -> Vec<Line> {
             mine[i..].iter().copied().filter(|o| std::ptr::eq(*o, *b) || same(o, b)).collect();
         let mods = b.split().0;
         let keys: Vec<String> = together.iter().map(|o| keys_of(o)).collect();
-        let what = b.title.clone().unwrap_or_else(|| b.words());
+        let what = b.what.clone();
         let mut line = |(keys, what): (String, String)| {
             let action = b.action.clone();
             out.push(Line { mode: b.mode.clone(), keys, what, group: group(&action), action });
@@ -239,7 +255,7 @@ pub fn lines(binds: &[BindLine], mode: Option<&str>) -> Vec<Line> {
         });
         // A pair of numbers is two lines.
         if matches!(series(b), Some(Series::Number(_))) && together.len() == 2 {
-            line((format!("{mods}{}", keys_of(together[1])), together[1].words()));
+            line((format!("{mods}{}", keys_of(together[1])), words(&together[1].action)));
         }
     }
     out

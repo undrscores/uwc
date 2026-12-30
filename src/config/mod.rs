@@ -258,13 +258,30 @@ impl Config {
         Config::parse_over(text, path, path.and_then(system_config).as_deref())
     }
 
+    /// The file without the `binds { }` in it, though with those of the files it includes: what its own ones go over.
+    pub fn without_its_binds(path: Option<&Path>) -> Config {
+        let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let mut doc = kdl::parse(&text).unwrap_or_default();
+        doc.retain(|n| n.name != "binds");
+        Config::from_nodes(doc, path, path.and_then(system_config).as_deref(), Problems::default()).0
+    }
+
     /// `system` is a file that goes between the built-in defaults and `text`, if it is there.
     fn parse_over(text: &str, path: Option<&Path>, system: Option<&Path>) -> (Config, Vec<String>) {
         let mut wrong = Problems::default();
-        let mut doc = kdl::parse(text).unwrap_or_else(|e| {
+        let doc = kdl::parse(text).unwrap_or_else(|e| {
             wrong.add(e);
             Vec::new()
         });
+        Config::from_nodes(doc, path, system, wrong)
+    }
+
+    fn from_nodes(
+        mut doc: Vec<Node>,
+        path: Option<&Path>,
+        system: Option<&Path>,
+        mut wrong: Problems,
+    ) -> (Config, Vec<String>) {
         let mut files = Vec::new();
         let mut nodes = Vec::new();
         if let Some(p) = path {
