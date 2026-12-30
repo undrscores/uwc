@@ -130,7 +130,7 @@ src/menus.rs              menus of windows and bars, and their looks
 src/marks.rs              bars at the edges of the screen for windows outside it
 src/titles.rs             titles over windows when zoomed far out
 src/notice.rs             messages on the screen: config errors, the key mode
-src/text.rs               the pixel font uwc draws its own text with
+src/text.rs               the font uwc draws its own text with: 5x7 dots, drawn as strokes
 src/scale.rs              sharp zoom: preferred render scale per window (fractional scale)
 src/frames.rs             which windows are in view, and so get to draw and to keep the screen on
 src/timing.rs             how long uwc's own work takes (`uwc msg timing`)

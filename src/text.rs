@@ -1,5 +1,7 @@
-//! Text drawn by uwc itself (window labels, messages): a 5x7 pixel font, so there is no font stack. ASCII only;
-//! anything else is a box.
+//! Text drawn by uwc itself (window labels, messages): a font of 5x7 dots, so there is no font stack, drawn as the
+//! strokes between them, so that it does not look like one. ASCII only; anything else is a box.
+
+use std::collections::HashMap;
 
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
@@ -108,6 +110,50 @@ pub fn glyph(c: char) -> [u8; 7] {
     }
 }
 
+/// The strokes that a glyph consists of, from the middle of one dot to that of another: every dot to those next to it,
+/// and slanting where there is no way around the corner.
+fn strokes(bits: &[u8; 7]) -> Vec<[(i32, i32); 2]> {
+    let on = |x: i32, y: i32| (0..5).contains(&x) && (0..7).contains(&y) && bits[y as usize] >> (4 - x) & 1 == 1;
+    let mut out = Vec::new();
+    for (x, y) in (0..7).flat_map(|y| (0..5).map(move |x| (x, y))).filter(|(x, y)| on(*x, *y)) {
+        // (By itself it is a stroke of no length: a dot.)
+        out.push([(x, y); 2]);
+        for (dx, dy) in [(1, 0), (0, 1), (1, 1), (-1, 1)] {
+            let corner = dx != 0 && dy != 0 && (on(x + dx, y) || on(x, y + dy));
+            if on(x + dx, y + dy) && !corner {
+                out.push([(x, y), (x + dx, y + dy)]);
+            }
+        }
+    }
+    out
+}
+
+/// How far `p` is from the line between `a` and `b`.
+fn distance(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (along, to) = ((b.0 - a.0, b.1 - a.1), (p.0 - a.0, p.1 - a.1));
+    let long = along.0 * along.0 + along.1 * along.1;
+    let t = if long > 0.0 { ((to.0 * along.0 + to.1 * along.1) / long).clamp(0.0, 1.0) } else { 0.0 };
+    (to.0 - t * along.0).hypot(to.1 - t * along.1)
+}
+
+/// How much of every device px of a glyph is ink, in rows of `5 * px`. Upright and level strokes are whole px.
+fn ink(c: char, px: i32) -> Vec<f32> {
+    let (w, h, size) = (5 * px, 7 * px, px as f32);
+    let mut out = vec![0.0f32; (w * h) as usize];
+    for [a, b] in strokes(&glyph(c)) {
+        let middle = |d: (i32, i32)| ((d.0 as f32 + 0.5) * size, (d.1 as f32 + 0.5) * size);
+        let (from, to) = (middle(a), middle(b));
+        for y in a.1.min(b.1) * px..(a.1.max(b.1) + 1) * px {
+            for x in a.0.min(b.0) * px..(a.0.max(b.0) + 1) * px {
+                let away = distance((x as f32 + 0.5, y as f32 + 0.5), from, to);
+                let there = &mut out[(y * w + x) as usize];
+                *there = there.max((0.5 + size / 2.0 - away).clamp(0.0, 1.0));
+            }
+        }
+    }
+    out
+}
+
 /// Characters of one color.
 pub type Span = (String, [f32; 4]);
 
@@ -152,13 +198,16 @@ pub fn pixels(lines: &[Vec<Span>], s: &Style) -> (Vec<u8>, i32, i32) {
             }
         }
     }
+    let mut drawn: HashMap<char, Vec<f32>> = HashMap::new();
     for (row, line) in lines.iter().enumerate() {
         let chars = line.iter().flat_map(|(t, c)| t.chars().map(move |ch| (ch, *c)));
         for (k, (ch, color)) in chars.enumerate() {
-            for (dy, bits) in glyph(ch).iter().enumerate() {
-                for dx in (0..5).filter(|dx| bits >> (4 - dx) & 1 == 1) {
-                    let at = (edge + k as i32 * 6 + dx, edge + row as i32 * (7 + s.leading) + dy as i32);
-                    dot(at.0, at.1, rgba(color));
+            let (left, top) = ((edge + k as i32 * 6) * s.px, (edge + row as i32 * (7 + s.leading)) * s.px);
+            let color = rgba(color);
+            for (i, part) in drawn.entry(ch).or_insert_with(|| ink(ch, s.px)).iter().enumerate() {
+                let at = (((top + i as i32 / (5 * s.px)) * w + left + i as i32 % (5 * s.px)) * 4) as usize;
+                for (to, c) in out[at..at + 4].iter_mut().zip(color) {
+                    *to = (*to as f32 + (c as f32 - *to as f32) * part).round() as u8;
                 }
             }
         }
@@ -291,6 +340,26 @@ mod tests {
     }
 
     #[test]
+    fn letters_are_strokes() {
+        // Of one px they are the dots of the font, with a little in the corners.
+        for c in ' '..='~' {
+            let dots = glyph(c).map(|bits| (0..5).map(|x| (bits >> (4 - x) & 1) as f32).collect::<Vec<_>>()).concat();
+            let right = |(is, dot): (&f32, &f32)| *is == *dot || (*dot == 0.0 && *is < 0.3);
+            assert!(ink(c, 1).iter().zip(&dots).all(right), "{c}");
+        }
+        // An upright one is as wide as it is meant to be, with sharp edges.
+        let l = ink('|', 3);
+        assert_eq!(
+            l[10 * 15..11 * 15].iter().map(|v| *v as i32).collect::<Vec<_>>(),
+            [0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0]
+        );
+        // A slanting one has no steps: where two dots touch it is as wide as elsewhere.
+        let slash = ink('/', 4);
+        let row = |y: usize| slash[y * 20..(y + 1) * 20].iter().sum::<f32>();
+        assert!((row(12) - row(14)).abs() < 0.5 && row(12) > 4.0, "{} {}", row(12), row(14));
+    }
+
+    #[test]
     fn every_printable_character_has_a_glyph() {
         let unknown = glyph('\u{e9}');
         for c in '!'..='~' {
@@ -306,9 +375,9 @@ mod tests {
         assert_eq!((w, h), ((11 + 8) * 2, (7 + 2 + 7 + 8) * 2));
         let at = |gx: i32, gy: i32| <[u8; 4]>::try_from(&px[((gy * 2 * w + gx * 2) * 4) as usize..][..4]).unwrap();
         assert_eq!((at(0, 0), at(1, 1), at(18, 23)), ([255, 0, 0, 255], [0, 0, 255, 255], [255, 0, 0, 255]));
-        // The bar is the middle column of the second line's first character.
+        // The bar is the middle column of the second line's first character. (Its ends are round.)
         assert_eq!(
-            (at(4 + 2, 4 + 9), at(4 + 2, 4 + 8), at(4 + 1, 4 + 9)),
+            (at(4 + 2, 4 + 10), at(4 + 2, 4 + 8), at(4 + 1, 4 + 10)),
             ([255; 4], [0, 0, 255, 255], [0, 0, 255, 255])
         );
     }

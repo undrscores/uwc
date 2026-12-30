@@ -3,6 +3,8 @@
 A configurable Wayland compositor with an infinite 2D canvas, written in Rust on
 [Smithay](https://github.com/Smithay/smithay).
 
+![A canvas at 79% with two named zones and terminals in them; the bar is oblong](docs/uwc.png)
+
 uwc combines floating window placement with dwm-style tags. Each tag has its own canvas, viewport, zoom, layout and
 appearance. The Rust implementation is a rewrite of [uwm](https://github.com/undrscores/uwm), with a compatible starting
 point for configuration and IPC rather than an exact compatibility requirement.
