@@ -671,17 +671,21 @@ def chosen():
     follows("the second", windows, "Virtual-2", 1, "gpu")
 
 
+def pointer_on(second):
+    """The pointer goes to the first or the second monitor. (A window goes fullscreen on the one that has it.)"""
+    mouse(3000 if second else -3000, 0)
+    n.need(f"the pointer on the {'second' if second else 'first'}", lambda: (cursor()[0] >= 1024) == second)
+
+
 def shared():
     """Pictures that go across in a buffer both cards use: made up with one card, as those of QEMU cannot share."""
     os.environ["UWC_DEBUG_ACROSS"] = "1"
     start(TWO % '; scale 1.5; transform "270"')
     windows = [paint("A"), paint("B", "00ff00")]
     # (The pointer is not in what is meant to be there: it goes to the other one.)
-    mouse(3000, 0)
-    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
+    pointer_on(second=True)
     follows("upright", windows, "Virtual-1", 0, "gpu")
-    mouse(-3000, 0)
-    n.need("the pointer on the first", lambda: cursor()[0] < 1024)
+    pointer_on(second=False)
     follows("turned", windows, "Virtual-2", 1, "gpu")
     n.check("in a buffer they share", open(SHARE + "/uwc.log").read().count("the cards share a buffer"), 2)
 
@@ -738,8 +742,7 @@ def tearing():
     n.cmd(f"fullscreen {A}")
     n.check("on the monitor of the window", tears, [True, False])
     # (The pointer is not in what is meant to be there: it goes to the other one.)
-    mouse(3000, 0)
-    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
+    pointer_on(second=True)
     n.cmd(f"focus {B}")
     follows("with a window over it", [B], "Virtual-1", 0, "gpu")
     for i in range(20):
@@ -799,10 +802,9 @@ def direct():
     draws("a window with its picture on the video card", 0)
     n.check("uwc draws it", straight, False)
     n.check("the program hears of no monitor", hears, "direct: false")
-    # (This card has no place of its own for the pointer: uwc draws that.)
-    mouse(3000, 0)
-    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
     n.cmd(f"fullscreen {A}")
+    # (This card has no place of its own for the pointer: uwc draws that.)
+    pointer_on(second=True)
     n.check("fullscreen, it goes straight", straight)
     n.check("the program hears what the monitor takes", hears, "direct: true")
     draws("the picture is right", 0)
@@ -814,7 +816,6 @@ def direct():
     n.cmd(f"close {B}")
     n.check("and again", straight)
     n.cmd("set direct-scanout false")
-    n.cmd(f"fullscreen {A}"); n.cmd(f"fullscreen {A}")
     n.check("not when that is off", straight, False)
     draws("the picture is there", 0)
 
@@ -824,20 +825,21 @@ def direct_hdr():
     os.environ["UWC_DEBUG_HDR"] = "1"
     start(TWO % "")
     A = program("A", "ff0000")
-    # (The pointer is no HDR.)
-    mouse(3000, 0)
-    n.need("the pointer on the second", lambda: cursor()[0] >= 1024)
     n.cmd(f"fullscreen {A}")
+    # (The pointer is no HDR.)
+    pointer_on(second=True)
     n.check("a fullscreen window goes straight", straight)
     n.check("HDR mode", n.cmd("hdr Virtual-1 on").get("error"), None)
     draws("its red is another number now", 0, HDR_RED, by=2)
     n.check("which uwc works out", straight, False)
     n.cmd(f"close {A}")
+    pointer_on(second=False)
     B = program("B", "884020", "--colors", "pq")
     n.cmd(f"fullscreen {B}")
+    pointer_on(second=True)
     n.check("a game in HDR goes straight", straight)
     draws("in its own numbers", 0, (0x88, 0x40, 0x20))
-    mouse(-600, 0)
+    pointer_on(second=False)
     n.check("not with the pointer on it", straight, False)
     draws("the same numbers, drawn", 0, (0x88, 0x40, 0x20))
 
