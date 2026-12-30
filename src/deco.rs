@@ -251,6 +251,9 @@ precision mediump float;
 
 #if defined(EXTERNAL)
 uniform samplerExternalOES tex;
+#elif defined(GL_FRAGMENT_PRECISION_HIGH)
+// (Without a word about it a sampler is `lowp`, and what is calculated from it may be too.)
+uniform highp sampler2D tex;
 #else
 uniform sampler2D tex;
 #endif

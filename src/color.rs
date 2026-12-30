@@ -280,14 +280,21 @@ pub fn uniform_names() -> Vec<UniformName<'static>> {
 
 /// Light and numbers, in GLSL. (`PQ` is 1 at 10000 cd/m².)
 pub const CURVES: &str = r"
+// The standard has pow((c1 + c2 * p) / (1.0 + c3 * p), m2) here: a number just under 1 to the power 79, which turns the
+// rounding of a GPU that calculates in half floats (as they may, whatever `highp` says) into steps of twenty greys. How
+// far it is under 1 is 0.1640625 * (1.0 - p) / (1.0 + c3 * p), and with the series of log(1.0 - t) and exp(-u) that
+// small number is never lost next to the 1.
 vec3 from_pq(vec3 v) {
-    vec3 p = pow(clamp(v, 0.0, 1.0), vec3(1.0 / 78.84375));
-    return pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125));
+    vec3 u = -log(clamp(v, 0.000001, 1.0)) / 78.84375;
+    vec3 t = u * (1.0 - u * (0.5 - u * (0.16666667 - u * (0.04166667 - u * 0.00833333))));
+    return pow(max(0.1640625 - t, 0.0) / (0.1640625 + 18.6875 * t), vec3(1.0 / 0.1593017578125));
 }
 
 vec3 to_pq(vec3 light) {
     vec3 p = pow(clamp(light, 0.0, 1.0), vec3(0.1593017578125));
-    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));
+    vec3 t = 0.1640625 * (1.0 - p) / (1.0 + 18.6875 * p);
+    vec3 s = 0.25 + t * (0.2 + t * (0.16666667 + t * 0.14285714));
+    return exp(-78.84375 * t * (1.0 + t * (0.5 + t * (0.33333333 + t * s))));
 }
 
 // Below zero as above it: colors that sRGB does not have.
