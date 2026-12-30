@@ -61,10 +61,10 @@ fn table<T>(table: &[Opt<T>], now: &T, first: &T, about: &mut HashMap<&str, (Str
     table.iter().map(one).collect()
 }
 
-pub fn all(now: &Config) -> Vec<Described> {
-    let first = Config::parse(DEFAULT_CONFIG, None).unwrap_or_default();
+/// `first`: how everything is when nobody says otherwise.
+pub fn all(now: &Config, first: &Config) -> Vec<Described> {
     let mut about = comments();
-    let mut all = table(GLOBAL, now, &first, &mut about);
+    let mut all = table(GLOBAL, now, first, &mut about);
     all.extend(table(DECO, &now.deco, &first.deco, &mut about));
     all
 }
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn every_option_is_described() {
-        let all = all(&Config::default());
+        let all = all(&Config::default(), &Config::default());
         let get = |name: &str| all.iter().find(|o| o.name == name).unwrap();
         for o in &all {
             assert!(!o.about.is_empty() || !o.more.is_empty(), "nothing in config.def.kdl is about `{}`", o.name);

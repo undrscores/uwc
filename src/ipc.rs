@@ -572,7 +572,8 @@ impl Uwc {
             R::Rule(line) => self.ipc_rule(&line)?,
             R::PickWindow | R::Wait => unreachable!("ipc_line does it"),
             R::Describe => {
-                let (config, options) = (self.config_file.path.clone(), crate::describe::all(&self.config));
+                let config = self.config_file.path.clone();
+                let options = crate::describe::all(&self.config, &crate::config::Config::under(config.as_deref()));
                 return Self::event(P::Event::Described { config, options });
             }
             R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),

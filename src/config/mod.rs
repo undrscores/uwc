@@ -244,6 +244,11 @@ impl Config {
         whole(Config::parse_what_works(text, path))
     }
 
+    /// As if there were nothing in the file `path`: what the system has, on top of the defaults.
+    pub fn under(path: Option<&Path>) -> Config {
+        Config::parse_what_works("", path).0
+    }
+
     /// `parse`, going on after an error. A file that is not KDL at all is as good as empty.
     fn parse_what_works(text: &str, path: Option<&Path>) -> (Config, Vec<String>) {
         Config::parse_over(text, path, path.and_then(system_config).as_deref())
@@ -588,7 +593,7 @@ fn own_config() -> Option<PathBuf> {
 }
 
 /// The config for everybody who uses the computer, which is under yours. (Not under another one that was asked for.)
-fn system_config(path: &Path) -> Option<PathBuf> {
+pub fn system_config(path: &Path) -> Option<PathBuf> {
     if own_config().as_deref() != Some(path) {
         return None;
     }

@@ -319,6 +319,10 @@ fn the_config_of_the_system_is_under_yours() {
     std::fs::write(home.join("uwc/config.kdl"), "options { tile-gap 4 }").unwrap();
     uwc.wait("your own", |s| num(&s["config_rev"]) == 2.0);
     assert_eq!((get(&mut uwc, "border-width"), get(&mut uwc, "tile-gap")), (5.into(), 4.into()));
+    // Without yours, an option is what the system says.
+    let all = uwc.cmd("describe");
+    let gap = all["options"].as_array().unwrap().iter().find(|o| o["name"] == "tile-gap").unwrap();
+    assert_eq!((num(&gap["value"]), num(&gap["default"])), (4.0, 3.0));
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(dir.join("two/uwc/config.kdl"), &file).unwrap();
     uwc.wait("the other file", |s| num(&s["config_rev"]) == 3.0);

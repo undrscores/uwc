@@ -297,6 +297,9 @@ pub fn run_checks(config_path: Option<&Path>) -> Vec<Check> {
                 _ => "(none: the built-in default is used)".into(),
             };
             out.push(check(Level::Ok, format!("config {from}"), None));
+            if let Some(f) = config_path.and_then(crate::config::system_config).filter(|f| f.exists()) {
+                out.push(check(Level::Ok, format!("config {}, under yours", f.display()), None));
+            }
             Some(c)
         }
         Err(e) => {
