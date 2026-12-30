@@ -32,6 +32,8 @@ pub struct Client {
     /// Part of the canvas rather than a window on it (widgets.rs).
     pub widget: bool,
     pub title_drawn: crate::titles::Title,
+    /// Its tab, when it shares a frame (tabs.rs).
+    pub tab_cell: crate::tabs::Cell,
     /// Which monitor a fullscreen window covers (its own screen).
     pub fs_mon: usize,
     /// The size to go back to when leaving fullscreen.
@@ -148,6 +150,7 @@ impl Client {
             above: false,
             widget: false,
             title_drawn: Default::default(),
+            tab_cell: Default::default(),
             fs_mon: 0,
             prev_size: None,
             minimized: 0,

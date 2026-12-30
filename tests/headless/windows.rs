@@ -547,6 +547,17 @@ fn a_program_takes_the_place_of_its_terminal() {
     end(&mut uwc, p);
     assert_eq!(win(&uwc.state(), "Term 2")["minimized"], false);
 
+    // Among tabs it takes the terminal's, and gives it back.
+    uwc.ok("tile off");
+    uwc.ok(&format!("tab-into {} {}", id("Term 2"), id("Other")));
+    let p = program(&mut uwc);
+    assert_eq!(tabs_of(&uwc.state(), "Other"), tabs("Other Program", "Program"));
+    end(&mut uwc, p);
+    let s = uwc.state();
+    assert_eq!(tabs_of(&s, "Other").1, "Term 2");
+    assert_eq!((win(&s, "Term 2")["focused"] == true, tabs_of(&s, "Other").0.len()), (true, 2));
+    uwc.ok(&format!("tab-out {}", id("Term 2")));
+
     // Not when its own rule says so.
     uwc.ok("rule { match title=\"Program\"; open { swallow false } }");
     let p = program(&mut uwc);
@@ -747,4 +758,289 @@ fn new_windows_open_in_a_free_spot() {
     let off = 6 * 32;
     assert_eq!(rect4(&uwc.state(), "E"), (450 + off, 250 + off, 100, 100));
     assert!(uwc.cmd("set new-window-placement \"left\"")["error"].as_str().unwrap().contains("\"free\""));
+}
+
+/// Which windows share the frame of `title`, from left to right, and the one that shows.
+fn tabs_of(s: &Value, title: &str) -> (Vec<String>, String) {
+    let stack = &win(s, title)["tab"]["stack"];
+    let all = s["windows"].as_array().unwrap().iter().filter(|w| !stack.is_null() && w["tab"]["stack"] == *stack);
+    let mut all: Vec<&Value> = all.collect();
+    all.sort_by_key(|w| w["tab"]["at"].as_u64());
+    let name = |w: &&Value| w["title"].as_str().unwrap().to_string();
+    let shown = all.iter().filter(|w| w["tab"]["shown"] == true).map(name).collect::<Vec<_>>().join(" ");
+    (all.iter().map(name).collect(), shown)
+}
+
+fn tabs(names: &str, shown: &str) -> (Vec<String>, String) {
+    (names.split_whitespace().map(String::from).collect(), shown.into())
+}
+
+const TABS: &str = r#"options { view-ms 0; move-ms 0; open-ms 0; tab-height 20; warp-cursor false; new-window-placement "center" }
+    binds { MouseRight { drag-move; }
+        H { tab-into "left"; }
+        W { tab-next; }
+        R { tab-out; } }"#;
+
+#[test]
+fn windows_share_a_frame_with_tabs() {
+    let mut uwc = Uwc::start("tabs", Some(TABS));
+    let mut apps = Apps(vec![]);
+    for t in ["A", "B", "C"] {
+        apps.open(&mut uwc, t);
+    }
+    let id = |uwc: &mut Uwc, t: &str| win(&uwc.state(), t)["id"].as_u64().unwrap();
+    let (a, b, c) = (id(&mut uwc, "A"), id(&mut uwc, "B"), id(&mut uwc, "C"));
+    let focused = |s: &Value| {
+        let f = s["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true);
+        f.map(|w| w["title"].as_str().unwrap().to_string()).unwrap_or_default()
+    };
+    uwc.ok(&format!("resize {a} 300 200"));
+    uwc.ok(&format!("move {a} 100 100"));
+    uwc.ok(&format!("resize {b} 250 150"));
+    uwc.ok(&format!("move {b} 600 100"));
+    uwc.ok(&format!("move {c} 600 400"));
+    apps.wait_rect(&mut uwc, "A", (100, 100, 300, 200));
+    apps.wait_rect(&mut uwc, "B", (600, 100, 250, 150));
+    assert!(win(&uwc.state(), "A")["tab"].is_null());
+
+    // By key into the one on its left: it has that frame then, and shows.
+    uwc.ok(&format!("focus {b}"));
+    uwc.tap(K_H);
+    apps.wait_rect(&mut uwc, "B", (100, 100, 300, 200));
+    let s = uwc.state();
+    assert_eq!((tabs_of(&s, "A"), focused(&s).as_str()), (tabs("A B", "B"), "B"));
+    uwc.ok(&format!("tab-into {c} {a}"));
+    apps.wait_rect(&mut uwc, "C", (100, 100, 300, 200));
+    assert_eq!(tabs_of(&uwc.state(), "A"), tabs("A B C", "C"));
+    assert!(uwc.cmd(&format!("tab-into {c} {b}"))["error"].is_string(), "they are together");
+    // Around the end; Alt+Tab, a taskbar or `focus` show one too.
+    uwc.tap(K_W);
+    assert_eq!(tabs_of(&uwc.state(), "A").1, "A");
+    uwc.ok(&format!("focus {b}"));
+    let s = uwc.state();
+    assert_eq!((tabs_of(&s, "A").1.as_str(), focused(&s).as_str()), ("B", "B"));
+
+    // What is done to the one that shows is done to all.
+    uwc.ok(&format!("move {b} 200 150"));
+    uwc.ok(&format!("resize {b} 320 240"));
+    for t in ["B", "A", "C"] {
+        apps.wait_rect(&mut uwc, t, (200, 150, 320, 240));
+    }
+    uwc.ok(&format!("send {b} 3"));
+    uwc.wait("all on the tag", |s| ["A", "B", "C"].iter().all(|t| win(s, t)["tags"] == 4));
+    assert_eq!(uwc.cmd("minimap")["tags"][2]["windows"].as_array().unwrap().len(), 1, "one frame on the map");
+    uwc.ok(&format!("focus {a}"));
+    assert_eq!((uwc.viewed(), tabs_of(&uwc.state(), "A").1), (vec![3], "A".into()), "its tag is viewed");
+    // Hidden as one, and whichever is asked for brings it back.
+    uwc.ok(&format!("minimize {a}"));
+    assert_eq!(focused(&uwc.state()), "");
+    uwc.ok(&format!("focus {c}"));
+    let s = uwc.state();
+    assert_eq!((tabs_of(&s, "A").1.as_str(), focused(&s).as_str()), ("C", "C"));
+    assert!(["A", "B", "C"].iter().all(|t| win(&s, t)["minimized"] == false));
+
+    // Fullscreen has no strip, and another tab ends it.
+    uwc.ok(&format!("fullscreen {c}"));
+    apps.follow();
+    uwc.wait("fullscreen", |s| win(s, "C")["fullscreen"] == true && win(s, "C")["width"] == 1000);
+    uwc.tap(K_W);
+    apps.wait_rect(&mut uwc, "A", (200, 150, 320, 240));
+    apps.wait_rect(&mut uwc, "C", (200, 150, 320, 240));
+    assert_eq!(win(&uwc.state(), "C")["fullscreen"], false);
+    // Maximized leaves room for the tabs, and all go back.
+    uwc.ok(&format!("maximize {a}"));
+    apps.wait_rect(&mut uwc, "A", (2, 22, 996, 576));
+    apps.wait_rect(&mut uwc, "B", (2, 22, 996, 576));
+    uwc.tap(K_W);
+    assert_eq!(win(&uwc.state(), "B")["maximized"], true);
+    uwc.ok(&format!("unmaximize {b}"));
+    apps.wait_rect(&mut uwc, "B", (200, 150, 320, 240));
+    apps.wait_rect(&mut uwc, "A", (200, 150, 320, 240));
+
+    // One out: it has its size, a place of its own and the keyboard.
+    uwc.ok(&format!("focus {c}"));
+    uwc.tap(K_R);
+    let s = uwc.state();
+    assert_eq!((tabs_of(&s, "A").0, focused(&s).as_str()), (vec!["A".to_string(), "B".into()], "C"));
+    assert!(win(&s, "C")["tab"].is_null());
+    assert_ne!(rect4(&s, "C"), rect4(&s, "A"));
+    // The one that shows closes: the next one is there, with the keyboard. Then nobody shares any more.
+    uwc.ok(&format!("focus {a}"));
+    apps.0.remove(0);
+    let s = uwc.wait("B to have the frame", |s| s["windows"].as_array().unwrap().len() == 2);
+    assert_eq!((focused(&s).as_str(), rect4(&s, "B")), ("B", (200, 150, 320, 240)));
+    assert!(win(&s, "B")["tab"].is_null());
+    assert!(uwc.cmd(&format!("tab-out {b}"))["error"].is_string());
+}
+
+#[test]
+fn tabs_by_mouse() {
+    let mut uwc = Uwc::start("tabs-mouse", Some(TABS));
+    let mut apps = Apps(vec![]);
+    for (t, at) in [("A", (100, 100)), ("B", (600, 100)), ("C", (100, 400))] {
+        apps.open(&mut uwc, t);
+        let id = win(&uwc.state(), t)["id"].clone();
+        uwc.ok(&format!("resize {id} 300 150"));
+        uwc.ok(&format!("move {id} {} {}", at.0, at.1));
+        apps.wait_rect(&mut uwc, t, (at.0, at.1, 300, 150));
+    }
+    let s = uwc.state();
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    uwc.ok(&format!("tab-into {} {}", id("B"), id("A")));
+    apps.wait_rect(&mut uwc, "B", (100, 100, 300, 150));
+    let mut p = Pointer::new(&uwc);
+    let under = |uwc: &mut Uwc| uwc.state()["cursor"]["under"].as_str().unwrap_or("").to_string();
+    // The strip is above the window, a half for each.
+    p.to(&mut uwc, 150.0, 90.0);
+    assert_eq!(under(&mut uwc), format!("tab:{}", id("A")));
+    p.to(&mut uwc, 350.0, 90.0);
+    assert_eq!(under(&mut uwc), format!("tab:{}", id("B")));
+    p.to(&mut uwc, 350.0, 75.0);
+    assert_eq!(under(&mut uwc), "", "above it is the canvas");
+    p.to(&mut uwc, 150.0, 90.0);
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Pressed);
+    assert_eq!(tabs_of(&uwc.state(), "A").1, "A");
+    // The wheel goes through them.
+    for want in ["B", "A"] {
+        p.p.axis_source(wl_pointer::AxisSource::Wheel);
+        p.p.axis(1, wl_pointer::Axis::VerticalScroll, 15.0);
+        p.p.frame();
+        p.c.sync();
+        assert_eq!(tabs_of(&uwc.state(), "A").1, want);
+    }
+    // Along the strip: they change places.
+    p.to(&mut uwc, 300.0, 92.0);
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Released);
+    assert_eq!(tabs_of(&uwc.state(), "A"), tabs("B A", "A"));
+    // Off the strip: out, and what is dragged is the window.
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Pressed);
+    p.to(&mut uwc, 500.0, 300.0);
+    p.to(&mut uwc, 750.0, 300.0);
+    p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Released);
+    let s = apps.wait_rect(&mut uwc, "A", (600, 290, 300, 150));
+    assert!(win(&s, "A")["tab"].is_null() && win(&s, "B")["tab"].is_null());
+    assert_eq!(rect4(&s, "B"), (100, 100, 300, 150));
+    // B and C, and then A is dropped on their tabs; let go beside them it only moves.
+    uwc.ok(&format!("tab-into {} {}", id("C"), id("B")));
+    apps.wait_rect(&mut uwc, "C", (100, 100, 300, 150));
+    let drag = |uwc: &mut Uwc, p: &mut Pointer, from: (f64, f64), to: (f64, f64)| {
+        p.to(uwc, from.0, from.1);
+        p.press(uwc, 0x111, wl_pointer::ButtonState::Pressed);
+        p.to(uwc, (from.0 + to.0) / 2.0, to.1);
+        p.to(uwc, to.0, to.1);
+        p.press(uwc, 0x111, wl_pointer::ButtonState::Released);
+    };
+    drag(&mut uwc, &mut p, (750.0, 350.0), (250.0, 350.0));
+    apps.wait_rect(&mut uwc, "A", (100, 290, 300, 150));
+    drag(&mut uwc, &mut p, (250.0, 350.0), (250.0, 90.0));
+    apps.wait_rect(&mut uwc, "A", (100, 100, 300, 150));
+    assert_eq!(tabs_of(&uwc.state(), "A"), tabs("B C A", "A"));
+    // The strip moves the frame with the bind that moves windows.
+    drag(&mut uwc, &mut p, (250.0, 90.0), (350.0, 190.0));
+    apps.wait_rect(&mut uwc, "B", (200, 200, 300, 150));
+    // Middle click closes that one.
+    p.to(&mut uwc, 210.0, 190.0);
+    p.press(&mut uwc, 0x112, wl_pointer::ButtonState::Pressed);
+    p.press(&mut uwc, 0x112, wl_pointer::ButtonState::Released);
+    apps.0[1].0.sync();
+    assert_eq!(apps.0[1].0.app.closed, ["close"], "asked to close");
+}
+
+#[test]
+fn a_frame_with_tabs_is_one_tile() {
+    let mut uwc = tiling_uwc("tabs-tile");
+    let mut apps = Apps(vec![]);
+    uwc.ok("set tab-height 20");
+    uwc.ok("set tile-gap 0");
+    uwc.ok("set tile-inner-gap 0");
+    uwc.ok("tile columns");
+    for t in ["A", "B", "C"] {
+        apps.open(&mut uwc, t);
+    }
+    apps.wait_rect(&mut uwc, "C", (667, 0, 333, 600));
+    let s = uwc.state();
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    uwc.ok(&format!("tab-into {} {}", id("C"), id("A")));
+    for t in ["C", "A"] {
+        apps.wait_rect(&mut uwc, t, (0, 20, 500, 580));
+    }
+    apps.wait_rect(&mut uwc, "B", (500, 0, 500, 600));
+    // Whichever shows has the slot.
+    uwc.ok(&format!("focus {}", id("A")));
+    settle(&mut uwc);
+    assert_eq!(rect4(&uwc.state(), "A"), (0, 20, 500, 580));
+    uwc.ok(&format!("tab-out {}", id("A")));
+    apps.wait_rect(&mut uwc, "C", (0, 0, 334, 600));
+    apps.wait_rect(&mut uwc, "A", (667, 0, 333, 600));
+}
+
+/// Anything in any order: one window shows in a frame, the others are where it is, and uwc never stumbles.
+#[test]
+fn tabs_at_random() {
+    let mut uwc = Uwc::start("tabs-random", Some(TABS));
+    let mut apps = Apps(vec![]);
+    let mut seed = 20261230u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let mut opened = 0;
+    let mut said = Vec::new();
+    for step in 0..500 {
+        let s = uwc.state();
+        let ids: Vec<u64> = s["windows"].as_array().unwrap().iter().map(|w| w["id"].as_u64().unwrap()).collect();
+        if ids.len() < 3 || (ids.len() < 7 && random(12) == 0) {
+            opened += 1;
+            apps.open(&mut uwc, &format!("W{opened}"));
+            continue;
+        }
+        if random(25) == 0 {
+            apps.0.remove(random(ids.len()));
+            uwc.wait("it to close", |s| s["windows"].as_array().unwrap().len() < ids.len());
+            continue;
+        }
+        let (a, b) = (ids[random(ids.len())], ids[random(ids.len())]);
+        let c = match random(26) {
+            0..=5 => format!("tab-into {a} {b}"),
+            6 | 7 => format!("tab-out {a}"),
+            8 | 9 => format!("focus {a}"),
+            10 => format!("minimize {a}"),
+            11 => format!("restore {a}"),
+            12 => format!("fullscreen {a}"),
+            13 => format!("unfullscreen {a}"),
+            14 => format!("maximize {a}"),
+            15 => format!("unmaximize {a}"),
+            16 => format!("{} {a}", ["pin", "unpin"][random(2)]),
+            17 => format!("send {a} {}", 1 + random(3)),
+            18 => format!("view {}", 1 + random(3)),
+            19 => format!("tile {}", ["columns", "row", "monocle", "master-stack", "off"][random(5)]),
+            20 => format!("{} {a}", ["float", "unfloat"][random(2)]),
+            21 => format!("move {a} {} {}", random(1500), random(900)),
+            22 => format!("resize {a} {} {}", 100 + random(700), 100 + random(500)),
+            23 => format!("window-scale {a} 0.{}", 3 + random(6)),
+            24 => format!("action {}", ["tab-next", "tab-previous", "tab-into \"right\"", "tab-out"][random(4)]),
+            _ => format!("summon {a}"),
+        };
+        uwc.cmd(&c);
+        said.push(c);
+        apps.follow();
+        if step % 20 != 0 {
+            continue;
+        }
+        settle(&mut uwc);
+        apps.follow();
+        let s = uwc.state();
+        let last = &said[said.len().saturating_sub(25)..];
+        for w in s["windows"].as_array().unwrap().iter().filter(|w| !w["tab"].is_null()) {
+            let (all, shown) = tabs_of(&s, w["title"].as_str().unwrap());
+            assert!(all.len() > 1 && all.contains(&shown), "one shows: {all:?} {shown:?}, {last:#?}");
+            let frame = win(&s, &shown);
+            for k in ["tags", "pinned", "minimized", "maximized", "scale", "x", "y"] {
+                let same = w[k] == frame[k] || frame["fullscreen"] == true || frame["minimized"] == true;
+                assert!(same, "{k} of {} is not that of {shown}: {w} {frame}, {last:#?}", w["title"]);
+            }
+            assert!(w["focused"] == false || w["title"] == frame["title"], "one behind has the keyboard, {last:#?}");
+        }
+    }
+    uwc.state();
 }

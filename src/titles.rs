@@ -44,7 +44,7 @@ pub fn shown(zoom: f64, below: f64) -> f64 {
 }
 
 /// What a window is called, in at most `columns` letters: its title, or its program if it has none.
-fn name(title: &str, app_id: &str, columns: usize) -> String {
+pub fn name(title: &str, app_id: &str, columns: usize) -> String {
     let title = text::plain(title);
     let name = if title.trim().is_empty() { text::plain(app_id) } else { title };
     text::shorten(name.trim(), columns)

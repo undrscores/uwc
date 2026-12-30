@@ -778,6 +778,42 @@ def titles():
     check("at rest it uses no CPU", ticks() - before < 0.2 * os.sysconf("SC_CLK_TCK"), True)
 
 
+def tabs():
+    """Windows that share a frame: only one of them is drawn, with a strip above it for all."""
+    start("open-ms 0\n close-ms 0\n move-ms 0\n view-ms 0\n focus-ms 0\n border-width 4\n focus-color \"#00aa00\"\n border-color \"#777777\"\n"
+          " tab-height 24\n tab-color \"#202060\"\n urgent-color \"#ff8800\"\n")
+    A, B = paint("Reading", 400, 300, "d03030"), paint("Writing", 400, 300, "3050d0")
+    cmd(f"move {A} 100 100"); cmd(f"move {B} 700 400")
+    move(1200, 700)
+    strip = lambda: [px(*p) for p in ((110, 76), (490, 76), (300, 65))]
+    green, blue, black = (0, 170, 0), (32, 32, 96), (32, 32, 32)
+    check("no tabs over one window", strip, [black] * 3)
+    cmd(f"tab-into {B} {A}")
+    check("the other has the frame", at(300, 200), "blue")
+    check("and its own place no more", lambda: px(800, 450), black)
+    # From 96 (with the border) to 504, 24 high, above the border at 96: one half each.
+    check("a tab each, the one that shows in the color of the border", strip, [blue, green, black])
+    check("up to the border, and as wide", lambda: [px(100, 94), px(97, 80), px(502, 80), px(507, 80)], [blue, blue, green, black])
+    white = lambda x: (255, 255, 255) in {c for _, c in shot().crop((x, 72, x + 200, 96)).getcolors(200 * 24)}
+    check("with their titles", lambda: (white(97), white(302)), (True, True))
+    # A click on the other one.
+    move(150, 80); xdo("click", "1")
+    check("a click shows it", at(300, 200), "red")
+    check("the strip follows", strip, [green, blue, black])
+    cmd(f"focus {B}")
+    check("the keyboard too", at(300, 200), "blue")
+    move(1200, 700); cmd(f"urgent {A}")
+    check("it wants attention", strip, [(255, 136, 0), green, black])
+    cmd(f"focus {A}"); cmd("zoom 0.5"); cmd("panto 0 0")
+    check("zoomed along with the window", lambda: [px(55, 38), px(245, 38), px(55, 32)], [green, blue, black])
+    cmd("home"); cmd("panto 0 0"); cmd(f"fullscreen {A}")
+    check("none in fullscreen", lambda: {px(*p) for p in ((110, 76), (490, 76), (450, 185))} & {green, blue}, set())
+    cmd(f"unfullscreen {A}")
+    check("back", strip, [green, blue, black])
+    cmd(f"tab-out {A}")
+    check("gone with the last tab but one", lambda: px(490, 76) in (black, (208, 48, 48)))
+
+
 def glass():
     """A bar that asks for blur behind parts of itself (ext-background-effect). It lies over the right edge of a
     red window: along that edge the picture is sharp where there is no blur and smooth where there is."""
@@ -1476,7 +1512,7 @@ def icc():
     is_like("without a profile", 200, 450, plain, 0)
 
 
-SECTIONS = {f.__name__: f for f in [capture, borders, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, colors, icc]}
+SECTIONS = {f.__name__: f for f in [capture, borders, animations, zoom, drag, x11, ime, notice, cover, scroll, binds, switcher, marks, dnd, fades, basics, jump, blur, edges, glass, picture, backdrop, titles, tabs, colors, icc]}
 
 # ---- running them --------------------------------------------------------------------------------
 

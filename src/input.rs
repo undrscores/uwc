@@ -427,7 +427,7 @@ impl Uwc {
         let (location, focus) = match self.under(pos) {
             Some(Under::Window { surface, origin, location, .. }) => (location, Some((surface, origin))),
             Some(Under::Layer { surface, origin, .. }) => (local, Some((surface, origin))),
-            None => (local, None),
+            Some(Under::Tab { .. }) | None => (local, None),
         };
         // A pen may be talking to the client there itself.
         let focus = if self.pen_motion(pos, location, focus.as_ref(), time) { None } else { focus };
@@ -518,6 +518,7 @@ impl Uwc {
             Drag::TileResize { id, region, start, ratio0, zoom } => {
                 self.tile_resize_to(region, id, ratio0, (pos.x - start.x) / zoom.max(1e-6));
             }
+            Drag::Tab { id, start } => self.tab_drag(id, start, pos),
             Drag::Pan => {
                 let (dx, dy) = (pos.x - self.drag.last.x, pos.y - self.drag.last.y);
                 self.with_viewport(|v, _| v.pan_screen(dx, dy));
@@ -575,9 +576,10 @@ impl Uwc {
         let Some(drag) = self.drag.what.take() else { return false };
         // A tile that was carried goes where it was dropped.
         match drag {
+            Drag::Move { id, .. } if self.tab_drop(id) => {}
             Drag::Move { id, .. } => self.tile_drop(id),
             Drag::Resize { id, .. } => self.end_resize(id),
-            Drag::Pan | Drag::TileResize { .. } | Drag::ResizeGroup { .. } => {}
+            Drag::Pan | Drag::Tab { .. } | Drag::TileResize { .. } | Drag::ResizeGroup { .. } => {}
         }
         self.drag.by_finger = false;
         // The alignment lines go with the drag.
@@ -691,6 +693,9 @@ impl Uwc {
                 (_, Some(i)) => {
                     if !self.layer_focus_is_exclusive() {
                         self.layer_focus = None;
+                    }
+                    if let Some(Under::Tab { tab, .. }) = hit {
+                        return self.tab_press(tab, button);
                     }
                     self.focus_client(Some(self.clients[i].id));
                 }

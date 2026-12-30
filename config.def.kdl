@@ -45,6 +45,10 @@ options {
     opacity 1                   // 0-1: focused windows (the surface only, not the border or shadow)
     inactive-opacity 1          // 0-1: windows that do not have focus
     inactive-dim 0              // 0-1: how much windows without focus are darkened
+    // Windows that share a frame (tab-into) have tabs above it: how high those are (canvas px; 0 = none), and the color
+    // of the ones behind. The one that shows has the color of the border.
+    tab-height 22
+    tab-color "#1a1a1f"
     // Background blur: what is behind a window is blurred and shown through its translucent parts (a
     // terminal at opacity 0.8). The number is how far the blur reaches, in px of canvas (it scales with
     // zoom); 0 = none. Best set per window with a rule (match app-id="foot"; opacity 0.85; blur-radius 12).
@@ -323,7 +327,7 @@ input {
 //       focus false        it does not take the keyboard
 //       scale 0.5          its own scale on the canvas (also scale-window / Mod+Ctrl+scroll)
 // - any decoration option (border-width, border-color, focus-color, focus-gradient, corner-radius,
-//   shadow-*, focus-shadow-*, backdrop-color, opacity, inactive-opacity, inactive-dim, blur-radius, border-spin-ms,
+//   shadow-*, focus-shadow-*, tab-height, tab-color, backdrop-color, opacity, inactive-opacity, inactive-dim, blur-radius, border-spin-ms,
 //   urgent-*): it applies to these windows live, and follows their state (e.g. match focused=false).
 // IPC: `rule { ... }` adds one until the next reload, `rule clear` removes those.
 // - Bars, menus and notifications have rules too, with `match namespace="waybar"` (a glob; `uwc msg state` has the
@@ -475,6 +479,15 @@ binds {
     Mod+Shift+bracketright { tile-ratio 0.05; }
     Mod+Ctrl+bracketleft { tile-masters -1; }   // fewer / more windows in it
     Mod+Ctrl+bracketright { tile-masters 1; }
+    // Several windows in one frame, with tabs above it. On those: click or scroll to go through them, middle click
+    // closes, drag one out, or drop a window on them to put it in.
+    Mod+Ctrl+Shift+H { tab-into "left"; }       // into the frame of the window on that side
+    Mod+Ctrl+Shift+L { tab-into "right"; }
+    Mod+Ctrl+Shift+K { tab-into "up"; }
+    Mod+Ctrl+Shift+J { tab-into "down"; }
+    Mod+U { tab-out; }
+    Mod+period { tab-next; }
+    Mod+Shift+period { tab-previous; }
     Mod+Space { next-layout; }          // the next keyboard layout (input { keyboard { xkb-layout "us,de" } }); `uwc msg state` reports it
     Mod+Shift+Space { toggle-pin; }     // keep on screen while the view moves, unzoomed, on every tag
     Mod+A { toggle-above; }             // keep over the other windows, whichever you use (a fullscreen one still covers it)

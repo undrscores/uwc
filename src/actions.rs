@@ -129,6 +129,17 @@ impl Uwc {
             Action::TilePromote => self.tile_promote(),
             Action::TileRatio(d) => self.tile_ratio(*d),
             Action::TileMasters(d) => self.tile_masters(*d),
+            Action::TabInto(d) => self.tab_into_direction(*d),
+            Action::TabOut => {
+                if let Some(id) = self.focus {
+                    let _ = self.tab_out(id, None);
+                }
+            }
+            Action::TabStep(by) => {
+                if let Some(id) = self.focus {
+                    self.tab_step(id, *by);
+                }
+            }
             Action::ToggleFloat => {
                 if let Some(i) = self.focus.and_then(|id| self.client_index(id)) {
                     let (id, on) = (self.clients[i].id, !self.clients[i].floating);

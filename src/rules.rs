@@ -76,6 +76,9 @@ pub struct Deco {
     pub swallow: bool,
     /// When it asks to be fullscreen, it gets that inside its window (windowed.rs).
     pub windowed_fullscreen: bool,
+    /// How high the tabs over a frame with several windows are, and the color of the ones behind (tabs.rs).
+    pub tab_height: f64,
+    pub tab_color: Color,
     /// How long bars, launchers and notifications take to fade in and out.
     pub layer_ms: f64,
 }
@@ -117,6 +120,8 @@ impl Default for Deco {
             tearing: Default::default(),
             swallow: false,
             windowed_fullscreen: false,
+            tab_height: 22.0,
+            tab_color: [0.1, 0.1, 0.12, 1.0],
             layer_ms: 120.0,
         }
     }
@@ -345,6 +350,8 @@ pub struct Open {
     /// The monitor a pinned spot is on, and the one a fullscreen window covers (session restore).
     pub pin_mon: usize,
     pub fs_mon: usize,
+    /// With whom it shared a frame (session restore).
+    pub tab: Option<crate::tabs::SavedTab>,
 }
 
 impl Open {
@@ -365,6 +372,7 @@ impl Open {
         self.scale = o.scale.or(self.scale);
         self.pin_mon = o.pin_mon;
         self.fs_mon = o.fs_mon;
+        self.tab = o.tab;
     }
 
     fn parse(n: &Node) -> Result<Open> {

@@ -14,6 +14,7 @@ impl Uwc {
     /// Bring window `id` here: onto the tags and the monitor in use, into view (in the middle, unless it is in view
     /// already), with the keyboard.
     pub fn summon(&mut self, id: u32) {
+        self.tab_show(id);
         let Some(i) = self.client_index(id).filter(|&i| self.clients[i].mapped) else { return };
         let m = self.cur;
         let was_here = self.visible(&self.clients[i]);

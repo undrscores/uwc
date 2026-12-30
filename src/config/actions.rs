@@ -104,6 +104,11 @@ pub enum Action {
     /// Change the share the master column / first split takes, or the number of masters, by this much.
     TileRatio(f64),
     TileMasters(i32),
+    /// Into the frame of the window on that side (tabs.rs).
+    TabInto(Dir),
+    TabOut,
+    /// 1 or -1.
+    TabStep(i32),
     /// Keep the focused window out of the layouts, or put it back.
     ToggleFloat,
     /// Take plain keys as the commands of `mode "NAME" { }` (again: stop doing so), or stop doing so.
@@ -215,6 +220,10 @@ pub const ACTIONS: &[&str] = &[
     "tile-cycle",
     "tile-ratio",
     "tile-masters",
+    "tab-into",
+    "tab-out",
+    "tab-next",
+    "tab-previous",
     "toggle-float",
     "toggle-fullscreen",
     "toggle-windowed-fullscreen",
@@ -374,6 +383,10 @@ pub(super) fn parse_action(n: &Node) -> Result<Action> {
             let d = args.first().and_then(Val::as_num).ok_or_else(|| anyhow!("tile-masters needs a change, e.g. 1"))?;
             Action::TileMasters(range(d.round(), -16.0, 16.0)? as i32)
         }
+        "tab-into" => Action::TabInto(dir()?),
+        "tab-out" => Action::TabOut,
+        "tab-next" => Action::TabStep(1),
+        "tab-previous" => Action::TabStep(-1),
         "toggle-float" => Action::ToggleFloat,
         "toggle-fullscreen" => Action::ToggleFullscreen,
         "toggle-windowed-fullscreen" => Action::ToggleWindowedFullscreen,

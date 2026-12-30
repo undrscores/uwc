@@ -95,6 +95,9 @@ pub enum Request {
     Maximize(u32, bool),
     Urgent(u32, bool),
     WindowScale(u32, f64),
+    /// `tab-into ID OTHER`, `tab-out ID`: into the frame of another window, and out of it (tabs.rs).
+    TabInto(u32, u32),
+    TabOut(u32),
     Bookmark {
         save: bool,
         n: usize,
@@ -147,7 +150,8 @@ pub enum Request {
 /// - 2: `describe`
 /// - 3: `watched`
 /// - 4: `lines` in the answer to `binds`
-pub const PROTOCOL: u32 = 4;
+/// - 5: `tab` of a window, `tab-into`, `tab-out`
+pub const PROTOCOL: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZoneCmd {
@@ -207,6 +211,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("move ID X Y | resize ID W H", "canvas px"),
     ("pin ID | unpin ID", "keep a window on screen while the view moves"),
     ("above ID | unabove ID", "keep a window over the others, whichever is used"),
+    ("tab-into ID OTHER | tab-out ID", "put a window into the frame of another, as a tab / take it out"),
     ("minimize ID | restore ID", "hide a window / bring it back where you are"),
     ("fullscreen ID | unfullscreen ID", ""),
     ("windowed-fullscreen ID", "the program thinks it is fullscreen, its window stays as it is (unfullscreen ends it)"),
@@ -246,6 +251,7 @@ impl Request {
             R::Move(w, ..) | R::Resize(w, ..) | R::Float(w, _) | R::Pin(w, _) | R::Above(w, _) => Some(*w),
             R::Minimize(w, _) | R::Fullscreen(w, _) | R::WindowedFullscreen(w) | R::Maximize(w, _) => Some(*w),
             R::Urgent(w, _) | R::WindowScale(w, _) | R::Fit(w, _) => Some(*w),
+            R::TabInto(w, _) | R::TabOut(w) => Some(*w),
             _ => None,
         }
     }
@@ -406,6 +412,8 @@ impl Request {
             "pin" | "unpin" => Request::Pin(id(0)?, cmd == "pin"),
             "above" | "unabove" => Request::Above(id(0)?, cmd == "above"),
             "minimize" | "restore" => Request::Minimize(id(0)?, cmd == "minimize"),
+            "tab-into" => Request::TabInto(id(0)?, id(1)?),
+            "tab-out" => Request::TabOut(id(0)?),
             "urgent" | "not-urgent" => Request::Urgent(id(0)?, cmd == "urgent"),
             "maximize" | "unmaximize" => Request::Maximize(id(0)?, cmd == "maximize"),
             "fullscreen" | "unfullscreen" => Request::Fullscreen(id(0)?, cmd == "fullscreen"),
@@ -737,6 +745,8 @@ pub struct Window {
     pub minimized: bool,
     /// It is a terminal, minimized because this window has its place until it closes.
     pub swallowed_by: Option<u32>,
+    /// It shares a frame with others: only one of them shows, the others are behind it.
+    pub tab: Option<crate::tabs::SavedTab>,
     /// The window's own scale on the canvas (1 = normal).
     pub scale: f64,
     /// The icon the client set (xdg-toplevel-icon-v1): a PAM file under the cache dir, if it sent
@@ -1013,6 +1023,8 @@ mod tests {
             "maximize",
             "unmaximize",
             "window-scale",
+            "tab-into",
+            "tab-out",
             "bookmark",
             "session",
             "overview",

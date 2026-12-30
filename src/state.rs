@@ -133,6 +133,8 @@ pub struct Uwc {
     pub hot: crate::hotzones::HotState,
     /// Each tag's tiling layout (tiling.rs).
     pub tiling: crate::tiling::Tiling,
+    /// Which windows share a frame.
+    pub tabs: crate::tabs::Tabs,
     /// Hint mode (`jump-hints`) while it is up.
     pub hints: Option<crate::hints::Hints>,
     pub touch: crate::touch::TouchState,
@@ -263,6 +265,7 @@ impl Uwc {
             gesture: None,
             hot: Default::default(),
             tiling: Default::default(),
+            tabs: Default::default(),
             hints: None,
             touch: Default::default(),
             pen: None,
@@ -429,9 +432,12 @@ impl Uwc {
             }
             self.damage();
         }
+        let id = self.clients[i].id;
         let next = self.focus_after(i);
-        let gone = self.clients.remove(i);
-        self.is_gone(gone.id, next);
+        if let Some(i) = self.client_index(id) {
+            self.clients.remove(i);
+        }
+        self.is_gone(id, next);
     }
 
     /// Window `id` closed, or hid itself.
@@ -443,8 +449,12 @@ impl Uwc {
             self.focus = None;
             self.focus_client(next);
         }
-        if let Some(Drag::Move { id: d, .. } | Drag::Resize { id: d, .. } | Drag::TileResize { id: d, .. }) =
-            self.drag.what
+        if let Some(
+            Drag::Move { id: d, .. }
+            | Drag::Resize { id: d, .. }
+            | Drag::TileResize { id: d, .. }
+            | Drag::Tab { id: d, .. },
+        ) = self.drag.what
         {
             if d == id {
                 self.drag.what = None;
@@ -579,6 +589,7 @@ impl Uwc {
 
     /// Hide a window until it is restored (the scratchpad), or bring it back where you are.
     pub fn set_minimized(&mut self, id: u32, on: bool) {
+        self.tab_show(id);
         let Some(i) = self.client_index(id) else { return };
         if (self.clients[i].minimized != 0) == on || !self.clients[i].mapped {
             return;

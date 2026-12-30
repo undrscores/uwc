@@ -134,6 +134,10 @@ impl Uwc {
         if id.and_then(|id| self.client_index(id)).is_some_and(|i| self.clients[i].widget) {
             return;
         }
+        // One behind another in its frame comes to the front.
+        if let Some(id) = id {
+            self.tab_show(id);
+        }
         let changed = self.focus != id;
         let old = self.focus;
         if changed && self.config.per_window_layout {
@@ -205,10 +209,10 @@ impl Uwc {
     }
 
     /// The window for the keyboard once `i` is not there any more: the terminal it took the place of, else its
-    /// neighbour in a row, else the topmost one.
+    /// neighbour in a row, else the topmost one. (Windows may be in another order afterwards.)
     pub fn focus_after(&mut self, i: usize) -> Option<u32> {
         let id = self.clients[i].id;
-        let near = self.swallowed_back(i).or_else(|| self.row_neighbour(id));
+        let near = self.swallowed_back(i).or_else(|| self.tab_closing(id)).or_else(|| self.row_neighbour(id));
         near.or_else(|| self.topmost(Some(id)))
     }
 

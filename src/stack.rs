@@ -1,13 +1,11 @@
 //! Which windows are in view, what lies over what, and where each is drawn: `place` is the one answer that drawing,
 //! hit-testing and dragging go by.
 
-use smithay::{
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point, Rectangle},
-};
+use smithay::utils::{Logical, Point, Rectangle};
 
 use crate::{
     client::{Client, Fx, Shell},
+    layer::Under,
     state::Uwc,
 };
 
@@ -19,16 +17,6 @@ pub struct Place {
     pub origin: Point<f64, Logical>,
     pub zoom: f64,
     pub on_canvas: bool,
-}
-
-/// A window surface under the pointer. `origin` and `location` are in the window's own space (canvas
-/// px for canvas windows, screen px for pinned and fullscreen ones) so surface-local coordinates
-/// come out right whatever the zoom.
-pub struct WindowHit {
-    pub idx: usize,
-    pub surface: WlSurface,
-    pub origin: Point<f64, Logical>,
-    pub location: Point<f64, Logical>,
 }
 
 /// When windows are drawn, front to back.
@@ -59,7 +47,7 @@ fn pass_of(cover: Option<usize>, i: usize, c: &Client) -> Pass {
 
 impl Uwc {
     pub fn visible(&self, c: &Client) -> bool {
-        c.mapped && c.minimized == 0 && (c.pin.is_some() || c.tags & self.tagset != 0)
+        c.mapped && c.minimized == 0 && !self.tabs.is_behind(c.id) && (c.pin.is_some() || c.tags & self.tagset != 0)
     }
 
     /// Whether the window is drawn on monitor `m`.
@@ -185,8 +173,8 @@ impl Uwc {
         (((room.w - size.w) / 2).max(0) as f64, ((room.h - size.h) / 2).max(0) as f64).into()
     }
 
-    /// Topmost window surface under screen point `p`, among the windows of one pass.
-    pub fn window_under(&self, m: usize, p: Point<f64, Logical>, pass: Pass) -> Option<WindowHit> {
+    /// Topmost window surface or tab under screen point `p`, among the windows of one pass.
+    pub fn window_under(&self, m: usize, p: Point<f64, Logical>, pass: Pass) -> Option<Under> {
         for c in self.in_pass(m, pass).filter(|c| self.carried() != Some(c.id)) {
             let idx = self.client_index(c.id)?;
             let pl = self.place_on(m, c, &c.fx);
@@ -197,12 +185,8 @@ impl Uwc {
                     let g = w.geometry().loc.to_f64();
                     if let Some((surface, loc)) = w.surface_under(local + g, smithay::desktop::WindowSurfaceType::ALL) {
                         let space = if pl.on_canvas { c.canvas } else { pl.origin };
-                        return Some(WindowHit {
-                            idx,
-                            surface,
-                            origin: space - g + loc.to_f64(),
-                            location: space + local,
-                        });
+                        let origin = space - g + loc.to_f64();
+                        return Some(Under::Window { idx, surface, origin, location: space + local });
                     }
                 }
                 // An X11 window has no subsurfaces: the whole geometry is the hit rect.
@@ -210,10 +194,13 @@ impl Uwc {
                     if Rectangle::from_size(s.geometry().size.to_f64()).contains(local) {
                         if let Some(surface) = s.wl_surface() {
                             let space = if pl.on_canvas { c.canvas } else { pl.origin };
-                            return Some(WindowHit { idx, surface, origin: space, location: space + local });
+                            return Some(Under::Window { idx, surface, origin: space, location: space + local });
                         }
                     }
                 }
+            }
+            if let Some(tab) = self.tab_at(m, c, p) {
+                return Some(Under::Tab { idx, tab });
             }
         }
         None

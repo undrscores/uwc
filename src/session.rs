@@ -3,7 +3,7 @@
 //! Saved to `$XDG_STATE_HOME/uwc/session.json` (else `~/.local/state/uwc/session.json`) on quit and,
 //! when something changed, every few seconds (so a crash loses little): the tags in view, every
 //! tag's viewport and bookmarks, and every window's layout by app-id and title (canvas position or
-//! pinned screen spot, size, tags, own scale, minimized, fullscreen, floated out of a layout), and every
+//! pinned screen spot, size, tags, own scale, minimized, fullscreen, floated out of a layout, the windows it shares a frame with), and every
 //! tag's tiling layout with the order of its windows.
 //!
 //! Views come back at startup. A window gets its saved layout when its app opens again: the first
@@ -66,6 +66,9 @@ pub struct SavedWindow {
     /// Maximized: what it goes back to (`x` to `height` above are its maximized ones).
     #[serde(default)]
     pub maximized: Option<SavedBefore>,
+    /// In a frame with others (tabs.rs).
+    #[serde(default)]
+    pub tab: Option<crate::tabs::SavedTab>,
     /// Stands for the window in a tiling order (`TileState::order`) until its app opens.
     #[serde(skip)]
     pub stand_in: u32,
@@ -183,6 +186,7 @@ impl SavedWindow {
         open.fs_mon = self.fs_mon;
         open.float = self.floating.unwrap_or(open.float);
         open.above = self.above;
+        open.tab = self.tab;
     }
 }
 
@@ -223,6 +227,7 @@ impl Uwc {
                         y: m.at.y,
                         size: m.size.map(|s| (s.w, s.h)),
                     }),
+                    tab: self.tabs.saved(c.id),
                     stand_in: 0,
                 };
                 (c.id, w)
@@ -410,6 +415,7 @@ mod tests {
             maximized: None,
             floating: Some(false),
             above: false,
+            tab: None,
             stand_in: 0,
         }
     }

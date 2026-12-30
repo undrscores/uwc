@@ -42,8 +42,14 @@ impl Uwc {
         if c.open.swallow == Some(false) || c.open.minimized || c.fullscreen {
             return None;
         }
-        let terminal =
-            |t: &Client| t.id != c.id && t.mapped && t.minimized == 0 && !t.fullscreen && self.deco_for(t).swallow;
+        let terminal = |t: &Client| {
+            t.id != c.id
+                && t.mapped
+                && t.minimized == 0
+                && !self.tabs.is_behind(t.id)
+                && !t.fullscreen
+                && self.deco_for(t).swallow
+        };
         let terminals: Vec<(usize, i32)> = (0..self.clients.len())
             .filter(|&t| terminal(&self.clients[t]))
             .filter_map(|t| Some((t, self.pid_of(&self.clients[t])?)))
@@ -66,6 +72,7 @@ impl Uwc {
         self.clients[t].minimized = self.stamps.minimized;
         self.clients[t].swallowed_by = Some(id);
         self.tile_replace(terminal, id);
+        self.tabs.rename(terminal, id);
         if self.focus == Some(terminal) {
             self.focus_client(Some(id));
         }
@@ -80,6 +87,7 @@ impl Uwc {
         let t = self.clients.iter().position(|t| t.swallowed_by == Some(id))?;
         let terminal = self.clients[t].id;
         self.tile_replace(id, terminal);
+        self.tabs.rename(id, terminal);
         let t = &mut self.clients[t];
         (t.minimized, t.swallowed_by) = (0, None);
         if t.pin.is_some() != pin.is_some() {

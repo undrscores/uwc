@@ -96,6 +96,7 @@ impl Uwc {
                 Held { surface, origin, mon, at: At::Window { id: c.id, offset: origin - space } }
             }
             Under::Layer { surface, origin, .. } => Held { surface, origin, mon, at: At::Screen(origin) },
+            Under::Tab { .. } => return None,
         })
     }
 

@@ -185,6 +185,7 @@ impl Uwc {
             || c.pin.is_some()
             || c.fullscreen
             || c.maximized.is_some()
+            || self.tabs.is_behind(c.id)
         {
             return None;
         }
@@ -283,7 +284,8 @@ impl Uwc {
                 let c = &self.clients[self.client_index(id).unwrap()];
                 let s = c.scale.max(0.01);
                 let px = |n: i32| (n as f64 * s).ceil() as i32;
-                (px(c.limits.0 .0.max(c.tile_min.0)), px(c.limits.0 .1.max(c.tile_min.1)))
+                let strip = self.tab_strip(c).ceil() as i32;
+                (px(c.limits.0 .0.max(c.tile_min.0)), px(c.limits.0 .1.max(c.tile_min.1) + strip))
             })
             .collect();
         let opts = self.tile_opts(region);
@@ -303,15 +305,17 @@ impl Uwc {
             let Some(i) = self.client_index(id) else { continue };
             // The slot is the window's footprint, which is its size times its own scale.
             let s = self.clients[i].scale.max(0.01);
+            // Its tabs lie at the top of it.
+            let strip = self.tab_strip(&self.clients[i]);
             let want = Size::from((
                 (((slot.size.w as f64) / s).round() as i32).max(50),
-                (((slot.size.h as f64) / s).round() as i32).max(30),
+                (((slot.size.h as f64) / s - strip).round() as i32).max(30),
             ));
             self.clients[i].tile_want = Some((want.w, want.h));
             if self.clients[i].size() != want {
                 self.resize_client(id, want.w, want.h);
             }
-            let at = (slot.loc.x as f64, slot.loc.y as f64);
+            let at = (slot.loc.x as f64, slot.loc.y as f64 + (strip * s).round());
             if (self.clients[i].canvas.x, self.clients[i].canvas.y) != at {
                 let eased = match glide {
                     Glide::Ease => true,

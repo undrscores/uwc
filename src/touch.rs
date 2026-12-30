@@ -144,6 +144,7 @@ impl Uwc {
         let (location, focus) = match &hit {
             Some(Under::Window { surface, origin, location, .. }) => (*location, Some((surface.clone(), *origin))),
             Some(Under::Layer { surface, origin, .. }) => (local, Some((surface.clone(), *origin))),
+            Some(Under::Tab { tab, .. }) => return self.focus_client(Some(*tab)),
             None => (local, None),
         };
         match &hit {
@@ -262,6 +263,7 @@ impl Uwc {
         match self.under(pos)? {
             Under::Window { surface, origin, location, .. } => Some((location, (surface, origin))),
             Under::Layer { surface, origin, .. } => Some((pos - self.origin_of(self.cur), (surface, origin))),
+            Under::Tab { .. } => None,
         }
     }
 }

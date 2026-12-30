@@ -484,7 +484,8 @@ impl Uwc {
         let shadow = o.shadow_size.max(o.focus_shadow_size.unwrap_or(0.0)) + o.shadow_spread.max(0.0);
         let shadow = shadow + o.shadow_offset_x.abs().max(o.shadow_offset_y.abs());
         // (And a pixel or two of rounding.)
-        let around = if c.fullscreen { 0.0 } else { (o.border_width as f64 + shadow) * k } + 2.0;
+        let strip = self.tab_strip(c);
+        let around = if c.fullscreen { 0.0 } else { (o.border_width as f64 + shadow.max(strip)) * k } + 2.0;
         Rectangle::new(
             (
                 (pl.origin.x * scale + of.loc.x as f64 * k) - around,
@@ -637,6 +638,7 @@ impl Uwc {
             if !is_near {
                 continue;
             }
+            out.extend(self.strip_elements(renderer, c, m, &look.border, scale));
             if let (Some(s), true) = (shaders, decorated && look.dim > 0.0) {
                 out.push(dim_box(s, dim_id, commit, content, inner_radius, look.dim));
             }

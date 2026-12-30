@@ -310,6 +310,9 @@ impl Uwc {
             self.swallow(terminal, id);
         }
         if first_map {
+            if let Some(tab) = self.client_index(id).and_then(|i| self.clients[i].open.tab) {
+                self.tab_restore(id, tab);
+            }
             self.run_hook(crate::hooks::Hook::WindowOpen, self.client_index(id));
         }
         // You opened it, so you get to see it; one that did not take the keyboard is left where it is.
@@ -359,9 +362,12 @@ impl Uwc {
 
     /// The client took its buffer back (a NULL attach): hide it until it maps again.
     fn unmap_client(&mut self, i: usize) {
+        let id = self.clients[i].id;
         let next = self.focus_after(i);
-        self.clients[i].mapped = false;
-        self.is_gone(self.clients[i].id, next);
+        if let Some(i) = self.client_index(id) {
+            self.clients[i].mapped = false;
+        }
+        self.is_gone(id, next);
     }
 }
 

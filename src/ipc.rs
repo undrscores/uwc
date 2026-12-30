@@ -294,6 +294,7 @@ impl Uwc {
             pinned: c.pin.is_some(),
             minimized: c.minimized != 0,
             swallowed_by: c.swallowed_by,
+            tab: self.tabs.saved(c.id).filter(|_| !self.tabs.with(c.id).is_empty()),
             scale: c.scale,
             icon: c.icon_path.as_ref().map(|p| p.display().to_string()),
             icon_name: c.icon_name.clone(),
@@ -308,8 +309,10 @@ impl Uwc {
         let ts = self.tagset();
         let tags: Vec<Value> = (0..TAGCOUNT)
             .map(|i| {
-                let wins: Vec<&crate::client::Client> =
-                    self.clients.iter().filter(|c| c.mapped && c.tags & (1 << i) != 0).collect();
+                let wins: Vec<&crate::client::Client> = {
+                    let there = |c: &&crate::client::Client| c.mapped && !self.tabs.is_behind(c.id);
+                    self.clients.iter().filter(there).filter(|c| c.tags & (1 << i) != 0).collect()
+                };
                 let bounds = wins.iter().map(|c| c.rect()).reduce(|a, b| {
                     let loc = (a.loc.x.min(b.loc.x), a.loc.y.min(b.loc.y)).into();
                     let end =
@@ -538,6 +541,10 @@ impl Uwc {
         let window = |s: &Uwc, w: u32| s.client_index(w).ok_or_else(|| format!("no window {w}"));
         if let Some(w) = req.window() {
             window(self, w)?;
+            // What is done to a window behind others in its frame is done to the frame, and shows it.
+            if !matches!(req, R::GetWindow(_) | R::Close(_) | R::Urgent(..) | R::TabInto(..)) {
+                self.tab_show(w);
+            }
         }
         match req {
             R::State => return Ok(Some(self.ipc_state())),
@@ -687,6 +694,8 @@ impl Uwc {
             R::Tile(P::TileCmd::Cycle) => self.tile_cycle(&[]),
             R::Tile(P::TileCmd::Ratio(r)) => self.tile_set_ratio(r),
             R::Tile(P::TileCmd::Masters(n)) => self.tile_set_masters(n),
+            R::TabInto(w, other) => self.tab_into(w, other)?,
+            R::TabOut(w) => self.tab_out(w, None)?,
             R::Float(w, on) => self.set_floating(w, on),
             R::Pin(w, on) => {
                 let i = window(self, w)?;

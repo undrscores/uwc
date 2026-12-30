@@ -222,6 +222,7 @@ impl Uwc {
             Drag::Move { .. } | Drag::Pan => CursorIcon::Grabbing,
             Drag::Resize { edges, .. } | Drag::ResizeGroup { edges, .. } => edges.cursor(),
             Drag::TileResize { .. } => CursorIcon::EwResize,
+            Drag::Tab { .. } => return None,
         })
     }
 }

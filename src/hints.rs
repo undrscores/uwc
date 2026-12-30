@@ -264,6 +264,7 @@ impl Uwc {
 
     /// Bring window `id` into view wherever it is, and focus it.
     pub fn go_to(&mut self, id: u32) {
+        self.tab_show(id);
         let Some(i) = self.client_index(id) else { return };
         if self.clients[i].minimized != 0 {
             self.set_minimized(id, false);

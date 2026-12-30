@@ -156,3 +156,44 @@ fn tiles_and_floats_come_back_in_place_whatever_order_the_apps_start_in() {
     drop(uwc);
     let _ = std::fs::remove_dir_all(&state);
 }
+
+#[test]
+fn windows_share_a_frame_again_after_a_restart() {
+    let state = std::env::temp_dir().join(format!("uwc-test-{}-tabs-state", std::process::id()));
+    let tab = |s: &Value, t: &str| win(s, t)["tab"].clone();
+    {
+        let mut uwc = Uwc::start_with_state("tabs-session1", None, &state);
+        let mut apps = Apps(vec![]);
+        uwc.ok("tile columns");
+        for t in ["A", "B", "C", "D"] {
+            apps.open(&mut uwc, t);
+        }
+        let s = uwc.state();
+        let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+        for t in ["C", "D"] {
+            uwc.ok(&format!("tab-into {} {}", id(t), id("A")));
+        }
+        uwc.ok(&format!("focus {}", id("C")));
+        assert_eq!(
+            (tab(&uwc.state(), "A")["at"].clone(), tab(&uwc.state(), "C")["shown"].clone()),
+            (0.into(), true.into())
+        );
+        uwc.ok("session save");
+        uwc.quit();
+    }
+    // In another order than they had, and one of them stays away.
+    let mut uwc = Uwc::start_with_state("tabs-session2", None, &state);
+    let mut apps = Apps(vec![]);
+    apps.open(&mut uwc, "D");
+    assert!(tab(&uwc.state(), "D").is_null(), "alone for now");
+    for t in ["B", "C"] {
+        apps.open(&mut uwc, t);
+    }
+    let s = uwc.state();
+    assert_eq!((tab(&s, "C")["at"].clone(), tab(&s, "D")["at"].clone()), (0.into(), 1.into()), "{s}");
+    assert_eq!(tab(&s, "C")["shown"], true);
+    // The frame has its slot, left of B, and more room above than B.
+    let (c, b) = (rect4(&s, "C"), rect4(&s, "B"));
+    assert!(c.0 < b.0 && c.1 > b.1, "{c:?} {b:?}");
+    let _ = std::fs::remove_dir_all(&state);
+}

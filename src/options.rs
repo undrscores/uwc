@@ -291,6 +291,8 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "tearing" => tearing,
     "swallow" => swallow,
     "windowed-fullscreen" => windowed_fullscreen,
+    "tab-height" => tab_height (0, 200),
+    "tab-color" => tab_color,
     "layer-ms" => layer_ms (0, 5000),
 );
 

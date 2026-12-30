@@ -52,7 +52,11 @@ impl Uwc {
             return self.pick_cancel("nothing was picked");
         }
         let hit = self.under(p);
-        let window = hit.as_ref().and_then(Under::window).map(|i| self.window_info(&self.clients[i]));
+        let window = match &hit {
+            Some(Under::Tab { tab, .. }) => self.client_index(*tab),
+            hit => hit.as_ref().and_then(Under::window),
+        };
+        let window = window.map(|i| self.window_info(&self.clients[i]));
         let layer = match &hit {
             Some(Under::Layer { root, .. }) => self.output_of(self.mon_at(p)).and_then(|o| {
                 let map = layer_map_for_output(&o);

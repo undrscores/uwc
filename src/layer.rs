@@ -61,8 +61,11 @@ struct Drawn {
 
 /// What is under a screen point.
 pub enum Under {
-    /// A window's surface; `origin` and `location` are in the window's space (see `WindowHit`).
+    /// A window's surface; `origin` and `location` are in the window's space (canvas px for canvas windows, screen px
+    /// for pinned and fullscreen ones), so surface-local coordinates come out right whatever the zoom.
     Window { idx: usize, surface: WlSurface, origin: Point<f64, Logical>, location: Point<f64, Logical> },
+    /// The tab of window `tab`, on the strip above the window at `idx` (tabs.rs).
+    Tab { idx: usize, tab: u32 },
     /// A layer surface (or one of its popups / subsurfaces); `origin` is in screen px.
     Layer { root: WlSurface, surface: WlSurface, origin: Point<f64, Logical>, interactive: bool, background: bool },
 }
@@ -70,7 +73,7 @@ pub enum Under {
 impl Under {
     pub fn window(&self) -> Option<usize> {
         match self {
-            Under::Window { idx, .. } => Some(*idx),
+            Under::Window { idx, .. } | Under::Tab { idx, .. } => Some(*idx),
             Under::Layer { .. } => None,
         }
     }
@@ -142,12 +145,6 @@ impl Uwc {
         let m = self.mon_at(p);
         let o = self.output_of(m);
         let p = p - self.monitors.get(m).map(|x| x.origin).unwrap_or((0.0, 0.0).into());
-        let window = |h: crate::stack::WindowHit| Under::Window {
-            idx: h.idx,
-            surface: h.surface,
-            origin: h.origin,
-            location: h.location,
-        };
         // Override-redirect X11 windows (menus, tooltips) are on top of everything.
         if let Some(u) = self.or_under(m, p) {
             return Some(u);
@@ -166,15 +163,15 @@ impl Uwc {
                 return Some(u);
             }
         }
-        if let Some(h) = self.window_under(m, p, Pass::Over).or_else(|| self.window_under(m, p, Pass::Fullscreen)) {
-            return Some(window(h));
+        if let Some(u) = self.window_under(m, p, Pass::Over).or_else(|| self.window_under(m, p, Pass::Fullscreen)) {
+            return Some(u);
         }
         // Under a fullscreen window everything is covered by fullscreen-bg: nothing there takes the pointer.
         if self.in_pass(m, Pass::Fullscreen).next().is_some() {
             return None;
         }
-        if let Some(h) = self.window_under(m, p, Pass::Canvas) {
-            return Some(window(h));
+        if let Some(u) = self.window_under(m, p, Pass::Canvas) {
+            return Some(u);
         }
         if let Some(o) = &o {
             for l in [WlrLayer::Bottom, WlrLayer::Background] {
@@ -472,6 +469,7 @@ impl Uwc {
     pub fn under_name(&self, p: Point<f64, Logical>) -> Option<String> {
         match self.under(p)? {
             Under::Window { idx, .. } => Some(format!("window:{}", self.clients[idx].id)),
+            Under::Tab { tab, .. } => Some(format!("tab:{tab}")),
             Under::Layer { root, .. } => {
                 let o = self.output_of(self.mon_at(p))?;
                 let map = layer_map_for_output(&o);

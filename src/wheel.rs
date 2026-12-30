@@ -84,7 +84,11 @@ impl Uwc {
             }
         }
         if !self.mod_held(&held) {
-            return false;
+            let Some(crate::layer::Under::Tab { idx, .. }) = self.under(self.cursor) else { return false };
+            let notch = if source == Some(AxisSource::Finger) { FINGER_NOTCH } else { NOTCH };
+            let n = self.scrolled.add([0.0, px[1] / notch], time)[1];
+            self.tab_step(self.clients[idx].id, n);
+            return true;
         }
         if px[1] != 0.0 {
             // Scrolling up (negative) zooms in. With Ctrl too, only the window under the pointer.

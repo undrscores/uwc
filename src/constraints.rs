@@ -29,6 +29,7 @@ impl Uwc {
     fn active_constraint(&self) -> Option<Active> {
         let surface = match self.under(self.cursor)? {
             Under::Window { surface, .. } | Under::Layer { surface, .. } => surface,
+            Under::Tab { .. } => return None,
         };
         let ptr = self.pointer();
         let region = smithay::wayland::pointer_constraints::with_pointer_constraint(&surface, &ptr, |c| {
@@ -72,7 +73,7 @@ impl Uwc {
                     Some(Under::Window { surface, origin, .. } | Under::Layer { surface, origin, .. }) => {
                         Some((surface, origin))
                     }
-                    None => None,
+                    Some(Under::Tab { .. }) | None => None,
                 };
                 self.pointer().relative_motion(self, focus, &ev);
                 None
@@ -144,7 +145,7 @@ impl PointerConstraintsHandler for Uwc {
         // Active right away when the pointer is already on the surface.
         let over = match self.under(self.cursor) {
             Some(Under::Window { surface: s, .. } | Under::Layer { surface: s, .. }) => s == *surface,
-            None => false,
+            Some(Under::Tab { .. }) | None => false,
         };
         if over {
             self.activate_constraint(surface);

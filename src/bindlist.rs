@@ -48,6 +48,7 @@ pub fn group(action: &str) -> &'static str {
         _ if name.starts_with("spawn") => "Programs",
         _ if name.starts_with("tile") => "Tiling",
         _ if ["view-", "pan-", "zoom", "bookmark-", "zone-"].iter().any(|p| name.starts_with(p)) => "Canvas",
+        _ if name.starts_with("tab-") => "Windows",
         _ if name.ends_with("-window") || name.ends_with("-group") => "Windows",
         _ if ["toggle-", "focus-", "switch-", "drag-", "scale-"].iter().any(|p| name.starts_with(p)) => "Windows",
         _ => "System",

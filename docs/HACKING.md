@@ -128,6 +128,7 @@ src/picture.rs            `background-image`: a picture on the canvas
 src/ghosts.rs             closed windows and layer surfaces fading out (close-ms)
 src/menus.rs              menus of windows and bars, and their looks
 src/marks.rs              bars at the edges of the screen for windows outside it
+src/tabs.rs               several windows in one frame, with tabs above it
 src/titles.rs             titles over windows when zoomed far out
 src/notice.rs             messages on the screen: config errors, the key mode
 src/text.rs               the font uwc draws its own text with: 5x7 dots, drawn as strokes

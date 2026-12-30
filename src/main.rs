@@ -85,6 +85,7 @@ mod swallow;
 mod switcher;
 mod sync;
 mod tablet;
+mod tabs;
 mod tags;
 mod tearing;
 mod text;
@@ -391,6 +392,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.winit_wake();
                 let started = std::time::Instant::now();
                 if state.turn_changed() {
+                    state.tabs_sync();
                     state.sync_scales();
                     state.color_refresh();
                     state.x11_sync();

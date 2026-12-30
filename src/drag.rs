@@ -54,6 +54,11 @@ pub enum Drag {
         zoom: f64,
     },
     Pan,
+    /// A tab on the strip above its frame (tabs.rs).
+    Tab {
+        id: u32,
+        start: Point<f64, Logical>,
+    },
     /// Resizing a tile moves its region's main split, or changes its own share of a row: `ratio0` is what that was
     /// when the drag began.
     TileResize {

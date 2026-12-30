@@ -60,7 +60,9 @@ impl Uwc {
         };
         let inset = self.deco_for(c).border_width as f64 + self.config.maximize_gap;
         let side = |len: f64| (((len / z - 2.0 * inset) / scale.max(1e-6)).round() as i32).max(50);
-        ((at.0 + inset, at.1 + inset).into(), (side(aw), side(ah)).into())
+        let strip = self.tab_strip(c);
+        let size = (side(aw), (side(ah) - strip.round() as i32).max(30));
+        ((at.0 + inset, at.1 + inset + strip * scale).into(), size.into())
     }
 
     /// The size a window that opens maximized on `tagset` is told first.
@@ -136,14 +138,20 @@ impl Uwc {
             if now.area == fit.area || now.view != fit.view {
                 continue;
             }
-            let (to, full) = self.fill(i, &now, c.scale);
-            let id = c.id;
             if let Some(m) = &mut self.clients[i].maximized {
                 m.fit = Some(now);
             }
-            self.tell_maximized(i, true, Some(full), to);
-            self.glide_to(id, to);
+            self.refill(i);
         }
+    }
+
+    /// If it is maximized, fill the view it was fitted to once more: something else takes room there now.
+    pub fn refill(&mut self, i: usize) {
+        let c = &self.clients[i];
+        let Some(fit) = c.maximized.as_ref().and_then(|m| m.fit.clone()).filter(|_| !c.fullscreen) else { return };
+        let (id, (to, full)) = (c.id, self.fill(i, &fit, c.scale));
+        self.tell_maximized(i, true, Some(full), to);
+        self.glide_to(id, to);
     }
 
     /// The user (or a script) moves or resizes it: it is an ordinary window again, as big as it is.
@@ -175,7 +183,7 @@ impl Uwc {
         to
     }
 
-    fn tell_maximized(&mut self, i: usize, on: bool, size: Option<Size<i32, Logical>>, at: P) {
+    pub fn tell_maximized(&mut self, i: usize, on: bool, size: Option<Size<i32, Logical>>, at: P) {
         match &self.clients[i].shell {
             Shell::Wayland(w) => {
                 let Some(t) = w.toplevel() else { return };
