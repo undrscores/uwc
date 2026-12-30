@@ -311,7 +311,38 @@ def zoom():
         row = [im.getpixel((x, 300)) < 128 for x in range(200, 240)]
         return sum(a != b for a, b in zip(row, row[1:]))
     check("zoomed 2x stripes stay 1 px (sharp)", lambda: flips() >= 35)
+
+    # Sharp at any zoom: the stripes are drawn 1:1 when every pixel is black or white; stretched even by one pixel,
+    # nearly none are. (The share of such pixels inside S, away from its edges.)
+    def crisp():
+        w, v = find("S"), view()
+        x0, y0 = int((w["x"] - v["x"]) * v["zoom"]) + 4, int((w["y"] - v["y"]) * v["zoom"]) + 4
+        x1, y1 = min(1279, x0 + int(w["width"] * v["zoom"]) - 8), min(719, y0 + int(w["height"] * v["zoom"]) - 8)
+        im = shot().convert("L")
+        vals = [im.getpixel((x, y)) for y in range(y0, y1, 9) for x in range(x0, x1)]
+        return sum(p < 8 or p > 247 for p in vals) / max(1, len(vals))
+    # A zoom between two of the 1/120 steps windows render at becomes one of them once it has settled.
+    for z in [1.1625, 2.004, 1.0625]:
+        cmd(f"zoom {z} 0 0"); settled()
+        check(f"zoom {z} settles on a render step", lambda: round(view()["zoom"] * 120, 6) % 1, 0)
+        check(f"and is sharp there", lambda: crisp() > 0.95)
+    # Zoomed out, windows render smaller instead of being shrunk if zoom-render-scale-min allows it.
+    cmd("set zoom-render-scale-min 0.25")
+    for z in [0.5, 0.8]:
+        cmd(f"zoom {z} 0 0"); settled()
+        check(f"zoomed out to {z}: sharp", lambda: crisp() > 0.95)
+    cmd("set zoom-render-scale-min 1")
+    # A pinch rarely ends at exactly zoom 1: near it (zoom-snap), it goes there.
     cmd("zoom 1 0 0"); settled()
+    cmd("pinch-begin 2")
+    for s in [1.05, 1.1, 1.04, 0.985]:
+        cmd(f"pinch-update 0 0 {s}")
+    cmd("pinch-end"); settled()
+    check("a pinch ending near zoom 1 snaps to it", lambda: view()["zoom"], 1.0)
+    check("and is sharp there", lambda: crisp() > 0.95)
+    cmd("pinch-begin 2"); cmd("pinch-update 0 0 0.85"); cmd("pinch-end"); settled()
+    check("one ending farther off stays where it ends (on a step)", lambda: view()["zoom"], 102 / 120)
+    cmd("home"); settled()   # (the pinches zoomed about the pointer)
     # `monitor "winit" { scale }` in the config: read when it is saved, and back to 1 without it.
     scen = open(SP + "/scen.kdl").read()
     write("scen.kdl", scen + 'monitor "winit" { scale 2; }\n')

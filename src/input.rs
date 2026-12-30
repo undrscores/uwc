@@ -322,7 +322,10 @@ impl Uwc {
                 }
             }
             Gesture::End(action) => self.run_action(&action),
-            Gesture::Zoom { .. } => {}
+            // It rarely ends exactly at 1, or on a step windows render sharp at: go there now, not when it settles.
+            Gesture::Zoom { .. } => {
+                self.snap_zoom(self.cur);
+            }
         }
     }
 

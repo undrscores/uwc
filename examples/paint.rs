@@ -268,7 +268,8 @@ fn stripes(title: String, w: i32, h: i32) {
         }
         if let Some(s) = app.new_scale.take() {
             app.scale = s;
-            let (bw, bh) = ((w as i64 * s as i64 / 120) as i32, (h as i64 * s as i64 / 120) as i32);
+            // (Rounded half away from zero, as the protocol says.)
+            let (bw, bh) = ((w as f64 * s as f64 / 120.0).round() as i32, (h as f64 * s as f64 / 120.0).round() as i32);
             let mut px = Vec::with_capacity((bw * bh * 4) as usize);
             for _ in 0..bh {
                 for x in 0..bw {

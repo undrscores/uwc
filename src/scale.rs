@@ -73,6 +73,45 @@ impl Uwc {
         (s * 120.0).round().max(1.0) / 120.0
     }
 
+    /// Where a zoom on monitor `m` comes to rest: 1 if it is within `zoom-snap` of it, else the nearest zoom that
+    /// windows render for exactly (output scale x zoom in the protocol's 1/120 steps). There a window's buffer and
+    /// the box it is drawn in are both its size x that scale, rounded the same way: pixel for pixel. Between two
+    /// steps it would be stretched by a pixel or so, and text goes soft.
+    pub fn rest_zoom(&self, m: usize, zoom: f64) -> f64 {
+        if (zoom - 1.0).abs() <= self.config.zoom_snap {
+            return 1.0;
+        }
+        let steps = self.output_scale_of(m) * 120.0;
+        let z = (zoom * steps).round() / steps;
+        if z > 0.0 {
+            z
+        } else {
+            zoom
+        }
+    }
+
+    /// Ease monitor `m`'s view to the zoom it comes to rest at, about the pointer if it is there (else the middle),
+    /// unless it is there already, moving, or fingers are still pinching it. True if it now moves.
+    pub fn snap_zoom(&mut self, m: usize) -> bool {
+        let Some(mon) = self.monitors.get(m) else { return false };
+        let pinching = m == self.cur && matches!(self.gesture, Some(crate::config::Gesture::Zoom { .. }));
+        let zoom = self.target_viewport_of(m).zoom;
+        let rest = self.rest_zoom(m, zoom);
+        let flung = self.coast.fling.is_some_and(|f| f.mon == m);
+        if rest == zoom || mon.target.is_some() || flung || pinching {
+            return false;
+        }
+        let (o, size) = (self.origin_of(m), mon.size);
+        let p = self.cursor - o;
+        let inside = p.x >= 0.0 && p.y >= 0.0 && p.x < size.w as f64 && p.y < size.h as f64;
+        let at = if inside { (p.x, p.y) } else { (size.w as f64 / 2.0, size.h as f64 / 2.0) };
+        let overview = self.monitors[m].overview;
+        self.with_viewport_eased_on(m, |v, _| v.set_zoom_at(rest, at));
+        // (A step does not take the view out of the overview.)
+        self.monitors[m].overview = overview;
+        true
+    }
+
     /// Once per event-loop turn: notice zoom changes (and let them settle), then tell windows whose
     /// render scale changed.
     pub fn sync_scales(&mut self) {
@@ -85,9 +124,12 @@ impl Uwc {
                 let wait = Duration::from_millis(self.config.zoom_settle_ms as u64);
                 let _ = self.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, state| {
                     // (Another zoom since then has a timer of its own.)
-                    let mon = state.monitors.iter_mut().find(|x| x.output == output && x.seen_zoom == zoom);
-                    if let Some(mon) = mon {
-                        mon.settled_zoom = zoom;
+                    let Some(m) = state.monitors.iter().position(|x| x.output == output && x.seen_zoom == zoom) else {
+                        return TimeoutAction::Drop;
+                    };
+                    // Off a render step, it goes there first (and settles again once it is).
+                    if !state.snap_zoom(m) {
+                        state.monitors[m].settled_zoom = zoom;
                         state.touched = true;
                     }
                     TimeoutAction::Drop

@@ -205,10 +205,16 @@ options {
     zoom-scroll 1.1             // zoom factor per scroll notch with Mod held (a Mod+WheelUp bind goes first)
     // Sharp zoom: windows are asked to render at output scale x zoom (fractional scale), so zooming in
     // shows more detail instead of stretched pixels. They are asked once the zoom has stayed put for
-    // zoom-settle-ms. The zoom factor they render for is kept between zoom-render-scale-min (below 1:
-    // zoomed-out windows render smaller and cheaper, but are briefly soft when you zoom back in) and
+    // zoom-settle-ms. The zoom factor they render for is kept between zoom-render-scale-min (below it,
+    // zoomed-out windows are shrunk: soft, but they do not redraw; down to 0.1, they render smaller and
+    // sharp instead, but change as they redraw on every zoom out and back in) and
     // zoom-render-scale-max (above it, they are stretched; each step up costs memory).
+    // A zoom that has settled moves to the nearest one windows render for exactly (in steps of 1/120 of the
+    // output scale, the protocol's): between two, a window would be stretched by a pixel and its text go soft.
+    // And one within zoom-snap of 1 (a fraction of it; 0 = never) goes to 1, where every window, X11 ones too,
+    // is drawn pixel for pixel. A pinch does both as soon as the fingers lift.
     zoom-settle-ms 200
+    zoom-snap 0.05
     zoom-render-scale-min 1
     zoom-render-scale-max 3
     // Where a window opens (unless a rule, a dialog's parent, the last session or a tiling layout says): "free" is the

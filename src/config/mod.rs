@@ -148,6 +148,8 @@ pub struct Config {
     pub zoom_scroll: f64,
     /// Zoom is told to clients only after it stayed put this long.
     pub zoom_settle_ms: f64,
+    /// A zoom that comes to rest this near 1 (a fraction of it) goes to 1.
+    pub zoom_snap: f64,
     /// Bounds of the zoom factor clients are asked to render for.
     pub zoom_render_scale_min: f64,
     pub zoom_render_scale_max: f64,
@@ -374,6 +376,7 @@ impl Config {
             group_gap: 24.0,
             zoom_scroll: 1.1,
             zoom_settle_ms: 200.0,
+            zoom_snap: 0.05,
             zoom_render_scale_min: 1.0,
             zoom_render_scale_max: 3.0,
             new_window_placement: crate::placement::Placement::Free,

@@ -353,6 +353,7 @@ pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "group-gap" => group_gap (0, 10000),
     "zoom-scroll" => zoom_scroll (1.01, 3),
     "zoom-settle-ms" => zoom_settle_ms (0, 10000),
+    "zoom-snap" => zoom_snap (0, 0.5),
     "zoom-render-scale-min" => zoom_render_scale_min (0.1, 1),
     "zoom-render-scale-max" => zoom_render_scale_max (1, 8),
     "new-window-placement" => new_window_placement,
