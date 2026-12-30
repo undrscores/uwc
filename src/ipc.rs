@@ -169,28 +169,18 @@ impl Uwc {
             move |_, stream, state| {
                 // Safety: the stream is not dropped while we use it.
                 let stream = unsafe { stream.get_mut() };
+                // One piece in a turn: whoever sends without end does not keep uwc from its other work.
                 let mut chunk = [0u8; 1024];
-                loop {
-                    match stream.read(&mut chunk) {
-                        Ok(0) => {
-                            state.ipc_drop(id);
-                            return Ok(PostAction::Remove);
-                        }
-                        Ok(n) => {
-                            buf.extend_from_slice(&chunk[..n]);
-                            // Stop reading a line that cannot be a command: a writer faster than this loop
-                            // must not be able to grow the buffer without bound.
-                            if buf.len() > MAX_LINE && !buf.contains(&b'\n') {
-                                state.ipc_drop(id);
-                                return Ok(PostAction::Remove);
-                            }
-                        }
-                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(_) => {
-                            state.ipc_drop(id);
-                            return Ok(PostAction::Remove);
-                        }
+                match stream.read(&mut chunk) {
+                    Ok(0) => {
+                        state.ipc_drop(id);
+                        return Ok(PostAction::Remove);
+                    }
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                    Err(_) => {
+                        state.ipc_drop(id);
+                        return Ok(PostAction::Remove);
                     }
                 }
                 while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
@@ -200,13 +190,13 @@ impl Uwc {
                         continue;
                     }
                     state.ipc_line(id, &line);
+                    // It may have been dropped: nobody waits for the rest.
+                    if !state.ipc.conns.iter().any(|c| c.id == id) {
+                        return Ok(PostAction::Remove);
+                    }
                 }
                 if buf.len() > MAX_LINE {
                     state.ipc_drop(id);
-                    return Ok(PostAction::Remove);
-                }
-                // The connection may have been dropped by a failed write above.
-                if !state.ipc.conns.iter().any(|c| c.id == id) {
                     return Ok(PostAction::Remove);
                 }
                 Ok(PostAction::Continue)

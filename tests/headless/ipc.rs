@@ -410,7 +410,9 @@ fn a_program_that_is_busy_gets_its_answers_later() {
         assert!(lines.next().unwrap()["error"].as_str().unwrap().contains(&format!("gap-{i}")), "in their order");
     }
     // One that never reads is let go, and not remembered for ever.
-    let gone = (0..2000).any(|_| writeln!(never, "describe").is_err());
-    assert!(gone);
+    let start = Instant::now();
+    while writeln!(never, "describe").is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(60), "it is still there");
+    }
     assert_eq!(uwc.state()["event"], "state");
 }
