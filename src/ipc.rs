@@ -53,6 +53,8 @@ struct News {
     due: bool,
     /// A timer will see to it.
     armed: bool,
+    /// The last one.
+    last: Option<Value>,
 }
 
 /// A snapshot lists every window, so while something moves (a thousand times a second with some mice) subscribers get
@@ -245,9 +247,15 @@ impl Uwc {
         }
         self.ipc.news.sent = Some(Instant::now());
         let snap = self.ipc_state();
+        // (A film draws sixty times a second and changes nothing that is told here. A bar that draws because it is
+        // told would even keep itself going.)
+        if self.ipc.news.last.as_ref() == Some(&snap) {
+            return;
+        }
         for id in ids {
             self.ipc_send(id, &snap);
         }
+        self.ipc.news.last = Some(snap);
     }
 
     pub fn ipc_state(&self) -> Value {
@@ -544,6 +552,8 @@ impl Uwc {
                 if let Some(c) = self.ipc.conns.iter_mut().find(|c| c.id == id) {
                     c.subscribed = true;
                 }
+                // (It is told how it is now, which the others may not have been yet.)
+                self.ipc.news.last = None;
                 return Ok(Some(self.ipc_state()));
             }
             R::Get(None) => return Self::event(P::Event::Options { options: crate::describe::values(&self.config) }),

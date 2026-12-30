@@ -109,6 +109,16 @@ fn a_moving_pointer_does_not_flood_subscribers() {
     let (n, last) = told();
     assert!(n >= 1 && start.elapsed() < Duration::from_millis(900));
     assert_eq!(last["monitors"][0]["tags"][1]["active"], true);
+    // What draws, and changes nothing else, is not news: a film is on for hours.
+    let mut c = uwc.connect();
+    let mut w = c.window("film", 300, 200);
+    assert!(told().0 >= 1);
+    for i in 0..20 {
+        c.redraw(&format!("film-{i}"), &mut w, 300, 200);
+        c.sync();
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert_eq!(told().0, 0);
 }
 
 #[test]

@@ -11,8 +11,8 @@ use crate::{
     protocol::Described,
 };
 
-/// What the comments in the default config say: next to an option, and above it. (What is above one is about those that
-/// follow without a word of their own, too.)
+/// What the comments in the default config say: next to an option, and above it. (What is above one is also about those
+/// that follow, if they have no word of their own.)
 fn comments() -> HashMap<&'static str, (String, String)> {
     let names: Vec<&str> = DECO.iter().map(|o| o.name).chain(GLOBAL.iter().map(|o| o.name)).collect();
     let (mut all, mut above, mut fresh) = (HashMap::new(), Vec::<&str>::new(), false);
@@ -29,7 +29,8 @@ fn comments() -> HashMap<&'static str, (String, String)> {
         };
         if let Some(name) = name.filter(sets) {
             let beside = text.split_once(" // ").map_or("", |t| t.1).trim().to_string();
-            all.entry(*name).or_insert_with(|| (beside, above.join(" ")));
+            let more = if fresh && !beside.is_empty() { String::new() } else { above.join(" ") };
+            all.entry(*name).or_insert((beside, more));
             fresh = true;
         } else if line.is_empty() {
             above.clear();
