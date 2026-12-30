@@ -10,7 +10,7 @@ what programs really do. It runs like nested.py (uwc in Xvfb, one per section, i
 On Ubuntu: apt install foot waybar swaylock swayidle swaybg grim slurp wl-clipboard fuzzel mako-notifier libnotify-bin
 mpv fcitx5 fcitx5-chinese-addons zenity gtk-3-examples gtk-4-examples wf-recorder wtype wlr-randr kanshi xterm
 xclip ffmpeg dbus-x11 fonts-dejavu-core (and xvfb, xwayland, xdotool, python3-pil); for `java`: default-jdk; for `browser`: Chromium
-or Chrome; for `flatpak`: flatpak 1.16; for `portal`: what tests/share.py says.
+or Chrome; for `firefox`: Firefox (not the snap); for `flatpak`: flatpak 1.16; for `portal`: what tests/share.py says.
 """
 import os, re, shutil, signal, subprocess, sys
 
@@ -639,6 +639,73 @@ def browser():
     check("and back", lambda: (title("Beta")["fullscreen"], geometry(title("Beta")["id"])), (False, (800, 500)))
 
 
+def firefox():
+    """Firefox: sharp at the zoom, a menu in its page, typing, fullscreen by a click, closing."""
+    import http.server, json, threading   # the page tells a server here how it is doing
+    got = {}
+    page = b"""<title>Page</title><style>html{background:#3050d0}select,button{position:absolute;left:100px}</style>
+<select style="top:100px;font-size:40px"><option>one<option>two</select>
+<button style="top:250px;width:300px;height:80px" onclick="document.documentElement.requestFullscreen()">full</button>
+<script>let post=(o)=>fetch('/',{method:'POST',body:JSON.stringify(o)});onkeydown=e=>post({key:e.key});
+setInterval(()=>post({dpr:devicePixelRatio,w:innerWidth,full:!!document.fullscreenElement}),200)</script>"""
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(page)
+
+        def do_POST(self):
+            got.update(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    start(QUICK)
+    n.focus_x_window()
+    os.mkdir(n.SP + "/profile")
+    n.write("profile/user.js", "".join(f'user_pref("{k}", {v});\n' for k, v in {
+        "browser.shell.checkDefaultBrowser": "false", "browser.aboutwelcome.enabled": "false", "network.proxy.type": "0",
+        "datareporting.policy.dataSubmissionEnabled": "false", "app.normandy.enabled": "false",
+        "browser.tabs.warnOnClose": "false", "browser.warnOnQuit": "false", "termsofuse.bypassNotification": "true"}.items()))
+    env = {k: v for k, v in n.wenv.items() if k != "DISPLAY" and "proxy" not in k.lower()}
+    p = prog("firefox", "--no-remote", "--profile", n.SP + "/profile", f"http://127.0.0.1:{server.server_port}/",
+             env=dict(env, MOZ_ENABLE_WAYLAND="1", HOME=n.SP))
+    title = lambda: next((w for w in cmd("state")["windows"] if w["title"].startswith("Page")), None)
+    # (Its first start takes long on a busy machine.)
+    i = need("its page", lambda: got.get("w") and title(), 60)["id"]
+    cmd(f"resize {i} 800 600"); cmd(f"move {i} 0 0"); cmd("home"); cmd(f"focus {i}")
+    check("resizes", lambda: (geometry(i), got["w"]), ((800, 600), 800))
+    cmd("zoom 2")
+    check("sharp when zoomed in", lambda: got["dpr"], 2)
+    cmd("home"); cmd("zoom 1"); cmd("panto 0 0")
+    check("and back", lambda: got["dpr"], 1)
+    check("draws its page", lambda: color(px(700, 500)), "blue")
+    # The page starts below the tabs and the address.
+    top = next(y for y in range(600) if color(px(700, y)) == "blue")
+    blue = lambda: sum(color(px(x, y)) == "blue" for x in range(90, 400, 10) for y in range(top + 160, top + 245, 5))
+    before = blue()
+    move(130, top + 125)
+    xdo("click", 1)
+    check("a menu opens in the page", lambda: blue() < before)
+    xdo("key", "Escape")
+    check("Escape closes it", blue, before)
+    xdo("key", "a")
+    check("what is typed arrives", lambda: got.get("key"), "a")
+    move(250, top + 290)
+    xdo("click", 1)
+    check("a click makes it fullscreen", lambda: (got["full"], title()["fullscreen"], got["w"]), (True, True, SCREEN[0]))
+    xdo("key", "Escape")
+    check("and back", lambda: (got["full"], title()["fullscreen"], geometry(i)), (False, False, (800, 600)))
+    cmd(f"close {i}")
+    check("it closes when asked", title, None)
+    check("the program is gone", lambda: p.poll() is not None)
+
+
 def portal():
     """Sharing the screen as browsers and OBS do: xdg-desktop-portal, xdg-desktop-portal-wlr and PipeWire."""
     start(QUICK + "root-color #203040\n")
@@ -718,7 +785,7 @@ NEEDS = {
     gtk3: "gtk3-demo dbus-run-session", gtk4: "gtk4-demo dbus-run-session",
     java: "java Xwayland",
     video: "mpv ffmpeg swayidle", notes: "mako notify-send foot dbus-run-session", outputs: "wlr-randr kanshi swaybg", turned: "wlr-randr grim", chinese: "fcitx5 zenity dbus-run-session grim",
-    browser: CHROME + " wl-copy wl-paste",
+    browser: CHROME + " wl-copy wl-paste", firefox: "firefox",
     flatpak: "flatpak dbus-run-session grim wtype wl-copy wl-paste",
     portal: "dbus-run-session pipewire wireplumber gst-launch-1.0",
 }
