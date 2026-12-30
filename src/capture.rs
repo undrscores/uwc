@@ -34,6 +34,7 @@ pub struct Captures {
     pub ext: crate::ext_capture::ExtCapture,
     pub export: crate::export::ToplevelExport,
     pub screencopy: crate::screencopy::Screencopy,
+    pub watchers: crate::watchers::Watchers,
     /// The render node and formats captures can be written to as dmabufs; set by the udev backend.
     pub dmabuf: Option<DmabufOffer>,
     /// The picture being drawn is for a capture, not for the screen.
@@ -48,6 +49,7 @@ impl Captures {
             ext: crate::ext_capture::ExtCapture::new(dh),
             export: crate::export::ToplevelExport::new(dh),
             screencopy: crate::screencopy::Screencopy::new(dh),
+            watchers: Default::default(),
             dmabuf: None,
             drawing: false,
             frames_drawn: 0,

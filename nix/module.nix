@@ -73,6 +73,12 @@ in
     xdg.portal = {
       enable = lib.mkDefault true;
       wlr.enable = lib.mkDefault true;
+      # Click on the monitor to share. By itself the portal looks for a menu program as soon as a program would take a
+      # window too, as browsers do, and refuses when there is none. (A shell with a list of its own goes over this.)
+      wlr.settings.screencast = {
+        chooser_type = lib.mkOverride 1100 "simple";
+        chooser_cmd = lib.mkOverride 1100 "${lib.getExe pkgs.slurp} -f 'Monitor: %o' -or";
+      };
       extraPortals = [ pkgs.xdg-desktop-portal-gtk ];
       configPackages = [ cfg.package ];
     };

@@ -97,6 +97,7 @@ mod touch;
 mod view;
 mod virtual_pointer;
 mod vrr;
+mod watchers;
 mod wheel;
 mod widgets;
 mod windowed;
@@ -308,6 +309,7 @@ fn run() -> Result<()> {
                     stamp = config_stamp(&state.config.files);
                 }
             }
+            state.watchers_check();
             state.unused_check(std::mem::replace(&mut last, std::time::Instant::now()).elapsed().as_secs_f64());
             TimeoutAction::ToDuration(Duration::from_millis(500))
         })

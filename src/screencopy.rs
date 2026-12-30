@@ -24,6 +24,7 @@ use smithay::{
 use crate::{
     capture::{self, Dmabufs},
     state::Uwc,
+    watchers::Seen,
 };
 
 /// What a picture is of.
@@ -69,6 +70,11 @@ impl Screencopy {
     pub fn new(dh: &DisplayHandle) -> Screencopy {
         dh.create_global::<Uwc, ZwlrScreencopyManagerV1, ()>(3, ());
         Screencopy::default()
+    }
+
+    pub fn waits(&self, client: &ClientId, seen: &Seen) -> bool {
+        let same = |p: &Pending| Seen::Monitor(p.shot.output.name()) == *seen;
+        self.pending.iter().any(|p| same(p) && p.frame.client().is_some_and(|c| c.id() == *client))
     }
 }
 
@@ -229,6 +235,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Uwc {
             frame.post_error(zwlr_screencopy_frame_v1::Error::InvalidBuffer, e);
             return;
         }
+        state.watched_by(frame, Seen::Monitor(shot.output.name()));
         if with_damage {
             let after = state.captures.frames_drawn;
             state.captures.screencopy.pending.push(Pending { frame: frame.clone(), buffer, shot, after });

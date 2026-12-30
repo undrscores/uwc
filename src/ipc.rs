@@ -474,6 +474,7 @@ impl Uwc {
             mod_held: self.mod_held(&self.keyboard().modifier_state()),
             switcher: self.switcher.as_ref().map(|s| P::Switcher { windows: s.ids.clone(), selected: s.ids[s.at] }),
             idle_inhibited: self.idle.inhibited,
+            watched: self.captures.watchers.told.clone(),
             monitors,
             cursor: P::Cursor {
                 x: self.cursor.x.round() as i64,

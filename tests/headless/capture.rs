@@ -63,6 +63,47 @@ fn windows_and_outputs_can_be_captured_through_the_ext_protocols() {
     let _ = (list, osession);
 }
 
+/// `watched`: a shell can show that the screen is shared.
+#[test]
+fn a_program_that_keeps_taking_pictures_is_told() {
+    let mut uwc = Uwc::start("watched", None);
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let _list: ext_tl_list::ExtForeignToplevelListV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let _w = c.window("shared", 320, 200);
+    c.sync();
+    c.sync();
+    let handle = c.app.ext_tl.iter().find(|t| t.2 == "shared").expect("window announced").0.clone();
+    let sources: ext_tl_source_manager::ExtForeignToplevelImageCaptureSourceManagerV1 =
+        c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let copy: ext_copy_manager::ExtImageCopyCaptureManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let session =
+        copy.create_session(&sources.create_source(&handle, &qh, ()), ext_copy_manager::Options::empty(), &qh, ());
+    let buf = c.buffer("cap", 320, 200);
+    // (Headless has no picture to give; that it is asked for is what counts.)
+    let mut picture = || {
+        let frame = session.create_frame(&qh, ());
+        frame.attach_buffer(&buf);
+        frame.capture();
+        c.sync();
+        frame.destroy();
+    };
+    picture();
+    std::thread::sleep(Duration::from_millis(1600));
+    assert_eq!(uwc.state()["watched"], serde_json::json!([]), "one picture is not watching");
+    let id = win(&uwc.state(), "shared")["id"].clone();
+    let start = Instant::now();
+    while uwc.state()["watched"].as_array().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "nobody watches");
+        picture();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let watched = uwc.state()["watched"].clone();
+    assert_eq!((&watched[0]["window"], &watched[0]["monitor"]), (&id, &Value::Null));
+    assert_eq!(watched[0]["pid"], std::process::id());
+    uwc.wait("it has stopped", |s| s["watched"] == serde_json::json!([]));
+}
+
 #[test]
 fn window_previews_offer_the_window_and_fail_cleanly_without_a_renderer() {
     let mut uwc = Uwc::start("export", None);

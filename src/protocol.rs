@@ -145,7 +145,8 @@ pub enum Request {
 /// could tell the difference: a new command or field, or one that changed. A bar can then say what it needs.
 /// - 1: `protocol` itself, `zones` and `zone`, `fit`, `fit-group`
 /// - 2: `describe`
-pub const PROTOCOL: u32 = 2;
+/// - 3: `watched`
+pub const PROTOCOL: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZoneCmd {
@@ -763,6 +764,15 @@ pub struct Switcher {
     pub selected: u32,
 }
 
+/// A program that keeps taking pictures of a monitor or a window: it shares the screen, or makes a film of it.
+#[derive(Serialize, Clone, PartialEq)]
+pub struct Watcher {
+    pub program: String,
+    pub pid: i32,
+    pub monitor: Option<String>,
+    pub window: Option<u32>,
+}
+
 /// Where the seat's keyboard is.
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -802,6 +812,8 @@ pub enum Event {
         switcher: Option<Switcher>,
         /// Something in view keeps the screen on (a video, a window with `inhibit-idle`).
         idle_inhibited: bool,
+        /// (A shared screen is watched by the portal, not by the browser that wanted it.)
+        watched: Vec<Watcher>,
         monitors: Vec<Monitor>,
         zones: Vec<Zone>,
         cursor: Cursor,

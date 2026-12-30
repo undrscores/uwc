@@ -21,6 +21,7 @@ use crate::{
         hyprland_toplevel_export_manager_v1::{self, HyprlandToplevelExportManagerV1},
     },
     state::Uwc,
+    watchers::Seen,
 };
 
 /// A frame's window, and whether `copy` was already used (a frame captures once).
@@ -47,6 +48,11 @@ impl ToplevelExport {
     pub fn new(dh: &DisplayHandle) -> ToplevelExport {
         dh.create_global::<Uwc, HyprlandToplevelExportManagerV1, ()>(2, ());
         ToplevelExport::default()
+    }
+
+    pub fn waits(&self, client: &ClientId, seen: &Seen) -> bool {
+        let same = |p: &Pending| Seen::Window(p.window) == *seen;
+        self.pending.iter().any(|p| same(p) && p.frame.client().is_some_and(|c| c.id() == *client))
     }
 
     /// Someone waits for new content of window `id`.
@@ -83,6 +89,7 @@ impl Uwc {
             frame.failed();
             return;
         };
+        self.watched_by(&frame, Seen::Window(window));
         let seen = self.captures.export.seen.iter().find(|(c, w, _)| *c == client.id() && *w == window).map(|s| s.2);
         if ignore_damage || seen != Some(commits) {
             self.export_now(&frame, window, &buffer, &client.id());

@@ -251,12 +251,18 @@ def pictures():
     check("a hidden window is black", lambda: color(shot()[1].getpixel((x + 150, y + 100))), "black")
     cmd("rule clear")
     r = prog("wf-recorder", "-f", n.SP + "/v.mkv", "-c", "libx264", "-p", "preset=ultrafast", "-r", "20")
+    watched = lambda: [(p["program"], p["monitor"], p["window"]) for p in cmd("state")["watched"]]
+    check("who takes one picture does not keep looking", watched, [])
     for i in range(20):
         cmd(f"move {a} {w['x'] + 10 * i} {w['y']}")
         settle(0.08)
+    check("who makes a film does", watched, [("wf-recorder", cmd("state")["selmon"], None)])
+    settle(4)
+    check("also when nothing moves", watched, [("wf-recorder", cmd("state")["selmon"], None)])
     r.send_signal(signal.SIGINT)
     cmd(f"move {a} 0 0")   # it looks at the signal when the next frame comes
     check("wf-recorder ends well", lambda: r.poll(), 0)
+    check("until it ends", watched, [])
     v = run("ffprobe", "-v", "error", "-count_frames", "-show_entries",
             "stream=width,height,nb_read_frames", "-of", "csv=p=0", n.SP + "/v.mkv").stdout.strip().split(",")
     check("its recording has frames of the whole screen", v[:2] == [str(x) for x in SCREEN] and int(v[2]) > 5)

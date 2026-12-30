@@ -39,6 +39,7 @@ use crate::{
     capture::{self, Dmabufs},
     screencopy::Shot,
     state::Uwc,
+    watchers::Seen,
 };
 
 /// What a capture source is.
@@ -47,6 +48,15 @@ pub enum Source {
     Output(Output),
     /// A window, by uwc's id.
     Window(u32),
+}
+
+impl Source {
+    fn seen(&self) -> Seen {
+        match self {
+            Source::Output(o) => Seen::Monitor(o.name()),
+            Source::Window(id) => Seen::Window(*id),
+        }
+    }
 }
 
 pub struct SourceData(Source);
@@ -108,6 +118,11 @@ impl ExtCapture {
 }
 
 impl ExtCapture {
+    pub fn waits(&self, client: &ClientId, seen: &Seen) -> bool {
+        let same = |p: &Pending| p.session.source.seen() == *seen;
+        self.pending.iter().any(|p| same(p) && p.frame.client().is_some_and(|c| c.id() == *client))
+    }
+
     /// Someone waits for new content of window `id`.
     pub fn watches(&self, id: u32) -> bool {
         self.pending.iter().any(|p| matches!(p.session.source, Source::Window(w) if w == id))
@@ -552,6 +567,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Uwc {
                     return;
                 };
                 let session = data.session.clone();
+                state.watched_by(frame, session.source.seen());
                 if !state.ext_try_capture(frame, &session_res, &session, false) {
                     state.captures.ext.pending.push(Pending { frame: frame.clone(), session_res, session });
                 }

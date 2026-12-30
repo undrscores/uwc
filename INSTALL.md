@@ -178,7 +178,15 @@ Browsers, OBS and video-call apps share the screen through xdg-desktop-portal. I
 `share/xdg-desktop-portal/`) selects the wlr backend for ScreenCast and Screenshot. The session script imports
 `WAYLAND_DISPLAY` and `XDG_CURRENT_DESKTOP=uwc` into D-Bus and systemd so the portals see the session, and starts
 `uwc-session.service`, without which newer portals do not start (services you enabled for `graphical-session.target`
-start with it too: leave those out of your startup script). `grim` works with no portal. Sharing goes through shared memory: fine for a window or one monitor, heavier at high resolutions.
+start with it too: leave those out of your startup script). `grim` works with no portal.
+
+The portal has other programs ask which monitor or window it is to be: `slurp` for a monitor, or, when a window is
+possible too, a menu program (`wmenu`, `wofi`, `rofi`, `bemenu`, `mew` or `fuzzel`). **When it finds none, nothing is
+shared.** `chooser_type` and `chooser_cmd` in `~/.config/xdg-desktop-portal-wlr/config` name another one (`man 5
+xdg-desktop-portal-wlr`); [oblong](https://github.com/undrscores/oblong) has a list of its own for it. On NixOS
+`programs.uwc.enable` sets this up: click on the monitor to share, or choose from oblong's list if that is there.
+
+Sharing goes through shared memory: fine for a window or one monitor, heavier at high resolutions.
 `capture-dmabuf true` lets the pictures stay on the GPU instead; that is not the default because nobody has tried it on
 a real one. (With xdg-desktop-portal-wlr before 0.8 it is offered anyway, as that shares nothing without.)
 

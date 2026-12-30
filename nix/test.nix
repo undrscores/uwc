@@ -33,6 +33,10 @@ testers.runNixOSTest {
       environment.systemPackages = [
         pkgs.xterm
         pkgs.jq
+        (pkgs.writers.writePython3Bin "share" {
+          libraries = [ pkgs.python3Packages.jeepney ];
+          doCheck = false;
+        } (builtins.readFile ./share.py))
       ];
       virtualisation = {
         memorySize = 2048;
@@ -66,6 +70,16 @@ testers.runNixOSTest {
     machine.wait_until_succeeds(alice("systemctl --user show-environment") + " | grep WAYLAND_DISPLAY=wayland-1")
     portal = "org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.ScreenCast"
     print(machine.wait_until_succeeds(alice(f"busctl --user get-property {portal} AvailableSourceTypes")))
+    # Somebody in a call shares the screen: a click says which monitor.
+    machine.succeed(alice("sh -c \"rm -f shared; share > shared.new 2>&1; mv shared.new shared\"") + " >&2 &")
+    state('.monitors | any(.layers | any(.namespace == "selection"))')
+    machine.sleep(2)
+    machine.send_monitor_command("mouse_button 1")
+    machine.send_monitor_command("mouse_button 0")
+    machine.wait_for_file("/home/alice/shared", timeout=30)
+    shared = machine.succeed("cat /home/alice/shared")
+    print(shared)
+    assert '"source_type": ["u", 1]' in shared
     # Without it swaylock takes no password.
     machine.succeed("test -e /etc/pam.d/swaylock")
     machine.succeed("uwc -t -c /run/current-system/sw/share/uwc/config.def.kdl")

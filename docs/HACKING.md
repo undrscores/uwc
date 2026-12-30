@@ -160,6 +160,7 @@ src/sandbox.rs            security-context: sandboxed clients and the globals hi
 src/capture.rs            drawing into a client's buffer (offscreen render, read back into shm)
 src/screencopy.rs         wlr-screencopy: output captures
 src/export.rs             hyprland-toplevel-export-v1: window previews
+src/watchers.rs           who keeps looking at the screen (`watched` in the state)
 src/ext_capture.rs        ext-foreign-toplevel-list and ext-image-copy-capture (portal screen sharing)
 src/protocols.rs          protocols no crate has, generated from protocols/*.xml
 ```
