@@ -12,6 +12,7 @@ needs on top of it:
 | `xwayland/xwm/mod.rs` | `_NET_FRAME_EXTENTS`: X11 windows hear that they have no frame | the windows of Java programs stayed empty |
 | `xwayland/xwm/surface.rs` | `lend_input_focus` | `send-key` to an X11 program that does not have the keyboard |
 | `backend/drm/surface/` | page flips that do not wait for the monitor (`tearing.rs`, and what says `uwc:`) | tearing for games |
+| `backend/renderer/utils/wayland.rs` | a buffer of another size makes the surface forget its damage | the driver refused to upload a picture that was large and then small again before the next frame |
 
 and a `[lints]` table in its `Cargo.toml`: cargo hides the warnings of registry crates only.
 

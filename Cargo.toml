@@ -80,7 +80,8 @@ overflow-checks = false
 # - `==` for `!=` in `remove_destruction_hook` in shm/mod.rs,
 # - `_NET_FRAME_EXTENTS` in xwayland/xwm/mod.rs (`no_frame`),
 # - `lend_input_focus` in xwayland/xwm/surface.rs, for keys that go to a window without the focus,
-# - page flips that do not wait for the monitor in backend/drm/surface (tearing.rs, and what says `uwc:`).
+# - page flips that do not wait for the monitor in backend/drm/surface (tearing.rs, and what says `uwc:`),
+# - damage that is forgotten when a buffer has another size, in backend/renderer/utils/wayland.rs.
 # Drop the copy once a release has all of them. vendor/README.md says how to get the changes as a patch, and how to
 # take a newer smithay.
 [patch.crates-io]

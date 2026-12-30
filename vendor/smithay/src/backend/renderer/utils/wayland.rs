@@ -154,7 +154,13 @@ impl RendererSurfaceState {
         let new_buffer = matches!(attrs.buffer, Some(BufferAssignment::NewBuffer(_)));
         match attrs.buffer.take() {
             Some(BufferAssignment::NewBuffer(buffer)) => {
+                let previous = self.buffer_dimensions;
                 self.buffer_dimensions = buffer_dimensions(&buffer);
+                // uwc: damage of a buffer with another size means nothing for this one. A renderer that did not see
+                // that buffer may still have a texture with this one's size, and would update it with that damage.
+                if self.buffer_dimensions != previous {
+                    self.damage.reset();
+                }
                 if self.buffer_dimensions.is_none() {
                     // This results in us rendering nothing (can happen e.g. for failed egl-buffer-calls),
                     // but it is better than crashing the compositor for a bad buffer

@@ -33,7 +33,7 @@ use std::{io::Write, os::fd::AsFd};
 
 use wayland_client::{
     globals::{registry_queue_init, GlobalList, GlobalListContents},
-    protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{wl_buffer, wl_callback, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
     Connection, Dispatch, EventQueue, QueueHandle,
 };
 use wayland_protocols::wp::text_input::zv3::client::{
@@ -49,6 +49,9 @@ struct App {
     layer_size: Option<(u32, u32)>,
     /// The preferred fractional scale (1/120) when it changed and was not drawn for yet.
     new_scale: Option<u32>,
+    /// The one it was drawn for (`stripes`), and whether that was on the screen.
+    scale: u32,
+    shown: bool,
     /// With `--gpu`: its video card, and whether a monitor can show buffers of this one itself.
     gpu: u64,
     direct: bool,
@@ -252,8 +255,19 @@ fn stripes(title: String, w: i32, h: i32) {
     toplevel.set_app_id("uwc.paint".into());
     surface.commit();
     queue.roundtrip(&mut app).unwrap();
+    let mut passing = false;
     while !app.quit {
+        // A picture that is on the screen for no frame at all, much larger than the one before and after it.
+        if std::mem::take(&mut app.shown) && !passing {
+            passing = true;
+            let (bw, bh) = (w * 5, h * 5);
+            surface.attach(Some(&buffer(&shm, &qh, bw, bh, &vec![255; (bw * bh * 4) as usize])), 0, 0);
+            surface.damage_buffer(0, 0, bw, bh);
+            surface.commit();
+            app.new_scale = Some(app.scale);
+        }
         if let Some(s) = app.new_scale.take() {
+            app.scale = s;
             let (bw, bh) = ((w as i64 * s as i64 / 120) as i32, (h as i64 * s as i64 / 120) as i32);
             let mut px = Vec::with_capacity((bw * bh * 4) as usize);
             for _ in 0..bh {
@@ -266,6 +280,7 @@ fn stripes(title: String, w: i32, h: i32) {
             viewport.set_destination(w, h);
             surface.attach(Some(&buf), 0, 0);
             surface.damage_buffer(0, 0, bw, bh);
+            surface.frame(&qh, ());
             surface.commit();
         }
         queue.blocking_dispatch(&mut app).unwrap();
@@ -498,6 +513,19 @@ fn tempfile_in_runtime() -> std::fs::File {
     let f = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&p).unwrap();
     let _ = std::fs::remove_file(&p);
     f
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        app.shown = true;
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for App {
