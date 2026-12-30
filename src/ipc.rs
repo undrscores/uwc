@@ -581,7 +581,10 @@ impl Uwc {
             R::Shortcuts => {
                 return Self::event(P::Event::Shortcuts { shortcuts: self.shortcut_list() });
             }
-            R::Binds => return Self::event(P::Event::Binds { binds: self.config.bind_lines.clone() }),
+            R::Binds => {
+                let binds = self.config.bind_lines.clone();
+                return Self::event(P::Event::Binds { lines: crate::bindlist::all_lines(&binds), binds });
+            }
             R::Timing => {
                 let t = &mut self.timing;
                 return Self::event(P::Event::Timing {

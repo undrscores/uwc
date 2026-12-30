@@ -417,6 +417,17 @@ mode "resize" { H { resize-window "left"; } }"#;
         ]),
         "the ones that work"
     );
+    let lines = uwc.cmd("binds")["lines"].clone();
+    let line = |l: &Value| ["keys", "what", "group"].map(|k| l[k].as_str().unwrap().to_string());
+    let lines: Vec<_> = lines.as_array().unwrap().iter().map(line).collect();
+    assert_eq!(
+        lines,
+        [
+            ["Alt+T", "Terminal", "Programs"],
+            ["Alt+left button", "Drag", "Windows"],
+            ["H", "resize window left", "Windows"]
+        ]
+    );
 }
 
 #[test]

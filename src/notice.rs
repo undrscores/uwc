@@ -164,7 +164,8 @@ impl Uwc {
 
         if n.binds_shown {
             let mode = self.keys.mode.as_deref();
-            let rows = crate::bindlist::rows(&self.config.bind_lines, mode);
+            let rows = crate::bindlist::lines(&self.config.bind_lines, mode);
+            let rows: Vec<_> = rows.into_iter().map(|l| (l.keys, l.what)).collect();
             let area = ((aw - 60.0) * scale, (ah - 80.0) * scale);
             let accent = self.config.deco.focus_color;
             let key = format!("{px} {area:?} {accent:?} {mode:?} {} {}", self.config_file.rev, rows.len());

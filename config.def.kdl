@@ -453,7 +453,8 @@ binds {
     // (Escape cancels). From a script: `uwc msg jump QUERY` fuzzy-finds a window by app-id and title.
     Mod+Slash { jump-hints; }
     // All of these on the screen, until the next key or click. `title="..."` on a bind says what it is called there
-    // (Mod+T title="Terminal" { ... }); title="" leaves it out. `uwc msg binds` has them for a launcher.
+    // (Mod+T title="Terminal" { ... }); title="" leaves it out. `uwc msg binds` has them for other
+    // programs: oblong shows them in a list to search.
     Mod+F1 { show-binds; }
     // A VM or remote desktop can ask for every key (keyboard-shortcuts-inhibit); this takes them back, and
     // is the one bind that still works while they are held.

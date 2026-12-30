@@ -146,7 +146,8 @@ pub enum Request {
 /// - 1: `protocol` itself, `zones` and `zone`, `fit`, `fit-group`
 /// - 2: `describe`
 /// - 3: `watched`
-pub const PROTOCOL: u32 = 3;
+/// - 4: `lines` in the answer to `binds`
+pub const PROTOCOL: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZoneCmd {
@@ -851,6 +852,8 @@ pub enum Event {
     },
     Binds {
         binds: Vec<crate::bindlist::BindLine>,
+        /// The same for people to read: those that belong together are one line.
+        lines: Vec<crate::bindlist::Line>,
     },
     Timing {
         scene: crate::timing::Took,

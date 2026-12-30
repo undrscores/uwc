@@ -23,6 +23,37 @@ pub struct BindLine {
     pub trigger: Trigger,
 }
 
+/// Binds that belong together, as one line of a list.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Line {
+    pub mode: Option<String>,
+    /// As they are called on a keyboard: `Super+1-9`, `Super+H/L/arrows`.
+    pub keys: String,
+    /// The title, or the action in words.
+    pub what: String,
+    pub group: &'static str,
+    /// Of the first of them.
+    pub action: String,
+}
+
+/// What an action is about: Canvas, Windows, Tiling, Tags, Programs or System.
+pub fn group(action: &str) -> &'static str {
+    let name = action.split(' ').next().unwrap_or("");
+    match name {
+        "view-tag" | "toggle-view-tag" | "send-to-tag" | "view-all" | "view-previous" | "cycle-tag" => "Tags",
+        "toggle-float" => "Tiling",
+        "fit-window" | "fit-group" | "center-window" | "jump-hints" | "toggle-overview" | "drag-pan" => "Canvas",
+        "toggle-app" | "global-shortcut" | "send-key" => "Programs",
+        "toggle-shortcuts-inhibit" | "toggle-hdr" | "switch-vt" => "System",
+        _ if name.starts_with("spawn") => "Programs",
+        _ if name.starts_with("tile") => "Tiling",
+        _ if ["view-", "pan-", "zoom", "bookmark-", "zone-"].iter().any(|p| name.starts_with(p)) => "Canvas",
+        _ if name.ends_with("-window") || name.ends_with("-group") => "Windows",
+        _ if ["toggle-", "focus-", "switch-", "drag-", "scale-"].iter().any(|p| name.starts_with(p)) => "Windows",
+        _ => "System",
+    }
+}
+
 fn arg(v: &Val) -> String {
     match v {
         Val::Str(s) => s.clone(),
@@ -133,8 +164,19 @@ fn series(b: &BindLine) -> Option<Series> {
     (last == digits).then_some(Series::Number(n))
 }
 
-/// The lines for one mode (None: the binds that always work): keys and what they do.
-pub fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
+/// Those of every mode; first the binds that always work.
+pub fn all_lines(binds: &[BindLine]) -> Vec<Line> {
+    let mut modes = vec![None];
+    for b in binds {
+        if !modes.contains(&b.mode.as_deref()) {
+            modes.push(b.mode.as_deref());
+        }
+    }
+    modes.into_iter().flat_map(|m| lines(binds, m)).filter(|l| l.action != "none").collect()
+}
+
+/// The lines for one mode (None: the binds that always work).
+pub fn lines(binds: &[BindLine], mode: Option<&str>) -> Vec<Line> {
     let mut seen: Vec<(&str, bool)> = Vec::new();
     // Of binds with the same keys the first one works.
     let mine: Vec<&BindLine> = binds
@@ -162,20 +204,25 @@ pub fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
         if mine[..i].iter().any(|o| same(o, b)) {
             continue;
         }
-        let group: Vec<&BindLine> = mine[i..].iter().copied().filter(|o| std::ptr::eq(*o, *b) || same(o, b)).collect();
+        let together: Vec<&BindLine> =
+            mine[i..].iter().copied().filter(|o| std::ptr::eq(*o, *b) || same(o, b)).collect();
         let mods = b.split().0;
-        let keys: Vec<String> = group.iter().map(|o| keys_of(o)).collect();
+        let keys: Vec<String> = together.iter().map(|o| keys_of(o)).collect();
         let what = b.title.clone().unwrap_or_else(|| b.words());
-        out.push(match series(b) {
-            Some(Series::Number(first)) if group.len() > 2 && b.title.is_none() => {
-                let last = group.iter().filter_map(|o| series(o)).filter_map(|s| match s {
+        let mut line = |(keys, what): (String, String)| {
+            let action = b.action.clone();
+            out.push(Line { mode: b.mode.clone(), keys, what, group: group(&action), action });
+        };
+        line(match series(b) {
+            Some(Series::Number(first)) if together.len() > 2 && b.title.is_none() => {
+                let last = together.iter().filter_map(|o| series(o)).filter_map(|s| match s {
                     Series::Number(n) => Some(n),
                     _ => None,
                 });
                 let last = last.max().unwrap_or(first);
                 (format!("{mods}{}-{last}", keys[0]), format!("{} {first}-{last}", name(b).replace('-', " ")))
             }
-            Some(Series::Direction) if group.len() > 1 => {
+            Some(Series::Direction) if together.len() > 1 => {
                 let arrows = ["Left", "Right", "Up", "Down"];
                 let (arrow, letters): (Vec<String>, Vec<String>) =
                     keys.into_iter().partition(|k| arrows.contains(&k.as_str()));
@@ -190,8 +237,8 @@ pub fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
             _ => (format!("{mods}{}", keys[0]), what),
         });
         // A pair of numbers is two lines.
-        if matches!(series(b), Some(Series::Number(_))) && group.len() == 2 {
-            out.push((format!("{mods}{}", keys_of(group[1])), group[1].words()));
+        if matches!(series(b), Some(Series::Number(_))) && together.len() == 2 {
+            line((format!("{mods}{}", keys_of(together[1])), together[1].words()));
         }
     }
     out
@@ -210,6 +257,37 @@ fn keys_of(b: &BindLine) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rows(binds: &[BindLine], mode: Option<&str>) -> Vec<(String, String)> {
+        lines(binds, mode).into_iter().map(|l| (l.keys, l.what)).collect()
+    }
+
+    #[test]
+    fn what_actions_are_about() {
+        let of = |g: &str| crate::config::ACTIONS.iter().copied().filter(|a| group(a) == g).collect::<Vec<_>>();
+        assert_eq!(
+            of("System"),
+            [
+                "none",
+                "quit",
+                "power-off-monitors",
+                "mirror-monitors",
+                "toggle-hdr",
+                "toggle-shortcuts-inhibit",
+                "next-layout",
+                "show-binds",
+                "enter-mode",
+                "leave-mode",
+                "switch-vt"
+            ],
+            "a new action: does it belong there?"
+        );
+        assert_eq!((of("Tags").len(), of("Programs").len(), group("spawn foot -e tile")), (6, 6, "Programs"));
+        assert_eq!(
+            (group("drag-pan"), group("drag-move"), group("resize-group left")),
+            ("Canvas", "Windows", "Windows")
+        );
+    }
 
     fn list(src: &str, mode: Option<&str>) -> Vec<BindLine> {
         let nodes = crate::kdl::parse(src).unwrap();
