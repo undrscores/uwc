@@ -652,10 +652,7 @@ impl Uwc {
                 self.pictures_refresh();
                 self.apply_input_config(Some(before.keyboard.clone()));
                 self.pointer_look.theme.configure(&self.config.cursor_theme, self.config.cursor_size);
-                self.backend.config_changed(&self.config);
-                self.udev_scan_connectors();
-                self.headless_outputs();
-                self.monitors_changed();
+                self.monitor_config_changed();
                 self.config_file.error = None;
                 self.config_file.rev += 1;
                 self.deco_commit.increment();

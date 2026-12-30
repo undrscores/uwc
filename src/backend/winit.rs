@@ -67,6 +67,7 @@ pub fn init(state: &mut Uwc, handle: &LoopHandle<'static, Uwc>) -> anyhow::Resul
     let tracked = (size, 1.0, Transform::Normal);
     let tracker = OutputDamageTracker::new(size, 1.0, upside_down(Transform::Normal));
     state.backend = Backend::Winit(Box::new(WinitData { backend, output, tracker, tracked, encoder: None }));
+    state.nested_scale();
 
     handle
         .insert_source(winit, move |event, _, state| match event {

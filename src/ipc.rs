@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use smithay::reexports::calloop::{
     generic::Generic,
     timer::{TimeoutAction, Timer},
@@ -492,13 +492,6 @@ impl Uwc {
         Some(P::KeyboardFocus::Other(true))
     }
 
-    fn ipc_options(&self) -> Map<String, Value> {
-        use crate::options::{json, DECO, GLOBAL};
-        let mut all = json(GLOBAL, &self.config);
-        all.extend(json(DECO, &self.config.deco));
-        all
-    }
-
     fn ipc_line(&mut self, id: u32, line: &str) {
         self.touched = true;
         let request = P::Request::parse(line);
@@ -553,10 +546,10 @@ impl Uwc {
                 }
                 return Ok(Some(self.ipc_state()));
             }
-            R::Get(None) => return Self::event(P::Event::Options { options: self.ipc_options() }),
+            R::Get(None) => return Self::event(P::Event::Options { options: crate::describe::values(&self.config) }),
             R::Get(Some(name)) => {
-                let value = self.ipc_options().remove(&name).ok_or_else(|| {
-                    let options = self.ipc_options();
+                let value = crate::describe::values(&self.config).remove(&name).ok_or_else(|| {
+                    let options = crate::describe::values(&self.config);
                     format!(
                         "unknown option `{name}`{}",
                         crate::completions::did_you_mean(&name, options.keys().map(String::as_str))
@@ -567,6 +560,10 @@ impl Uwc {
             R::Set(line) => self.ipc_set(&line)?,
             R::Rule(line) => self.ipc_rule(&line)?,
             R::PickWindow | R::Wait => unreachable!("ipc_line does it"),
+            R::Describe => {
+                let (config, options) = (self.config_file.path.clone(), crate::describe::all(&self.config));
+                return Self::event(P::Event::Described { config, options });
+            }
             R::Inputs => return Self::event(P::Event::Inputs { inputs: self.backend.inputs() }),
             R::Shortcuts => {
                 return Self::event(P::Event::Shortcuts { shortcuts: self.shortcut_list() });

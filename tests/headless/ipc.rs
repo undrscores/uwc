@@ -361,3 +361,21 @@ fn a_command_about_a_window_that_is_not_there_says_so() {
         assert_eq!(uwc.cmd(&cmd.replace("ID", "999"))["error"], "no window 999", "{cmd}");
     }
 }
+
+#[test]
+fn describe_tells_about_every_option() {
+    let config = "options { corner-radius 3; focus-gradient \"#ff0000\" \"#00ff00\" angle=45; }";
+    let mut uwc = Uwc::start("describe", Some(config));
+    let d = uwc.cmd("describe");
+    assert_eq!(d["event"], "described");
+    let options = d["options"].as_array().unwrap();
+    let find = |name: &str| options.iter().find(|o| o["name"] == name).unwrap();
+    let corner = find("corner-radius");
+    assert_eq!((corner["kind"].as_str(), corner["value"].as_f64()), (Some("number"), Some(3.0)));
+    assert!(corner["range"][1].as_f64().unwrap() > 0.0 && !corner["about"].as_str().unwrap().is_empty());
+    assert_eq!(find("focus-gradient")["value"]["angle"], 45.0);
+    assert_eq!(find("background-grid")["words"][0], "none");
+    // As many as `get` has.
+    assert_eq!(options.len(), uwc.cmd("get")["options"].as_object().unwrap().len());
+    assert!(std::path::Path::new(d["config"].as_str().unwrap()).exists());
+}

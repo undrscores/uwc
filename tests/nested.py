@@ -312,6 +312,12 @@ def zoom():
         return sum(a != b for a, b in zip(row, row[1:]))
     check("zoomed 2x stripes stay 1 px (sharp)", lambda: flips() >= 35)
     cmd("zoom 1 0 0"); settled()
+    # `monitor "winit" { scale }` in the config: read when it is saved, and back to 1 without it.
+    scen = open(SP + "/scen.kdl").read()
+    write("scen.kdl", scen + 'monitor "winit" { scale 2; }\n')
+    check("a scale from the config", lambda: mon()["scale"], 2)
+    write("scen.kdl", scen)
+    check("and without it", lambda: mon()["scale"], 1)
     # Per-window scale: S (canvas 50,50 300x200) at half size around its centre (200,150) covers
     # 125..275 x 100..200 on screen, and the pointer hits it there and only there.
     cmd(f"window-scale {S} 0.5"); settled()

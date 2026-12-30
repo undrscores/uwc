@@ -27,6 +27,9 @@ pub type Vars = HashMap<String, String>;
 
 /// A type an option can have: how to read it from a config line and report it as JSON.
 pub trait OptValue: Sized {
+    /// What it is, for programs that offer to change it (`describe`), and the words it can be.
+    const KIND: &'static str;
+    const WORDS: &'static [&'static str] = &[];
     fn parse(n: &Node, vars: &Vars, range: Option<(f64, f64)>) -> Result<Self>;
     fn json(&self) -> Value;
 }
@@ -45,6 +48,7 @@ fn number(n: &Node, r: Option<(f64, f64)>) -> Result<f64> {
 }
 
 impl OptValue for bool {
+    const KIND: &'static str = "flag";
     fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         first(n)?.as_bool().ok_or_else(|| anyhow!("expected true or false"))
     }
@@ -54,6 +58,7 @@ impl OptValue for bool {
 }
 
 impl OptValue for f64 {
+    const KIND: &'static str = "number";
     fn parse(n: &Node, _: &Vars, r: Option<(f64, f64)>) -> Result<Self> {
         number(n, r)
     }
@@ -63,6 +68,7 @@ impl OptValue for f64 {
 }
 
 impl OptValue for i32 {
+    const KIND: &'static str = "whole";
     fn parse(n: &Node, _: &Vars, r: Option<(f64, f64)>) -> Result<Self> {
         Ok(number(n, r)?.round() as i32)
     }
@@ -72,6 +78,7 @@ impl OptValue for i32 {
 }
 
 impl OptValue for u32 {
+    const KIND: &'static str = "whole";
     fn parse(n: &Node, _: &Vars, r: Option<(f64, f64)>) -> Result<Self> {
         Ok(number(n, r)?.round().max(0.0) as u32)
     }
@@ -82,6 +89,7 @@ impl OptValue for u32 {
 
 /// An optional size: negative means "not set" (e.g. focus-shadow-size -1 = the same as shadow-size).
 impl OptValue for Option<f64> {
+    const KIND: &'static str = "number";
     fn parse(n: &Node, _: &Vars, r: Option<(f64, f64)>) -> Result<Self> {
         let v = number(n, None)?;
         if v < 0.0 {
@@ -98,6 +106,7 @@ impl OptValue for Option<f64> {
 }
 
 impl OptValue for Color {
+    const KIND: &'static str = "color";
     fn parse(n: &Node, vars: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         match first(n)? {
             Val::Str(s) => parse_color(s, vars),
@@ -112,6 +121,7 @@ impl OptValue for Color {
 
 /// A color that can be left out: "".
 impl OptValue for Option<Color> {
+    const KIND: &'static str = "color";
     fn parse(n: &Node, vars: &Vars, r: Option<(f64, f64)>) -> Result<Self> {
         if first(n)?.as_str() == Some("") {
             return Ok(None);
@@ -124,6 +134,7 @@ impl OptValue for Option<Color> {
 }
 
 impl OptValue for Option<Gradient> {
+    const KIND: &'static str = "gradient";
     fn parse(n: &Node, vars: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         parse_gradient(n, vars)
     }
@@ -136,6 +147,7 @@ impl OptValue for Option<Gradient> {
 }
 
 impl OptValue for String {
+    const KIND: &'static str = "text";
     fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         first(n)?.as_str().map(str::to_string).ok_or_else(|| anyhow!("expected a string"))
     }
@@ -148,6 +160,8 @@ impl OptValue for String {
 macro_rules! words {
     ($type:ty: $($word:literal => $value:path),+) => {
         impl OptValue for $type {
+            const KIND: &'static str = "words";
+            const WORDS: &'static [&'static str] = &[$($word),+];
             fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
                 match first(n)?.as_str() {
                     $(Some($word) => Ok($value),)+
@@ -172,6 +186,8 @@ words!(Mode: "tile" => Mode::Tile, "once" => Mode::Once, "fill" => Mode::Fill);
 words!(Placement: "free" => Placement::Free, "center" => Placement::Center);
 
 impl OptValue for Dmabufs {
+    const KIND: &'static str = "words";
+    const WORDS: &'static [&'static str] = &["auto", "true", "false"];
     fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         let v = first(n)?;
         match (v.as_bool(), v.as_str()) {
@@ -190,6 +206,8 @@ impl OptValue for Dmabufs {
 }
 
 impl OptValue for ModKey {
+    const KIND: &'static str = "words";
+    const WORDS: &'static [&'static str] = &["Super", "Alt", "Ctrl", "Shift"];
     fn parse(n: &Node, _: &Vars, _: Option<(f64, f64)>) -> Result<Self> {
         Ok(match first(n)?.as_str().unwrap_or("") {
             "Super" | "Logo" => ModKey::Super,
@@ -209,6 +227,14 @@ pub struct Opt<T: 'static> {
     pub name: &'static str,
     pub set: fn(&mut T, &Node, &Vars) -> Result<()>,
     pub get: fn(&T) -> Value,
+    pub kind: &'static str,
+    pub words: &'static [&'static str],
+    pub range: Option<(f64, f64)>,
+}
+
+/// The type of a field, from a function that finds it.
+const fn kind<C, F: OptValue>(_: fn(&C) -> &F) -> (&'static str, &'static [&'static str]) {
+    (F::KIND, F::WORDS)
 }
 
 macro_rules! option_table {
@@ -220,6 +246,9 @@ macro_rules! option_table {
                 Ok(())
             },
             get: |t: &$ty| OptValue::json(&t.$field),
+            kind: kind(|t: &$ty| &t.$field).0,
+            words: kind(|t: &$ty| &t.$field).1,
+            range: option_table!(@range $( ($lo, $hi) )?),
         } ),* ]
     };
     (@range) => { None };

@@ -339,11 +339,23 @@ impl Uwc {
         true
     }
 
+    /// Nested, the scale is all that the config has a say in.
+    pub fn nested_scale(&mut self) {
+        if !matches!(self.backend, crate::backend::Backend::Winit(_)) {
+            return;
+        }
+        for o in self.monitors.iter().map(|m| m.output.clone()).collect::<Vec<_>>() {
+            let c = self.config.monitors.iter().find(|c| c.name == o.name());
+            self.set_output_state(&o, Some(c.and_then(|c| c.scale).unwrap_or(1.0)), None);
+        }
+    }
+
     /// `config.monitors` was changed while running: set up what is different.
     pub fn monitor_config_changed(&mut self) {
         self.backend.config_changed(&self.config);
         self.udev_scan_connectors();
         self.headless_outputs();
+        self.nested_scale();
         self.monitors_changed();
     }
 }

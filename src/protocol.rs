@@ -46,6 +46,7 @@ pub enum Request {
     GetWindow(u32),
     PickWindow,
     Inputs,
+    Describe,
     Pan(f64, f64),
     PanTo(f64, f64),
     Tile(TileCmd),
@@ -143,7 +144,8 @@ pub enum Request {
 /// What `state` reports as `protocol`. It goes up by one whenever a program that reads the state or sends commands
 /// could tell the difference: a new command or field, or one that changed. A bar can then say what it needs.
 /// - 1: `protocol` itself, `zones` and `zone`, `fit`, `fit-group`
-pub const PROTOCOL: u32 = 1;
+/// - 2: `describe`
+pub const PROTOCOL: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZoneCmd {
@@ -159,6 +161,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("subscribe", "a snapshot now and one after every change"),
     ("wait", "nothing, until uwc has ended: for what a script does after it"),
     ("get [OPTION]", "current option values"),
+    ("describe", "every option: its value, what it can be, what it does; and where the config is"),
     ("set OPTION VALUE", "change an option until the next reload, e.g. set focus-color \"#ff8800\""),
     ("rule { ... } | rule clear", "add a window rule until the next reload / remove those"),
     ("rules", "how many rules are in effect"),
@@ -302,6 +305,7 @@ impl Request {
             "get-window" => Request::GetWindow(id(0)?),
             "pick-window" => Request::PickWindow,
             "inputs" => Request::Inputs,
+            "describe" => Request::Describe,
             "pan" => Request::Pan(num(0)?, num(1)?),
             "panto" => Request::PanTo(num(0)?, num(1)?),
             "fling" => Request::Fling(num(0)?, num(1)?),
@@ -680,6 +684,25 @@ pub struct KeyboardLayout {
     pub num_lock: bool,
 }
 
+/// An option, for programs that offer to change it.
+#[derive(Serialize)]
+pub struct Described {
+    pub name: &'static str,
+    /// flag, number, whole (a number without a fraction), color, gradient, text or words.
+    pub kind: &'static str,
+    /// What it can be, if it is one of a few words.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub words: &'static [&'static str],
+    /// The least and the most, of a number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<(f64, f64)>,
+    pub value: Value,
+    pub default: Value,
+    /// What `config.def.kdl` says next to it, and above it.
+    pub about: String,
+    pub more: String,
+}
+
 /// An input device, as a `device` section of the config names it.
 #[derive(Serialize)]
 pub struct Input {
@@ -800,6 +823,11 @@ pub enum Event {
         /// The properties for `match` in a rule for just this one.
         #[serde(rename = "match")]
         matches: Option<String>,
+    },
+    Described {
+        /// The file that the user writes, if there is one.
+        config: Option<std::path::PathBuf>,
+        options: Vec<Described>,
     },
     Inputs {
         inputs: Vec<Input>,

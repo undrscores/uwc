@@ -54,6 +54,7 @@ src/bindlist.rs  the binds as people read them (show-binds, `uwc msg binds`)
 src/hooks.rs     `hooks { }`: commands run on events, lid and tablet-mode switches
 src/hotzones.rs  actions in the corners and at the edges of the screen
 src/protocol.rs  the IPC protocol, typed: Request (parsed from a line), the snapshot and events (serde)
+src/describe.rs  `uwc msg describe`: every option, what it can be and what config.def.kdl says about it
 src/ipc.rs       control socket: connections, subscriptions, running requests
 src/pick.rs      `uwc msg pick-window`
 src/session.rs   session restore (serde, JSON in XDG_STATE_HOME)
