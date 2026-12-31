@@ -300,6 +300,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
 pub static GLOBAL: &[Opt<Config>] = option_table!(Config;
     "mod-key" => mod_key,
     "sloppy-focus" => sloppy_focus,
+    "focus-in-view" => focus_in_view,
     "focus-on-activation" => focus_on_activation,
     "wake-on-input" => wake_on_input,
     "warp-cursor" => warp_cursor,

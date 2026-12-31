@@ -113,6 +113,8 @@ pub struct Uwc {
     /// Bottom to top.
     pub clients: Vec<Client>,
     pub focus: Option<u32>,
+    /// The tags and the views when it was last looked at whether that is on the screen (focus.rs).
+    pub focus_seen: (u32, Vec<Viewport>),
     /// The monitors. Each is another camera onto the one canvas, with its own view of every tag, somewhere
     /// in the global input space (monitors.rs).
     pub monitors: Vec<Monitor>,
@@ -262,6 +264,7 @@ impl Uwc {
             marks: Default::default(),
             clients: Vec::new(),
             focus: None,
+            focus_seen: Default::default(),
             monitors: Vec::new(),
             cur: 0,
             tagset: 1,

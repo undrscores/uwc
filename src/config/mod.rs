@@ -73,6 +73,8 @@ pub struct TagLook {
 pub struct Config {
     pub mod_key: ModKey,
     pub sloppy_focus: bool,
+    /// The keyboard goes to a window that shows when the view leaves the one that has it.
+    pub focus_in_view: bool,
     pub warp_cursor: bool,
     pub root_color: Color,
     pub fullscreen_bg: Color,
@@ -325,6 +327,7 @@ impl Config {
         Config {
             mod_key: ModKey::Super,
             sloppy_focus: true,
+            focus_in_view: true,
             warp_cursor: true,
             root_color: [0.133, 0.133, 0.133, 1.0],
             fullscreen_bg: [0.0, 0.0, 0.0, 1.0],

@@ -323,6 +323,7 @@ fn one_key_starts_a_program_and_brings_and_hides_its_window() {
     // 2000x1200 of canvas is in view.
     assert_eq!((num(&n["x"]), num(&n["y"])), (7000.0 + 1000.0 - 200.0, -3000.0 + 600.0 - 100.0));
     // In view but without the keyboard, it only gets that. (`focus` goes to the other one's tag.)
+    uwc.ok("set focus-in-view false");
     uwc.ok(&format!("move {id} 7100 -2900"));
     let other = win(&uwc.state(), "other")["id"].as_u64().unwrap();
     uwc.ok(&format!("focus {other}"));

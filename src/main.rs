@@ -391,6 +391,7 @@ fn serve(event_loop: &mut EventLoop<Uwc>, state: &mut Uwc) -> Result<()> {
                 state.screencopy_flush();
                 state.ext_capture_flush();
                 state.history_note();
+                state.focus_in_view();
                 state.ipc_flush();
                 state.timing.turn.since(started);
                 let _ = state.display_handle.flush_clients();

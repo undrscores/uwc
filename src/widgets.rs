@@ -7,9 +7,11 @@
 use crate::state::Uwc;
 
 impl Uwc {
-    /// The topmost window in view that can have the keyboard, other than `but`.
+    /// The topmost window that can have the keyboard, other than `but`: of those on the screen, or else of those that
+    /// are somewhere on the canvas.
     pub fn topmost(&self, but: Option<u32>) -> Option<u32> {
-        let mut from_top = self.clients.iter().rev();
-        from_top.find(|c| Some(c.id) != but && !c.widget && self.visible(c)).map(|c| c.id)
+        let from_top = || self.clients.iter().rev().filter(|c| Some(c.id) != but && !c.widget && self.visible(c));
+        let on_screen = from_top().find(|c| self.config.focus_in_view && self.in_view(c));
+        on_screen.or_else(|| from_top().next()).map(|c| c.id)
     }
 }
