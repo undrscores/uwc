@@ -641,7 +641,14 @@ impl Uwc {
         let (app_id, title) = (c.app_id(), c.title());
         let f = self.facts(c, &app_id, &title);
         let rules: Vec<&crate::rules::Rule> = self.config.rules.iter().chain(&self.config_file.ipc_rules).collect();
-        let deco = Rc::new(crate::rules::resolve_deco(&self.config.deco, &rules, &f, &self.config.vars));
+        // Without a gap around it a maximized window reaches the edges: no border or round corners to leave some of them
+        // bare. (A rule for maximized windows can still give it those.)
+        let mut base = std::borrow::Cow::Borrowed(&self.config.deco);
+        if f.maximized && self.config.maximize_gap == 0.0 {
+            let base = base.to_mut();
+            (base.border_width, base.corner_radius) = Default::default();
+        }
+        let deco = Rc::new(crate::rules::resolve_deco(&base, &rules, &f, &self.config.vars));
         self.decos.borrow_mut().put(c.id, &deco);
         deco
     }

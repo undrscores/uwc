@@ -229,12 +229,12 @@ fn a_maximized_window_does_not_mind_which_other_monitors_there_are() {
     w.toplevel.set_maximized();
     c.follow_configure("A", &mut w);
     let s = uwc.state();
-    assert_eq!((focused_monitor(&s).as_str(), rect4(&s, "A")), ("HEADLESS-2", (2, 2, 896, 596)));
+    assert_eq!((focused_monitor(&s).as_str(), rect4(&s, "A")), ("HEADLESS-2", (0, 0, 900, 600)));
     let want = |name, off| Want { name, off, ..Want::default() };
     for off in [true, false] {
         assert!(a.configure(false, &[want("HEADLESS-1", off), want("HEADLESS-2", false), want("HEADLESS-3", false)]));
         c.follow_configure("A", &mut w);
-        assert_eq!(rect4(&uwc.state(), "A"), (2, 2, 896, 596));
+        assert_eq!(rect4(&uwc.state(), "A"), (0, 0, 900, 600));
     }
 }
 
