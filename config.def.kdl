@@ -12,6 +12,9 @@
 options {
     // mod-key "Super"          // what `Mod` means in binds: Super (default), Alt, Ctrl, Shift
     sloppy-focus true           // focus follows the mouse
+    // When the view has moved away from the window with the keyboard, one that is on the screen gets it: the one under
+    // the pointer, or else the one used last. With none there it stays where it was. Not uwm's option.
+    focus-in-view true
     // An app that asks for the keyboard gets it (and the view goes there) when that comes from something you did, like
     // clicking a link in another window; otherwise its window is only marked as wanting attention (urgent-color).
     // "always" and "never" do what they say. Not uwm's option.

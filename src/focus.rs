@@ -123,6 +123,9 @@ pub fn neighbour(
     nearest(&mut { straight }).or_else(|| nearest(&mut { ahead }))
 }
 
+/// This many px of a window, both ways, are seen as a window.
+const ENOUGH: f64 = 40.0;
+
 impl Uwc {
     /// Give a client keyboard focus and raise it.
     pub fn focus_client(&mut self, id: Option<u32>) {
@@ -214,6 +217,52 @@ impl Uwc {
         let id = self.clients[i].id;
         let near = self.swallowed_back(i).or_else(|| self.tab_closing(id)).or_else(|| self.row_neighbour(id));
         near.or_else(|| self.topmost(Some(id)))
+    }
+
+    /// Called once per turn of the event loop: a view has come to rest somewhere else. Is the window with the keyboard
+    /// still on the screen? What is typed is not to go where nobody sees it while there are windows that show.
+    pub fn focus_in_view(&mut self) {
+        let views = (0..self.monitors.len()).map(|m| self.target_viewport_of(m));
+        if self.focus_seen.0 == self.tagset && views.clone().eq(self.focus_seen.1.iter().copied()) {
+            return;
+        }
+        // (Something still moves it, or a menu is open: once that is over.)
+        let moving = self.drag.what.is_some() || self.gesture.is_some() || self.coast.fling.is_some();
+        if moving || self.edge_pan_velocity().is_some() || self.pointer().is_grabbed() {
+            return;
+        }
+        self.focus_seen = (self.tagset, views.collect());
+        let shows = |c: &crate::client::Client| !c.widget && self.visible(c) && self.in_view(c);
+        let now = self.focus.and_then(|id| self.client_index(id));
+        if !self.config.focus_in_view || now.is_some_and(|i| shows(&self.clients[i])) {
+            return;
+        }
+        // Under the pointer, once the view is there.
+        let mut from_top = (0..self.clients.len()).rev().filter(|_| self.config.sloppy_focus);
+        let under = from_top.find(|i| shows(&self.clients[*i]) && self.pointer_on(*i).is_some());
+        let last = || self.clients.iter().filter(|c| shows(c)).max_by_key(|c| c.used).map(|c| c.id);
+        let next = under.map(|i| self.clients[i].id).or_else(last);
+        if next.is_some() {
+            self.set_focus(next, false);
+        }
+    }
+
+    /// Whether enough of a window to recognise it is on a monitor once its view has come to rest.
+    pub fn in_view(&self, c: &crate::client::Client) -> bool {
+        (0..self.monitors.len()).filter(|m| self.visible_on(*m, c)).any(|m| {
+            let (w, h) = self.screen_size_of(m);
+            let ((x, y), zoom) = match c.pin {
+                _ if c.fullscreen => return true,
+                Some(p) => ((p.x, p.y), c.scale),
+                None => {
+                    let v = self.target_viewport_of(m);
+                    (v.canvas_to_screen((c.canvas.x, c.canvas.y)), v.zoom * c.scale)
+                }
+            };
+            let shows =
+                |at: f64, long: f64, screen: f64| (at + long).min(screen) - at.max(0.0) >= (long / 2.0).min(ENOUGH);
+            shows(x, c.size().w as f64 * zoom, w) && shows(y, c.size().h as f64 * zoom, h)
+        })
     }
 
     pub fn focus_and_reveal(&mut self, id: u32) {

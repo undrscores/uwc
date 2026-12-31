@@ -1054,3 +1054,40 @@ fn tabs_at_random() {
     }
     uwc.state();
 }
+
+#[test]
+fn the_keyboard_goes_to_a_window_that_shows() {
+    let mut uwc = Uwc::start("in-view", Some("options { view-ms 0\n open-ms 0\n move-ms 0\n pan-momentum-ms 0 }"));
+    let mut c = uwc.connect();
+    let _w = [c.window("left", 200, 200), c.window("near", 200, 200), c.window("far", 200, 200)];
+    let s = uwc.wait("three windows", |s| s["windows"].as_array().unwrap().len() == 3);
+    let id = |t: &str| win(&s, t)["id"].as_u64().unwrap();
+    for (t, x) in [("left", 100), ("near", 400), ("far", 5000)] {
+        uwc.ok(&format!("move {} {x} 100", id(t)));
+    }
+    let focused = |s: &Value| s["keyboard_focus"]["window"].as_u64();
+    uwc.ok("panto 0 0");
+    uwc.ok(&format!("focus {}", id("near")));
+    uwc.ok("panto 0 0");
+    // A part of it is enough to keep it, and a view without any window leaves it where it was.
+    uwc.ok("panto 500 0");
+    assert_eq!(focused(&uwc.state()), Some(id("near")));
+    uwc.ok("panto 0 9000");
+    assert_eq!(focused(&uwc.state()), Some(id("near")));
+    // Another one shows: that one gets it, and keeps it on the way back until it is gone itself.
+    uwc.ok("panto 4800 0");
+    uwc.wait("the one that shows", |s| focused(s) == Some(id("far")));
+    uwc.ok("panto 0 0");
+    uwc.wait("the one used last of two", |s| focused(s) == Some(id("near")));
+    // Closing: not to the far one, although that is on top.
+    uwc.ok(&format!("focus {}", id("far")));
+    uwc.ok("panto 0 0");
+    uwc.wait("back", |s| focused(s) == Some(id("near")));
+    uwc.ok(&format!("minimize {}", id("near")));
+    uwc.wait("the one beside it", |s| focused(s) == Some(id("left")));
+
+    uwc.ok("set focus-in-view false");
+    uwc.ok("panto 4800 0");
+    uwc.ok("panto 4900 0");
+    assert_eq!(focused(&uwc.state()), Some(id("left")), "not if it is not wanted");
+}
