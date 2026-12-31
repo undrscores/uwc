@@ -54,6 +54,7 @@ rustPlatform.buildRustPackage {
       ../uwc-session-end.target
       ../uwc-session.service
       ../uwc.desktop
+      ../uwc.svg
       ../vendor
     ];
   };
