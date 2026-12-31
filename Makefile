@@ -34,6 +34,7 @@ install:
 	install -m 644 uwc-session-end.target $(DESTDIR)$(PREFIX)/lib/systemd/user/uwc-session-end.target
 	install -m 644 uwc-portals.conf $(DESTDIR)$(DATADIR)/xdg-desktop-portal/uwc-portals.conf
 	install -m 644 config.def.kdl $(DESTDIR)$(DATADIR)/uwc/config.def.kdl
+	install -D -m 644 uwc.svg $(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/uwc.svg
 	cp -r shaders themes $(DESTDIR)$(DATADIR)/uwc/
 	mkdir -p $(DESTDIR)$(DATADIR)/bash-completion/completions $(DESTDIR)$(DATADIR)/zsh/site-functions \
 		$(DESTDIR)$(DATADIR)/fish/vendor_completions.d
@@ -47,6 +48,7 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/uwc $(DESTDIR)$(PREFIX)/bin/uwc-session \
 		$(DESTDIR)$(PREFIX)/lib/systemd/user/uwc-session.service \
 		$(DESTDIR)$(PREFIX)/lib/systemd/user/uwc-session-end.target \
+		$(DESTDIR)$(DATADIR)/icons/hicolor/scalable/apps/uwc.svg \
 		$(DESTDIR)$(DATADIR)/wayland-sessions/uwc.desktop $(DESTDIR)$(DATADIR)/xdg-desktop-portal/uwc-portals.conf \
 		$(DESTDIR)$(DATADIR)/bash-completion/completions/uwc $(DESTDIR)$(DATADIR)/zsh/site-functions/_uwc \
 		$(DESTDIR)$(DATADIR)/fish/vendor_completions.d/uwc.fish

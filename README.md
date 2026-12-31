@@ -1,5 +1,7 @@
 # uwc
 
+<img src="uwc.svg" width="96" alt="">
+
 A configurable Wayland compositor with an infinite 2D canvas, written in Rust on
 [Smithay](https://github.com/Smithay/smithay).
 

@@ -2,5 +2,6 @@
 Name=uwc
 Comment=Infinite-canvas Wayland compositor
 Exec=@PREFIX@/bin/uwc-session
+Icon=uwc
 Type=Application
 DesktopNames=uwc
