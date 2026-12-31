@@ -37,6 +37,12 @@ point for configuration and IPC rather than an exact compatibility requirement.
 The built-in key bindings are in [`config.def.kdl`](config.def.kdl), including the default Super-key bindings and
 window-navigation commands.
 
+## oblong
+
+[oblong](https://github.com/undrscores/oblong) is the desktop shell made for uwc: a bar with a small map of the canvas,
+a launcher that also finds windows and zones, wallpapers for every tag or for one, notifications, screenshots, a lock
+and a login screen, and a settings window for both. It is optional: uwc runs without it.
+
 ## Status
 
 Check [docs/STATUS.md](docs/STATUS.md) before relying on uwc for a real session. It distinguishes tested behavior
