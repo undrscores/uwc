@@ -788,7 +788,8 @@ def titles():
         got = {c for _, c in im.getcolors(80 * 24)}
         return ("letters" if (255, 255, 255) in got else "", "focused" if (0, 170, 0) in got else "")
     check("no titles close by", lambda: colors(640, 400), ("", ""))
-    cmd("zoom 0.25"); cmd("panto 0 0")
+    # (At home only A shows, which has the keyboard there.)
+    cmd("zoom 0.25"); cmd(f"focus {B}"); cmd("zoom 0.25"); cmd("panto 0 0")
     # 400x250 each, at 0,0 and at 500,0.
     check("a title in the middle", lambda: colors(200, 125), ("letters", ""))
     check("the one in use stands out", lambda: colors(700, 125), ("letters", "focused"))
@@ -1348,6 +1349,8 @@ def marks():
     check("also when only those do", lambda: px(1276, 400), (255, 0, 255))
     cmd(f"not-urgent {B}")
     check("and then the others do not", at(1276, 400), "root")
+    # (Only then a window out of view keeps the keyboard while another one shows.)
+    cmd("set focus-in-view false")
     cmd("set offscreen-marks \"all\""); cmd(f"focus {B}"); settled(); cmd("home"); settled()
     check("the focused one has its own color", lambda: kind(px(1276, 400)), "blue")
     cmd("set offscreen-mark-color \"#ffff00\"")
