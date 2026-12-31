@@ -1,6 +1,6 @@
 [package]
 name = "uwc"
-version = "0.1.0"
+version = "0.1.0-alpha"
 edition = "2021"
 # The oldest Rust that builds it (INSTALL.md says so too); resolver 3 makes `cargo update` keep to that.
 rust-version = "1.88"
