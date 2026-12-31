@@ -575,23 +575,23 @@ fn a_maximized_window_fills_the_view_under_the_bar_and_goes_back() {
     let id = win(&uwc.state(), "A")["id"].clone();
     uwc.ok(&format!("move {id} 100 100"));
     let maximized = |uwc: &mut Uwc| win(&uwc.state(), "A")["maximized"] == true;
-    // 1000x600, minus its own 2 px border on every side.
+    // All of the 1000x600: it has no border then.
     w.toplevel.set_maximized();
     c.follow_configure("A", &mut w);
-    assert_eq!(rect4(&uwc.state(), "A"), (2, 2, 996, 596));
+    assert_eq!(rect4(&uwc.state(), "A"), (0, 0, 1000, 600));
     assert!(maximized(&mut uwc));
     // A bar comes: there is less room now.
     let mut b = uwc.connect();
     let bar = top_bar(&mut b, 40);
     c.follow_configure("A", &mut w);
-    assert_eq!(rect4(&uwc.state(), "A"), (2, 42, 996, 556));
+    assert_eq!(rect4(&uwc.state(), "A"), (0, 40, 1000, 560));
     // The view goes elsewhere: the window is on the canvas and stays there, whatever the bar does.
     uwc.ok("pan 500 0");
     drop(bar);
     drop(b);
     uwc.wait("the bar to go", |s| s["monitors"][0]["work_area"]["height"] == 600);
     c.follow_configure("A", &mut w);
-    assert_eq!(rect4(&uwc.state(), "A"), (2, 42, 996, 556));
+    assert_eq!(rect4(&uwc.state(), "A"), (0, 40, 1000, 560));
     uwc.ok("home");
     w.toplevel.unset_maximized();
     c.follow_configure("A", &mut w);
@@ -656,12 +656,12 @@ fn a_maximized_window_comes_loose_when_it_is_dragged() {
     mouse.press(&mut uwc, 0x111, Pressed);
     mouse.by(&mut uwc, 3.0, 3.0);
     c.follow_configure("A", &mut w);
-    assert_eq!(rect4(&uwc.state(), "A"), (2, 2, 996, 596), "a shaky click does not");
+    assert_eq!(rect4(&uwc.state(), "A"), (0, 0, 1000, 600), "a shaky click does not");
     mouse.by(&mut uwc, 97.0, 97.0);
     c.follow_configure("A", &mut w);
     mouse.press(&mut uwc, 0x111, Released);
-    // It was held at its top centre and still is: 600 - 150, 102 - 2 + 2.
-    assert_eq!(rect4(&uwc.state(), "A"), (450, 102, 300, 200));
+    // It was held at its top centre and still is: 600 - 150, 101 (the pointer) - 2 (where it was held) + 2.
+    assert_eq!(rect4(&uwc.state(), "A"), (450, 101, 300, 200));
     assert_eq!(win(&uwc.state(), "A")["maximized"], false);
 }
 
@@ -719,7 +719,7 @@ fn a_maximized_tile_goes_back_to_its_slot() {
     let slot = rect4(&uwc.state(), "B");
     let id = win(&uwc.state(), "B")["id"].clone();
     uwc.ok(&format!("maximize {id}"));
-    apps.wait_rect(&mut uwc, "B", (2, 2, 996, 596));
+    apps.wait_rect(&mut uwc, "B", (0, 0, 1000, 600));
     uwc.ok(&format!("unmaximize {id}"));
     apps.wait_rect(&mut uwc, "B", slot);
 }
@@ -849,8 +849,8 @@ fn windows_share_a_frame_with_tabs() {
     assert_eq!(win(&uwc.state(), "C")["fullscreen"], false);
     // Maximized leaves room for the tabs, and all go back.
     uwc.ok(&format!("maximize {a}"));
-    apps.wait_rect(&mut uwc, "A", (2, 22, 996, 576));
-    apps.wait_rect(&mut uwc, "B", (2, 22, 996, 576));
+    apps.wait_rect(&mut uwc, "A", (0, 20, 1000, 580));
+    apps.wait_rect(&mut uwc, "B", (0, 20, 1000, 580));
     uwc.tap(K_W);
     assert_eq!(win(&uwc.state(), "B")["maximized"], true);
     uwc.ok(&format!("unmaximize {b}"));

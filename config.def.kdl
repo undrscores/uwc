@@ -149,7 +149,7 @@ options {
     snap-color "#ff6ac1"        // the guide lines
     // Maximizing (toggle-maximize, or an app's own button): the window fills what the screen shows of the canvas at
     // that moment, minus bars, and goes back to where it was afterwards. It stays on the canvas when the view moves on.
-    maximize-gap 0              // canvas px around a maximized window
+    maximize-gap 0              // canvas px around a maximized window; at 0 it has no border or round corners
     // Tiling: everything floats until you tile a tag. `tile "master-stack"` (or dwindle, spiral, columns, row, monocle)
     // lays the tag's windows out over what the screen shows now and keeps doing it as windows open and close; the area
     // is fixed on the canvas, so panning moves and resizes nothing (run `tile` again to re-anchor it where you are).
