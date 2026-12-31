@@ -27,6 +27,7 @@ use smithay::{
 };
 
 use crate::{
+    canvas::TAGCOUNT,
     config::{stamp, Stamp},
     deco::{u1, u2, Shaders},
     render::UwcElement,
@@ -86,6 +87,8 @@ type Answer = (Key, Option<Stamp>, Result<Decoded, String>);
 #[derive(Default)]
 pub struct Pictures {
     of: HashMap<Key, Entry>,
+    /// Over IPC: of tags that have none of their own in the config.
+    of_tags: [Option<String>; TAGCOUNT],
     /// The one drawn, the one it takes the place of, and how far that is (0 to 1).
     now: Option<Key>,
     before: Option<Key>,
@@ -113,8 +116,9 @@ struct Drawn {
 
 impl Uwc {
     fn picture_key(&self) -> Option<Key> {
-        let look = &self.config.tag_looks[crate::canvas::lowest_tag(self.tagset)];
-        let file = look.background_image.as_ref().unwrap_or(&self.config.background_image);
+        let tag = crate::canvas::lowest_tag(self.tagset);
+        let own = self.config.tag_looks[tag].background_image.as_ref().or(self.pictures.of_tags[tag].as_ref());
+        let file = own.unwrap_or(&self.config.background_image);
         self.picture_key_of(file)
     }
 
@@ -123,9 +127,17 @@ impl Uwc {
         (!file.is_empty()).then(|| (crate::config::resolve(file, &self.config.dir), tile))
     }
 
+    /// IPC `tag-picture`: the one behind this tag, if the config has none for it.
+    pub fn set_tag_picture(&mut self, tag: usize, file: Option<String>) {
+        self.pictures.of_tags[tag] = file;
+        self.pictures_refresh();
+        self.damage();
+    }
+
     /// The config was applied: read files again that changed or could not be read, and forget the ones not in use.
     pub fn pictures_refresh(&mut self) {
         let looks = self.config.tag_looks.iter().filter_map(|l| l.background_image.as_ref());
+        let looks = looks.chain(self.pictures.of_tags.iter().flatten());
         let mut used: Vec<Key> =
             looks.chain([&self.config.background_image]).filter_map(|f| self.picture_key_of(f)).collect();
         used.extend(self.pictures.now.clone());

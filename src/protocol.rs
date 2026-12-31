@@ -82,6 +82,8 @@ pub enum Request {
     Focus(u32),
     /// `summon ID`: bring it here (summon.rs).
     Summon(u32),
+    /// `tag-picture TAG FILE`: behind one tag while uwc runs; None: no longer.
+    TagPicture(usize, Option<String>),
     /// `send ID TAG`.
     Send(u32, usize),
     Close(u32),
@@ -152,7 +154,9 @@ pub enum Request {
 /// - 4: `lines` in the answer to `binds`
 /// - 5: `tab` of a window, `tab-into`, `tab-out`
 /// - 6: `shown` and `missed` in the answer to `timing`
-pub const PROTOCOL: u32 = 7;
+/// - 7: `binds` in the answer to `binds`
+/// - 8: `tag-picture`
+pub const PROTOCOL: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZoneCmd {
@@ -170,6 +174,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("get [OPTION]", "current option values"),
     ("describe", "every option: its value, what it can be, what it does; and where the config is"),
     ("set OPTION VALUE", "change an option until the next reload, e.g. set focus-color \"#ff8800\""),
+    (
+        "tag-picture TAG FILE|off",
+        "the background-image of one tag from now on, until uwc ends, unless its `tag N { }` in the config has one / no longer",
+    ),
     ("rule { ... } | rule clear", "add a window rule until the next reload / remove those"),
     ("rules", "how many rules are in effect"),
     ("get-window ID", "a window's decoration with its rules applied"),
@@ -400,6 +408,15 @@ impl Request {
             "toggleview" => Request::ToggleView(tag(0)?),
             "focus" => Request::Focus(id(0)?),
             "summon" => Request::Summon(id(0)?),
+            "tag-picture" => {
+                let n = tag(0)?;
+                // (A path may have spaces in it: all of the rest is its name.)
+                match rest().split_once(char::is_whitespace).map(|r| r.1.trim()) {
+                    None | Some("") => return Err("tag-picture TAG FILE, or tag-picture TAG off".into()),
+                    Some("off") => Request::TagPicture(n, None),
+                    Some(file) => Request::TagPicture(n, Some(file.into())),
+                }
+            }
             "send" => Request::Send(id(0)?, tag(1)?),
             "close" => Request::Close(id(0)?),
             "move" => Request::Move(id(0)?, num(1)?, num(2)?),
@@ -916,6 +933,11 @@ mod tests {
         }
         assert_eq!(Request::parse("zoom 2 10 20"), Ok(Request::Zoom(2.0, Some((10.0, 20.0)))));
         assert_eq!(Request::parse("view 3"), Ok(Request::View(2)));
+        assert_eq!(Request::parse("tag-picture 2 off"), Ok(Request::TagPicture(1, None)));
+        assert_eq!(Request::parse("tag-picture 2 /a b.png"), Ok(Request::TagPicture(1, Some("/a b.png".into()))));
+        for bad in ["tag-picture", "tag-picture 2", "tag-picture 0 /a.png", "tag-picture /a.png"] {
+            assert!(Request::parse(bad).is_err(), "{bad}");
+        }
         assert_eq!(Request::parse("unpin 4"), Ok(Request::Pin(4, false)));
         assert_eq!(Request::parse("bookmark goto 9"), Ok(Request::Bookmark { save: false, n: 8 }));
         assert_eq!(Request::parse("set focus-color \"#ff8800\""), Ok(Request::Set("focus-color \"#ff8800\"".into())));
@@ -1019,6 +1041,7 @@ mod tests {
             "switch",
             "focus",
             "summon",
+            "tag-picture",
             "send",
             "close",
             "move",

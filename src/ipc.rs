@@ -726,6 +726,7 @@ impl Uwc {
             }
             R::Focus(w) => self.go_to(w),
             R::Summon(w) => self.summon(w),
+            R::TagPicture(tag, file) => self.set_tag_picture(tag, file),
             R::Send(w, tag) => self.send_window(w, tag),
             R::Close(w) => self.close_client(w),
             R::Move(w, x, y) => {
