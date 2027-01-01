@@ -10,6 +10,8 @@ another way when it fails.
 - **A canvas instead of a screen.** Every tag has its own endless plane. You pan with a trackpad, the mouse or keys,
   zoom out to see everything, and programs are drawn sharp at the zoom you stop at. Zones and bookmarks bring you back
   to places.
+- **A pinch for the program** where you want it: `client-pinch true` in a window rule lets a viewer or browser zoom
+  what it shows, while the pinch zooms the canvas everywhere else.
 - **Windows float**, and lie together when you want: tiling layouts per tag, snapping, groups that move and resize as
   one, tabs, pinned windows, dialogs over their window.
 - **Everything is configurable** in one KDL file, read again when it is saved: keys, gestures, rules per window,

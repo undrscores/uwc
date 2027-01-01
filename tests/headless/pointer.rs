@@ -1,6 +1,7 @@
 //! Virtual pointers, pens and touch, and programs that hold the pointer.
 
 use super::*;
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1;
 
 #[test]
 fn a_virtual_pointer_moves_the_cursor_and_clicks() {
@@ -606,4 +607,76 @@ fn the_pointer_gets_out_of_the_way() {
     assert!(!hidden(&mut uwc));
     p.press(&mut uwc, 0x110, wl_pointer::ButtonState::Released);
     uwc.wait("the pointer to go", |s| s["cursor"]["hidden"] == true);
+}
+
+wayland_client::delegate_noop!(App: ignore wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1);
+
+impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()> for App {
+    fn event(
+        app: &mut Self,
+        _: &zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_pinch_v1::Event;
+        match event {
+            Event::Begin { fingers, .. } => app.pointer.push(format!("pinch begin {fingers}")),
+            Event::Update { scale, .. } => app.pointer.push(format!("pinch {scale}")),
+            Event::End { .. } => app.pointer.push("pinch end".into()),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_window_with_client_pinch_gets_the_pinch_itself() {
+    use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
+    let config = "options { open-ms 0; move-ms 0; view-ms 0; hot-zone-delay-ms 0 }\n\
+                  rule { match title=\"Viewer\"; client-pinch true; }";
+    let mut uwc = Uwc::start("client-pinch", Some(config));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let _viewer = c.window("Viewer", 300, 200);
+    let _other = c.window("Other", 300, 200);
+    for (title, x) in [("Viewer", 100), ("Other", 600)] {
+        let id = win(&uwc.state(), title)["id"].clone();
+        uwc.ok(&format!("move {id} {x} 100"));
+    }
+    uwc.ok("home");
+    let pointer = c.bind_seat().get_pointer(&qh, ());
+    let gestures: ZwpPointerGesturesV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let _pinch = gestures.get_pinch_gesture(&pointer, &qh, ());
+    let mut mouse = Pointer::new(&uwc);
+    // Pinch apart over a place: the zoom of the view after it, and what the program heard of it.
+    let mut pinch = |uwc: &mut Uwc, x: f64, y: f64, fingers: u32| {
+        mouse.to(uwc, x, y);
+        c.sync();
+        c.app.pointer.clear();
+        uwc.ok(&format!("pinch-begin {fingers}"));
+        uwc.ok("pinch-update 0 0 2.0");
+        uwc.ok("pinch-end");
+        c.sync();
+        let heard: Vec<&str> = c.app.pointer.iter().filter(|e| e.starts_with("pinch")).map(String::as_str).collect();
+        (num(&uwc.state()["monitors"][0]["viewport"]["zoom"]), heard.join(", "))
+    };
+    let its_own = String::from("pinch begin 2, pinch 2, pinch end");
+    assert_eq!(pinch(&mut uwc, 200.0, 200.0, 2), (1.0, its_own), "over the window");
+    assert_eq!(pinch(&mut uwc, 700.0, 200.0, 2), (2.0, String::new()), "another window: the view zooms");
+    uwc.ok("home");
+    assert_eq!(pinch(&mut uwc, 500.0, 500.0, 2), (2.0, String::new()), "the canvas: the view zooms");
+    uwc.ok("home");
+    // Three fingers are a swipe that the trackpad calls a pinch: that stays uwc's.
+    assert_eq!(pinch(&mut uwc, 200.0, 200.0, 3), (1.0, String::new()));
+    // In the overview the windows are pictures of themselves, and the pinch is for the view.
+    uwc.ok("home");
+    uwc.ok("action toggle-overview");
+    let s = uwc.state();
+    let (v, w) = (&s["monitors"][0]["viewport"], win(&s, "Viewer"));
+    let z = num(&v["zoom"]);
+    let x = ((num(&w["x"]) + num(&w["width"]) / 2.0 - num(&v["x"])) * z).round();
+    let y = ((num(&w["y"]) + num(&w["height"]) / 2.0 - num(&v["y"])) * z).round();
+    let (zoomed, heard) = pinch(&mut uwc, x, y, 2);
+    assert_eq!((zoomed > z, heard), (true, String::new()), "in the overview");
 }

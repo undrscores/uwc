@@ -70,6 +70,8 @@ pub struct Deco {
     pub inhibit_idle: bool,
     /// Nor is this one: screenshots, recordings and shared screens show a black box in its place.
     pub hide_from_capture: bool,
+    /// Nor this: a two-finger pinch over the window goes to its program, whatever `gestures` says (input.rs).
+    pub client_pinch: bool,
     /// Whether a fullscreen window may skip the wait for the monitor (tearing.rs).
     pub tearing: crate::tearing::Tearing,
     /// This is a terminal, and a program started from it takes its place (swallow.rs).
@@ -117,6 +119,7 @@ impl Default for Deco {
             border_shader: String::new(),
             inhibit_idle: false,
             hide_from_capture: false,
+            client_pinch: false,
             tearing: Default::default(),
             swallow: false,
             windowed_fullscreen: false,

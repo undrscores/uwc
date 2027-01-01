@@ -288,6 +288,7 @@ pub static DECO: &[Opt<Deco>] = option_table!(Deco;
     "border-shader" => border_shader,
     "inhibit-idle" => inhibit_idle,
     "hide-from-capture" => hide_from_capture,
+    "client-pinch" => client_pinch,
     "tearing" => tearing,
     "swallow" => swallow,
     "windowed-fullscreen" => windowed_fullscreen,

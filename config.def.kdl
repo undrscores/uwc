@@ -76,6 +76,11 @@ options {
     // rule, for a password manager or private chats: rule { match app-id="org.keepassxc.KeePassXC"; hide-from-capture true }
     // Window previews in bars are captures too. The window's title is not hidden.
     hide-from-capture false
+    // A two-finger pinch over such a window goes to its program, which zooms what it shows; everywhere else the pinch
+    // does what `gestures` says (zoom the view, by default). Meant for a rule, for a picture or PDF viewer or a browser:
+    //   rule { match app-id="kijk"; client-pinch true }
+    // In the overview the pinch stays with the view. Not uwm's option.
+    client-pinch false
     // Tearing: the frames of a fullscreen window go to the monitor the moment they are done, not at its next refresh.
     // That is the least delay between mouse and screen, but the picture can show parts of two frames. "asked" is for
     // windows that ask for it, as most games do with their vsync off; "on" also for those that do not. Meant for a rule:
@@ -346,7 +351,7 @@ input {
 //       scale 0.5          its own scale on the canvas (also scale-window / Mod+Ctrl+scroll)
 // - any decoration option (border-width, border-color, focus-color, focus-gradient, corner-radius,
 //   shadow-*, focus-shadow-*, tab-height, tab-color, backdrop-color, opacity, inactive-opacity, inactive-dim, blur-radius, border-spin-ms,
-//   urgent-*): it applies to these windows live, and follows their state (e.g. match focused=false).
+//   urgent-*, client-pinch): it applies to these windows live, and follows their state (e.g. match focused=false).
 // IPC: `rule { ... }` adds one until the next reload, `rule clear` removes those.
 // - Bars, menus and notifications have rules too, with `match namespace="waybar"` (a glob; `uwc msg state` has the
 //   names, in "layers") or `match layer="top"` (background, bottom, top, overlay). They get nothing from the options
@@ -673,6 +678,7 @@ gestures {
     swipe 4 down  { focus-direction up; }
     pinch 2 { zoom; }
     // pinch 2 { client; }      // give two-finger pinches to the app (browser zoom) instead of zooming the view
+    //                          // (for some programs only: `client-pinch` in a rule)
     // swipe 4 left { toggle-overview; }   // rebind one direction; `focus-direction` with no argument takes it
     // swipe 3 { client; }      // hand 3-finger swipes to the app too
     // pinch 3 { zoom; }        // a real 3-finger pinch zooms (instead of panning like a swipe)

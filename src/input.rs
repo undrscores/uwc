@@ -239,6 +239,9 @@ impl Uwc {
         if self.drag.what.is_some() || self.pointer().is_grabbed() {
             return self.forward_pinch_begin(fingers, time);
         }
+        if fingers == 2 && self.pinch_is_the_windows() {
+            return self.forward_pinch_begin(fingers, time);
+        }
         // Without zoom a pinch is for the program (a browser's page), unless it can end the overview.
         let still = !self.config.zoom && self.target_viewport_of(self.cur).zoom >= 1.0;
         match self.config.pinch_plan(fingers).filter(|g| !(still && matches!(g, Gesture::Zoom { .. }))) {
@@ -251,6 +254,18 @@ impl Uwc {
             }
             None => self.forward_pinch_begin(fingers, time),
         }
+    }
+
+    /// Whether the pointer is over a window that `client-pinch` gives the pinch to. In the overview windows are
+    /// small pictures of themselves, and the pinch stays with the view.
+    fn pinch_is_the_windows(&self) -> bool {
+        if self.monitors.get(self.cur).is_some_and(|m| m.overview.is_some()) {
+            return false;
+        }
+        matches!(
+            self.under(self.cursor),
+            Some(Under::Window { idx, .. }) if self.deco_for(&self.clients[idx]).client_pinch
+        )
     }
 
     pub(crate) fn gesture_pinch_update(&mut self, dx: f64, dy: f64, scale: f64, rotation: f64, time: u32) {
