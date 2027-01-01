@@ -212,6 +212,7 @@ impl Uwc {
             self.picking = None;
             self.damage();
         }
+        self.picking_button.take_if(|p| p.0 == id);
         self.ipc.conns.retain(|c| {
             if c.id == id {
                 // (The event sources have it open too, and see by this that it is over.)
@@ -558,6 +559,13 @@ impl Uwc {
             }
             return;
         }
+        if let Ok(P::Request::PickButton(Some(w))) = request {
+            // (So does this one.)
+            if let Err(e) = self.pick_button_begin(id, w) {
+                self.ipc_error(id, &e);
+            }
+            return;
+        }
         if request == Ok(P::Request::Wait) {
             return;
         }
@@ -621,6 +629,7 @@ impl Uwc {
             }
             R::Set(line) => self.ipc_set(&line)?,
             R::Rule(line) => self.ipc_rule(&line)?,
+            R::PickButton(_) => drop(self.picking_button.take_if(|p| p.0 == id)),
             R::PickWindow | R::Wait => unreachable!("ipc_line does it"),
             R::Describe => {
                 let config = self.config_file.path.clone();

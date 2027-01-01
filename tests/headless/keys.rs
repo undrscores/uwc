@@ -413,6 +413,8 @@ mode "resize" { H { resize-window "left"; } }"#;
     let under: Vec<_> = got["under"].as_array().unwrap().iter().filter(default).collect();
     assert_eq!(under.len(), 1, "what comes back without the file's own");
     assert_eq!(under[0]["config"], "Mod+T title=\"Terminal\" { spawn-terminal; }");
+    let modes = got["under"].as_array().unwrap().iter().filter(|b| b["mode"] == "resize");
+    assert!(modes.count() > 8, "the mode as it comes");
     let written: Vec<_> = got["binds"].as_array().unwrap().iter().map(|b| b["config"].as_str().unwrap()).collect();
     assert_eq!(written[0], "Mod+T title=\"Terminal\" { spawn \"foot\" \"-e\" \"htop\"; }");
     assert_eq!((&got["binds"][0]["group"], &got["binds"][0]["what"]), (&"Programs".into(), &"Terminal".into()));

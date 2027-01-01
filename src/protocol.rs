@@ -45,6 +45,8 @@ pub enum Request {
     Action(crate::config::Action),
     GetWindow(u32),
     PickWindow,
+    /// Over this window; None: no longer.
+    PickButton(Option<u32>),
     Inputs,
     Describe,
     Pan(f64, f64),
@@ -163,7 +165,7 @@ pub enum Request {
 /// - 6: `shown` and `missed` in the answer to `timing`
 /// - 7: `binds` in the answer to `binds`
 /// - 8: `tag-picture`
-/// - 9: `bookmark set`, and a zoom for `panto`
+/// - 9: `bookmark set`, a zoom for `panto`, and `pick-button`
 pub const PROTOCOL: u32 = 9;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +193,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("get-window ID", "a window's decoration with its rules applied"),
     ("inputs", "the input devices and what they are, for `device` sections (none when nested or headless)"),
     ("pick-window", "click a window or a bar: answers with its details and what to match it with in a rule"),
+    ("pick-button", "ID | off: the next button or notch of the wheel over that window, with a modifier, does nothing but answer what it is"),
     ("pan DX DY", "move the view by canvas px"),
     (
         "tile LAYOUT|off|cycle|once LAYOUT|ratio R|masters N",
@@ -330,6 +333,8 @@ impl Request {
             "action" => Request::Action(crate::config::Action::from_line(&rest()).map_err(|e| format!("{e:#}"))?),
             "get-window" => Request::GetWindow(id(0)?),
             "pick-window" => Request::PickWindow,
+            "pick-button" if args == ["off"] => Request::PickButton(None),
+            "pick-button" => Request::PickButton(Some(id(0)?)),
             "inputs" => Request::Inputs,
             "describe" => Request::Describe,
             "pan" => Request::Pan(num(0)?, num(1)?),
@@ -894,6 +899,10 @@ pub enum Event {
         /// The properties for `match` in a rule for just this one.
         #[serde(rename = "match")]
         matches: Option<String>,
+    },
+    /// The button or the wheel that was used after `pick-button`, as `binds { }` has it: "Super+MouseLeft".
+    PickedButton {
+        button: String,
     },
     Described {
         /// The file that the user writes, if there is one.

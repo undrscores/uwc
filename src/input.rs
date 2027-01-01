@@ -635,6 +635,10 @@ impl Uwc {
                 return;
             }
             let mods = mods_of(&self.keyboard().modifier_state());
+            if self.pick_button(button, mods) {
+                self.buttons.consumed = true;
+                return;
+            }
             let hit = self.under(self.cursor);
             let under = hit.as_ref().and_then(Under::window);
             let bind =

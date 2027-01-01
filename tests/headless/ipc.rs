@@ -305,6 +305,79 @@ fn a_window_or_a_bar_can_be_picked_with_a_click() {
 }
 
 #[test]
+fn a_button_and_the_wheel_can_be_picked() {
+    use wayland_client::protocol::wl_pointer::{Axis, AxisSource};
+    use wl_pointer::ButtonState::{Pressed, Released};
+    let config = "options { open-ms 0; move-ms 0; view-ms 0 }\nbinds { Mod+MouseLeft { drag-move; }\n Mod+WheelDown { view 3; } }";
+    let mut uwc = Uwc::start("pick-button", Some(config));
+    let mut c = uwc.connect();
+    let _a = c.window("A", 300, 200);
+    let _b = c.window("B", 300, 200);
+    let (a, b) = (win(&uwc.state(), "A")["id"].clone(), win(&uwc.state(), "B")["id"].clone());
+    uwc.ok(&format!("move {a} 100 100"));
+    uwc.ok(&format!("move {b} 600 100"));
+    uwc.ok("home");
+    let mut p = Pointer::new(&uwc);
+    let path = uwc.dir.join(format!("uwc-{}.sock", uwc.display));
+    let mut ask = UnixStream::connect(path).unwrap();
+    ask.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut answers = BufReader::new(ask.try_clone().unwrap());
+    let mut say = |line: String| ask.write_all((line + "\n").as_bytes()).unwrap();
+    let mut answer = || -> Value {
+        let mut l = String::new();
+        answers.read_line(&mut l).unwrap();
+        serde_json::from_str(&l).unwrap()
+    };
+    let at = |uwc: &mut Uwc, t: &str| win(&uwc.state(), t)["x"].as_f64().unwrap();
+    let mut drag = |uwc: &mut Uwc, x: f64, held: bool| {
+        p.to(uwc, x, 150.0);
+        if held {
+            uwc.ok("key down 125");
+        }
+        p.press(uwc, 0x110, Pressed);
+        p.to(uwc, x + 50.0, 150.0);
+        p.press(uwc, 0x110, Released);
+        if held {
+            uwc.ok("key up 125");
+        }
+    };
+    say(format!("pick-button {a}"));
+    std::thread::sleep(Duration::from_millis(50));
+    // Over another window, and without a modifier, it does what it always does.
+    drag(&mut uwc, 650.0, true);
+    assert_eq!(at(&mut uwc, "B"), 650.0);
+    drag(&mut uwc, 150.0, false);
+    drag(&mut uwc, 150.0, true);
+    let got = answer();
+    assert_eq!((got["event"].clone(), got["button"].clone()), ("picked-button".into(), "Super+MouseLeft".into()));
+    assert_eq!(at(&mut uwc, "A"), 100.0, "it was not done");
+    drag(&mut uwc, 150.0, true);
+    assert_eq!(at(&mut uwc, "A"), 150.0, "once");
+    say(format!("pick-button {a}"));
+    say("pick-button off".into());
+    assert_eq!(answer()["ok"], true);
+    drag(&mut uwc, 200.0, true);
+    assert_eq!(at(&mut uwc, "A"), 200.0);
+    say("pick-button 999".into());
+    assert_eq!(answer()["error"], "no window 999");
+    // The wheel, and what it still turns after that.
+    say(format!("pick-button {a}"));
+    std::thread::sleep(Duration::from_millis(50));
+    let mut p = Pointer::new(&uwc);
+    p.to(&mut uwc, 300.0, 150.0);
+    uwc.ok("key down 125");
+    for _ in 0..3 {
+        p.p.axis_source(AxisSource::Wheel);
+        p.p.axis(1, Axis::VerticalScroll, 15.0);
+        p.p.frame();
+    }
+    p.c.sync();
+    uwc.ok("key up 125");
+    assert_eq!(answer()["button"], "Super+WheelDown");
+    assert_eq!(uwc.state()["monitors"][0]["tags"][0]["active"], true, "nor was the rest");
+}
+
+#[test]
 fn a_script_can_do_what_a_key_bind_does() {
     let cfg = "options { open-ms 0; move-ms 0; view-ms 0 }\nmode \"resize\" { Escape { leave-mode; } }";
     let mut uwc = Uwc::start("action", Some(cfg));

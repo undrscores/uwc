@@ -266,11 +266,11 @@ impl Config {
         Config::parse_over(text, path, path.and_then(system_config).as_deref())
     }
 
-    /// The file without the `binds { }` in it, though with those of the files it includes: what its own ones go over.
+    /// The file without the `binds { }` and the modes in it, though with those of the files it includes: what its own ones go over.
     pub fn without_its_binds(path: Option<&Path>) -> Config {
         let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let mut doc = kdl::parse(&text).unwrap_or_default();
-        doc.retain(|n| n.name != "binds");
+        doc.retain(|n| n.name != "binds" && n.name != "mode");
         Config::from_nodes(doc, path, path.and_then(system_config).as_deref(), Problems::default()).0
     }
 
