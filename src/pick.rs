@@ -1,5 +1,6 @@
 //! `uwc msg pick-window`: click a window, a bar or a menu and get what a rule needs to know about it. The pointer
-//! is a cross until then; Escape or another button than the left one gives up.
+//! is a cross until then; Escape or another button than the left one gives up. `pick-button`: what is pressed or turned
+//! on the mouse, for a window where a bind is made.
 
 use smithay::{
     backend::input::ButtonState,
@@ -8,7 +9,12 @@ use smithay::{
     utils::{Logical, Point},
 };
 
-use crate::{layer::Under, protocol::Event, state::Uwc};
+use crate::{
+    config::{Dir, Mods, BUTTONS, WHEELS},
+    layer::Under,
+    protocol::Event,
+    state::Uwc,
+};
 
 const LEFT: u32 = 0x110;
 
@@ -77,6 +83,44 @@ impl Uwc {
         }
         self.damage();
         true
+    }
+
+    /// What is used on the mouse over window `id` is not done but told to connection `conn`, once.
+    pub fn pick_button_begin(&mut self, conn: u32, id: u32) -> Result<(), String> {
+        if self.is_locked() {
+            return Err("the screen is locked".into());
+        }
+        if self.client_index(id).is_none() {
+            return Err(format!("no window {id}"));
+        }
+        self.picking_button = Some((conn, id));
+        Ok(())
+    }
+
+    /// True if it was for that.
+    fn picked(&mut self, name: &str, mods: Mods) -> bool {
+        let Some((conn, id)) = self.picking_button else { return false };
+        let over = self.under(self.cursor).and_then(|u| u.window()).map(|i| self.clients[i].id);
+        if over != Some(id) {
+            return false;
+        }
+        let held = [(mods.logo, "Super+"), (mods.ctrl, "Ctrl+"), (mods.alt, "Alt+"), (mods.shift, "Shift+")];
+        let held: String = held.iter().filter(|m| m.0).map(|m| m.1).collect();
+        self.picking_button = None;
+        self.ipc_event(conn, Event::PickedButton { button: held + name });
+        true
+    }
+
+    /// A press while a button is picked. What a click does without any modifier it still does, but for the buttons at
+    /// the side.
+    pub fn pick_button(&mut self, button: u32, mods: Mods) -> bool {
+        let Some((name, _)) = BUTTONS.iter().find(|b| b.1 == button) else { return false };
+        let side = matches!(*name, "MouseBack" | "MouseForward");
+        (side || mods != Mods::default()) && self.picked(name, mods)
+    }
+
+    pub fn pick_wheel(&mut self, dir: Dir, mods: Mods) -> bool {
+        WHEELS.iter().find(|w| w.1 == dir).is_some_and(|w| mods != Mods::default() && self.picked(w.0, mods))
     }
 }
 

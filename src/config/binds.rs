@@ -118,6 +118,17 @@ pub(super) fn parse_key(combo: &str) -> Result<(Mods, Keysym)> {
     }
 }
 
+/// The buttons of a mouse in `binds { }`; the last two are at its side.
+pub const BUTTONS: [(&str, u32); 5] = [
+    ("MouseLeft", BTN_LEFT),
+    ("MouseRight", BTN_RIGHT),
+    ("MouseMiddle", BTN_MIDDLE),
+    ("MouseBack", BTN_SIDE),
+    ("MouseForward", BTN_EXTRA),
+];
+pub const WHEELS: [(&str, Dir); 4] =
+    [("WheelUp", Dir::Up), ("WheelDown", Dir::Down), ("WheelLeft", Dir::Left), ("WheelRight", Dir::Right)];
+
 enum Bind {
     Key(KeyBind),
     Mouse(MouseBind),
@@ -159,22 +170,8 @@ fn parse_bind(n: &Node, mod_key: ModKey) -> Result<Bind> {
         bail!("`title` must be a text in quotes");
     }
     let action = parse_action(act)?;
-    let button = match key {
-        "MouseLeft" => Some(BTN_LEFT),
-        "MouseRight" => Some(BTN_RIGHT),
-        "MouseMiddle" => Some(BTN_MIDDLE),
-        // The two buttons at the side.
-        "MouseBack" => Some(BTN_SIDE),
-        "MouseForward" => Some(BTN_EXTRA),
-        _ => None,
-    };
-    let wheel = match key {
-        "WheelUp" => Some(Dir::Up),
-        "WheelDown" => Some(Dir::Down),
-        "WheelLeft" => Some(Dir::Left),
-        "WheelRight" => Some(Dir::Right),
-        _ => None,
-    };
+    let button = BUTTONS.iter().find(|b| b.0 == key).map(|b| b.1);
+    let wheel = WHEELS.iter().find(|w| w.0 == key).map(|w| w.1);
     if button.is_some() || wheel.is_some() {
         if let Some((p, _)) = n.props.iter().find(|(p, _)| p != "title") {
             bail!("`{p}` is for keys, not the mouse");

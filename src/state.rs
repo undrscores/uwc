@@ -148,6 +148,8 @@ pub struct Uwc {
     pub keys: crate::keys::Keys,
     /// Whoever waits for `pick-window`: an IPC connection (pick.rs).
     pub picking: Option<u32>,
+    /// And for `pick-button`, over which window.
+    pub picking_button: Option<(u32, u32)>,
     /// Bumped on anything that changes how decorations look, so the damage tracker redraws them.
     pub deco_commit: smithay::backend::renderer::utils::CommitCounter,
     /// Set by anything that needs a new frame.
@@ -279,6 +281,7 @@ impl Uwc {
             pen: None,
             keys: Default::default(),
             picking: None,
+            picking_button: None,
             deco_commit: Default::default(),
             redraw: true,
             pictures: Default::default(),

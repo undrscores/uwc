@@ -29,6 +29,8 @@ pub struct Scrolled {
     /// Notches, horizontal and vertical.
     by: [f64; 2],
     at: u32,
+    /// What comes until it stops is no longer for anybody: it was picked.
+    done: bool,
 }
 
 impl Scrolled {
@@ -64,6 +66,21 @@ impl Uwc {
         }
         let held = self.keyboard().modifier_state();
         let mods = mods_of(&held);
+        if self.scrolled.done && time.saturating_sub(self.scrolled.at) <= PAUSE_MS {
+            self.scrolled.at = time;
+            return true;
+        }
+        self.scrolled.done = false;
+        if self.picking_button.is_some() && mods != Mods::default() {
+            let way = match px {
+                [x, y] if x.abs() > y.abs() => [Dir::Left, Dir::Right][usize::from(x > 0.0)],
+                [_, y] => [Dir::Up, Dir::Down][usize::from(y > 0.0)],
+            };
+            if px != [0.0; 2] && self.pick_wheel(way, mods) {
+                self.scrolled = Scrolled { at: time, done: true, ..Scrolled::default() };
+                return true;
+            }
+        }
         if self.config.wheel.iter().any(|b| b.mods == mods) {
             let notch = if source == Some(AxisSource::Finger) { FINGER_NOTCH } else { NOTCH };
             let bound = |d: Dir| self.config.wheel.iter().find(|b| b.mods == mods && b.dir == d);

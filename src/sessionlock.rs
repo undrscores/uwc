@@ -126,6 +126,7 @@ impl SessionLockHandler for Uwc {
         self.session_lock.locked = Some(Locked { holder, surfaces: Vec::new(), confirmation: Some(confirmation) });
         self.switch_key(crate::switcher::SwitchKey::Cancel);
         self.pick_cancel("the screen was locked");
+        self.picking_button = None;
         self.hints_cancel();
         // No press, drag or menu may keep the pointer or the keyboard from the lock screen.
         self.let_go();
