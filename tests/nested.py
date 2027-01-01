@@ -498,6 +498,14 @@ def capture():
     res, im = grab("--output")
     check("a secret bar is not there at all", (res[0], BAR in [im.getpixel((x, 10)) for x in range(1280)]), (0, False))
     check("the screen shows that too", lambda: px(600, 10), BAR)
+    # A shell that is started again says it again: that is one rule, and the last one counts.
+    many = lambda: cmd("rules")["ipc"]
+    was = many()
+    cmd('rule { match namespace="bar"; hide-from-capture false }')
+    cmd('rule { match namespace="bar"; hide-from-capture true }')
+    check("the same rule again is not another one", many(), was + 1)
+    res, im = grab("--output")
+    check("the one said last counts", (res[0], BAR in [im.getpixel((x, 10)) for x in range(1280)]), (0, False))
 
 
 def animations():

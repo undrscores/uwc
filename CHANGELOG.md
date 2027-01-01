@@ -47,7 +47,7 @@ What it does not do, or not well:
 - **Any program that is not in a sandbox can do anything uwc offers**, taking pictures of the screen included.
   [docs/SECURITY.md](docs/SECURITY.md) has the details.
 - **No title bars** with buttons, no bar or launcher of its own.
-- **The config and the IPC may change** before 1.0. `protocol` in the state goes up when the IPC does; it is 7 now.
+- **The config and the IPC may change** before 1.0. `protocol` in the state goes up when the IPC does; it is 8 now.
 
 ### If it fails
 

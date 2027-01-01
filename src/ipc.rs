@@ -823,6 +823,8 @@ impl Uwc {
             self.config_file.ipc_rules.clear();
         } else if n.args.is_empty() {
             let r = crate::rules::Rule::parse(n, &self.config.vars).map_err(|e| format!("{e:#}"))?;
+            // (The same one again, from a shell that was started again: once is enough, and the last one counts.)
+            self.config_file.ipc_rules.retain(|old| *old != r);
             self.config_file.ipc_rules.push(r);
         } else {
             return Err("expected `rule { ... }` or `rule clear`".into());
