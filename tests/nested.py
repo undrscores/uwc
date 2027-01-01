@@ -1057,6 +1057,8 @@ def aim():
     check("and on it goes", title, "moved 641,-20")
     tell("let-go")
     move(200, 180)
+    # (Before it asks for more: heard of after that, it would be a movement of the next part.)
+    check("and hears of the way back", title, "moved 442,0")
     # Looking around: the pointer is not shown and stays where it is.
     tell("aim")
     check("a game takes the pointer to look around", title, "aim SUCCESS")
@@ -1067,7 +1069,10 @@ def aim():
     check("the pointer is not shown", lambda: cmd("state")["cursor"]["hidden"], True)
     # (Its pointer, which X moves along, has come to the edge of the window by then.)
     for i in range(1, 5):
+        was = title()
         xdo("mousemove", 700 + i, 170)
+        # (One at a time: two that wait together are one movement.)
+        need("the next movement", lambda: title() != was)
     check("however far", lambda: int(title().split()[1].split(",")[0]) > 1500, True)
     check("it still has the pointer", lambda: cmd("state")["cursor"].get("under"), f"window:{cmd('state')['windows'][0]['id']}")
 
