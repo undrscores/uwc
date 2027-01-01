@@ -48,7 +48,8 @@ pub enum Request {
     Inputs,
     Describe,
     Pan(f64, f64),
-    PanTo(f64, f64),
+    /// And zoomed like this, if that is said.
+    PanTo(f64, f64, Option<f64>),
     Tile(TileCmd),
     /// Keep a window out of the tiling layouts / let it be tiled.
     Float(u32, bool),
@@ -104,6 +105,12 @@ pub enum Request {
         save: bool,
         n: usize,
     },
+    /// `bookmark set TAG N X Y ZOOM`: what one shows, wherever the view is now.
+    BookmarkSet {
+        tag: usize,
+        n: usize,
+        view: crate::canvas::Viewport,
+    },
     /// The view goes to a window; with `true`, to it and all that hangs together with it (group.rs).
     Fit(u32, bool),
     /// `zone save|goto|remove NAME`, `zone set TAG X Y W H NAME`.
@@ -156,7 +163,8 @@ pub enum Request {
 /// - 6: `shown` and `missed` in the answer to `timing`
 /// - 7: `binds` in the answer to `binds`
 /// - 8: `tag-picture`
-pub const PROTOCOL: u32 = 8;
+/// - 9: `bookmark set`, and a zoom for `panto`
+pub const PROTOCOL: u32 = 9;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZoneCmd {
@@ -211,7 +219,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("touch down|move N X Y | touch up N", "simulate finger N on a touchscreen, at a screen point"),
     ("key down|up CODE", "simulate a key by its evdev code (key, pen and touch only when UWC_DEBUG_INPUT=1 is set in uwc's environment)"),
     ("switch lid|tablet-mode on|off", "act as if the laptop was closed / opened, or folded into a tablet / back (also only with UWC_DEBUG_INPUT=1)"),
-    ("panto X Y", "put canvas point X,Y at the top-left of the screen"),
+    ("panto X Y [ZOOM]", "put canvas point X,Y at the top-left of the screen, zoomed like this"),
     ("zoom Z [X Y]", "set the zoom, keeping screen point X,Y (default: the centre) fixed"),
     ("view TAG | toggleview TAG", "show only TAG / show or hide TAG as well"),
     ("summon ID", "bring a window here: this tag, this monitor, into view, focused"),
@@ -228,6 +236,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("maximize ID | unmaximize ID", "fill what the screen shows now, minus bars / back to where it was"),
     ("window-scale ID S", "a window's own scale on the canvas (0.1-4), around its centre"),
     ("bookmark save N | bookmark goto N", "remember / return to a view of the tag in use (1-9)"),
+    ("bookmark set TAG N X Y ZOOM", "say what a bookmark shows: this canvas point at the top-left, zoomed like this"),
     ("fit ID | fit-group ID", "go to a window (and those next to it), as large as the screen has room for"),
     (
         "zone save|goto|remove NAME | zone set TAG X Y W H NAME",
@@ -324,7 +333,13 @@ impl Request {
             "inputs" => Request::Inputs,
             "describe" => Request::Describe,
             "pan" => Request::Pan(num(0)?, num(1)?),
-            "panto" => Request::PanTo(num(0)?, num(1)?),
+            "panto" => {
+                let zoom = if args.len() > 2 { Some(num(2)?) } else { None };
+                if zoom.is_some_and(|z| z <= 0.0) {
+                    return Err("zoom must be positive".into());
+                }
+                Request::PanTo(num(0)?, num(1)?, zoom)
+            }
             "fling" => Request::Fling(num(0)?, num(1)?),
             "swipe-begin" => Request::SwipeBegin(id(0)?),
             "swipe-update" => Request::SwipeUpdate(num(0)?, num(1)?),
@@ -443,11 +458,19 @@ impl Request {
                 }
                 Request::WindowScale(id(0)?, s)
             }
+            "bookmark" if args.first() == Some(&"set") => {
+                let n = num(2)?;
+                let view = crate::canvas::Viewport { x: num(3)?, y: num(4)?, zoom: num(5)? };
+                if n.fract() != 0.0 || !(1.0..=9.0).contains(&n) || view.zoom <= 0.0 {
+                    return Err("bookmark set TAG N X Y ZOOM: bookmarks are 1 to 9, and zoom is positive".into());
+                }
+                Request::BookmarkSet { tag: tag(1)?, n: n as usize - 1, view }
+            }
             "bookmark" => {
                 let save = match args.first().copied() {
                     Some("save") => true,
                     Some("goto") => false,
-                    _ => return Err("bookmark save|goto N".into()),
+                    _ => return Err("bookmark save|goto N, or bookmark set TAG N X Y ZOOM".into()),
                 };
                 let n = num(1)?;
                 if n.fract() != 0.0 || !(1.0..=9.0).contains(&n) {
@@ -939,6 +962,10 @@ mod tests {
             assert!(Request::parse(bad).is_err(), "{bad}");
         }
         assert_eq!(Request::parse("unpin 4"), Ok(Request::Pin(4, false)));
+        assert_eq!(Request::parse("panto 10 -20"), Ok(Request::PanTo(10.0, -20.0, None)));
+        assert_eq!(Request::parse("panto 10 -20 0.5"), Ok(Request::PanTo(10.0, -20.0, Some(0.5))));
+        let view = crate::canvas::Viewport { x: 10.0, y: -20.0, zoom: 0.5 };
+        assert_eq!(Request::parse("bookmark set 2 3 10 -20 0.5"), Ok(Request::BookmarkSet { tag: 1, n: 2, view }));
         assert_eq!(Request::parse("bookmark goto 9"), Ok(Request::Bookmark { save: false, n: 8 }));
         assert_eq!(Request::parse("set focus-color \"#ff8800\""), Ok(Request::Set("focus-color \"#ff8800\"".into())));
         assert_eq!(Request::parse("rule clear"), Ok(Request::Rule("rule clear".into())));
@@ -978,6 +1005,10 @@ mod tests {
             "focus 1.5",
             "resize 1 0 10",
             "bookmark jump 1",
+            "bookmark set 1 2 3",
+            "bookmark set 0 1 0 0 1",
+            "bookmark set 1 1 0 0 0",
+            "panto 1 1 0",
             "bookmark save 10",
             "state now",
             "set",

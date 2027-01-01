@@ -392,6 +392,17 @@ def zoom():
     check("tag 2 has its own root colour", lambda: px(640, 400), (0, 0x33, 0x66))
     cmd("view 1")
     check("and tag 1 has the global one again", lambda: px(1270, 700), ROOT)
+    # Where the view is to be, in one; and a bookmark that is said, on a tag that does not show.
+    looks = lambda: (v := mon()["viewport"], (v["x"], v["y"], v["zoom"]))[1]
+    cmd("panto 300 -200 0.5")
+    check("panto with a zoom", looks, (300, -200, 0.5))
+    settled()
+    cmd("bookmark set 2 4 1000 2000 1.5"); cmd("view 2")
+    check("it is told", lambda: mon()["tags"][1]["bookmarks"], [{"n": 4, "x": 1000, "y": 2000, "zoom": 1.5}])
+    cmd("bookmark goto 4")
+    check("and gone to", looks, (1000, 2000, 1.5))
+    cmd("view 1")
+    check("the other tag is where it was", looks, (300, -200, 0.5))
 
 
 def borders():
