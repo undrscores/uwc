@@ -47,7 +47,7 @@ fn arguments() -> Vec<(&'static str, Vec<&'static str>)> {
         ("action", ACTIONS.to_vec()),
         ("tile", tile),
         ("layout", vec!["next"]),
-        ("bookmark", vec!["save", "goto"]),
+        ("bookmark", vec!["save", "goto", "set"]),
         ("session", vec!["save", "forget"]),
         ("dpms", vec!["on", "off"]),
         ("rule", vec!["clear"]),

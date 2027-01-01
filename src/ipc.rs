@@ -665,6 +665,15 @@ impl Uwc {
                     return Err(format!("bookmark {} is not set on this tag", n + 1));
                 }
             }
+            R::BookmarkSet { tag, n, view } => {
+                let (mut v, zoom) = (Viewport::default(), if self.config.zoom { view.zoom } else { 1.0 });
+                v.set_zoom_at(zoom, (0.0, 0.0));
+                v.go_to((view.x, view.y));
+                if let Some(m) = self.monitors.get_mut(self.cur) {
+                    m.bookmarks[tag][n] = Some(v);
+                    self.ipc.dirty = true;
+                }
+            }
             R::Fit(w, group) => {
                 self.focus_client(Some(w));
                 self.fit_window(w, group);
@@ -710,7 +719,11 @@ impl Uwc {
             R::Touch(finger, P::TouchCmd::Down(x, y)) => self.touch_down(finger, (x, y).into(), 0),
             R::Touch(finger, P::TouchCmd::Move(x, y)) => self.touch_motion(finger, (x, y).into(), 0),
             R::Touch(finger, P::TouchCmd::Up) => self.touch_up(finger, 0),
-            R::PanTo(x, y) => self.with_viewport_eased(|v, _| {
+            R::PanTo(_, _, Some(z)) if !self.config.zoom && z != 1.0 => {
+                return Err("zooming is off (the option `zoom`)".into())
+            }
+            R::PanTo(x, y, zoom) => self.with_viewport_eased(|v, _| {
+                zoom.into_iter().for_each(|z| v.set_zoom_at(z, (0.0, 0.0)));
                 v.go_to((x, y));
             }),
             R::Zoom(z, _) if !self.config.zoom && z != 1.0 => return Err("zooming is off (the option `zoom`)".into()),
