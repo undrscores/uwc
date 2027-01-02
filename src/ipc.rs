@@ -404,7 +404,8 @@ impl Uwc {
         let ts = self.tagset();
         let (mut occ, mut urg) = (0u32, 0u32);
         for c in &self.clients {
-            if !c.widget {
+            // (A pinned window is on every tag, which makes none of them a used one.)
+            if !c.widget && c.pin.is_none() {
                 occ |= c.tags;
             }
             if c.urgent {

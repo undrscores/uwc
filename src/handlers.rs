@@ -516,7 +516,11 @@ impl XdgDecorationHandler for Uwc {
     // uwc has no client-side decorations to negotiate: windows get borders from the compositor.
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         toplevel.with_pending_state(|s| s.decoration_mode = Some(DecoMode::ServerSide));
-        toplevel.send_configure();
+        // Asked before the first commit (foot does), it goes along with the first configure. One from here would take
+        // the place of that, and the rules' `open { }` and the session would not be looked at.
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecoMode) {

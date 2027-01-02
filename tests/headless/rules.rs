@@ -62,6 +62,48 @@ fn open_rules_place_size_and_hide_new_windows() {
     );
 }
 
+/// foot asks for its decoration before its first commit. The answer to that took the place of the first configure, and
+/// `open { }` was not looked at.
+#[test]
+fn open_rules_work_for_a_window_that_asks_for_its_decoration_first() {
+    use wayland_protocols::xdg::decoration::zv1::client::{
+        zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::Mode,
+    };
+
+    let mut uwc = Uwc::start("open-decoration", Some(RULES));
+    let mut c = uwc.connect();
+    let qh = c.queue.handle();
+    let deco: ZxdgDecorationManagerV1 = c.globals.bind(&qh, 1..=1, ()).unwrap();
+    let _pip = c.window_asking("Pip", 500, 500, |t| {
+        deco.get_toplevel_decoration(t, &qh, ()).set_mode(Mode::ServerSide);
+    });
+    let s = uwc.wait("Pip", |s| !s["windows"].as_array().unwrap().is_empty());
+    let pip = win(&s, "Pip");
+    assert_eq!(
+        (pip["pinned"].clone(), pip["width"].clone(), pip["height"].clone()),
+        (true.into(), 320.into(), 180.into())
+    );
+    assert_eq!((num(&pip["x"]), num(&pip["y"])), (20.0, 20.0));
+}
+
+/// It is on every tag, which does not make them all used ones: a bar would show nine.
+#[test]
+fn a_pinned_window_does_not_occupy_the_tags() {
+    let mut uwc = Uwc::start("pinned-tags", Some(RULES));
+    let mut c = uwc.connect();
+    let used = |s: &Value| -> Vec<bool> {
+        let tags = s["monitors"][0]["tags"].as_array().unwrap();
+        tags.iter().map(|t| t["occupied"] == true).collect()
+    };
+    let _pip = c.window("Pip", 500, 500);
+    let s = uwc.wait("Pip", |s| !s["windows"].as_array().unwrap().is_empty());
+    assert!(!used(&s).contains(&true), "{:?}", used(&s));
+    let _later = c.window("Later", 100, 100);
+    let s = uwc.wait("Later", |s| s["windows"].as_array().unwrap().len() == 2);
+    assert_eq!(used(&s).iter().position(|u| *u), Some(4));
+    assert_eq!(used(&s).iter().filter(|u| **u).count(), 1);
+}
+
 #[test]
 fn decoration_rules_follow_window_state_live() {
     let mut uwc = Uwc::start("deco-rules", Some(RULES));
